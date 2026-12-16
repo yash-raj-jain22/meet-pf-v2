@@ -1,0 +1,34 @@
+import { z } from 'zod';
+
+export const registerSchema = z.object({
+  name: z.string().trim().min(1, 'Name is required').max(80),
+  email: z.string().trim().email('Valid email is required').toLowerCase(),
+  password: z
+    .string()
+    .min(8, 'Password must be at least 8 characters')
+    .max(128),
+});
+
+export const loginSchema = z.object({
+  email: z.string().trim().email('Valid email is required').toLowerCase(),
+  password: z.string().min(1, 'Password is required'),
+});
+
+export const verifyTwoFactorLoginSchema = z.object({
+  tempToken: z.string().min(10),
+  code: z.string().trim().min(6).max(24),
+});
+
+export const twoFactorCodeSchema = z.object({
+  code: z.string().trim().min(6).max(12),
+});
+
+export const disableTwoFactorSchema = z.object({
+  password: z.string().min(1),
+  code: z.string().trim().min(6).max(24),
+});
+
+export const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1),
+  newPassword: z.string().min(8).max(128),
+});

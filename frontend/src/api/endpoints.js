@@ -1,0 +1,159 @@
+import { api } from './client';
+
+export const authApi = {
+  status: () => api.get('/auth/status').then((r) => r.data.data),
+  me: () => api.get('/auth/me').then((r) => r.data.data),
+  register: (payload) => api.post('/auth/register', payload).then((r) => r.data.data),
+  login: (payload) => api.post('/auth/login', payload).then((r) => r.data.data),
+  verify2faLogin: (payload) => api.post('/auth/2fa/verify-login', payload).then((r) => r.data.data),
+  logout: () => api.post('/auth/logout').then((r) => r.data.data),
+  sessions: () => api.get('/auth/sessions').then((r) => r.data.data),
+  revokeSession: (id) => api.delete(`/auth/sessions/${id}`).then((r) => r.data.data),
+  setup2fa: () => api.post('/auth/2fa/setup').then((r) => r.data.data),
+  enable2fa: (code) => api.post('/auth/2fa/enable', { code }).then((r) => r.data.data),
+  disable2fa: (payload) => api.post('/auth/2fa/disable', payload).then((r) => r.data.data),
+  changePassword: (payload) => api.patch('/auth/password', payload).then((r) => r.data.data),
+};
+
+export const usersApi = {
+  updateProfile: (payload) => api.patch('/users/profile', payload).then((r) => r.data.data),
+  updatePreferences: (payload) => api.patch('/users/preferences', payload).then((r) => r.data.data),
+  notifications: () => api.get('/users/notifications').then((r) => r.data.data),
+  markNotificationRead: (id) => api.patch(`/users/notifications/${id}/read`).then((r) => r.data.data),
+  deleteAccount: () => api.delete('/users/account').then((r) => r.data.data),
+};
+
+export const meetingsApi = {
+  create: (payload = {}) => api.post('/meetings', payload).then((r) => r.data.data),
+  lookup: (code) => api.get(`/meetings/lookup/${encodeURIComponent(code)}`).then((r) => r.data.data),
+  join: (code, payload = {}) =>
+    api.post(`/meetings/${encodeURIComponent(code)}/join`, payload).then((r) => r.data.data),
+  refreshToken: (code, meetingToken) =>
+    api
+      .post(`/meetings/${encodeURIComponent(code)}/token`, {}, {
+        headers: meetingToken ? { 'X-Meeting-Token': meetingToken } : undefined,
+      })
+      .then((r) => r.data.data),
+  getState: (code, meetingToken) =>
+    api
+      .get(`/meetings/${encodeURIComponent(code)}/state`, {
+        headers: meetingToken ? { 'X-Meeting-Token': meetingToken } : undefined,
+      })
+      .then((r) => r.data.data),
+  leave: (code) => api.post(`/meetings/${encodeURIComponent(code)}/leave`).then((r) => r.data.data),
+  end: (code) => api.post(`/meetings/${encodeURIComponent(code)}/end`).then((r) => r.data.data),
+  updateControls: (code, payload) =>
+    api.patch(`/meetings/${encodeURIComponent(code)}/controls`, payload).then((r) => r.data.data),
+  history: (q = '') =>
+    api.get('/meetings/history', { params: q ? { q } : undefined }).then((r) => r.data.data),
+  summary: (code) =>
+    api.get(`/meetings/${encodeURIComponent(code)}/summary`).then((r) => r.data.data),
+  audit: (code) => api.get(`/meetings/${encodeURIComponent(code)}/audit`).then((r) => r.data.data),
+};
+
+export const participantsApi = {
+  admit: (code, payload) =>
+    api.post(`/meetings/${code}/participants/waiting-room/admit`, payload).then((r) => r.data.data),
+  reject: (code, participantIdentity) =>
+    api
+      .post(`/meetings/${code}/participants/waiting-room/reject`, { participantIdentity })
+      .then((r) => r.data.data),
+  mute: (code, identity) =>
+    api.post(`/meetings/${code}/participants/${encodeURIComponent(identity)}/mute`).then((r) => r.data.data),
+  muteAll: (code, restrictUnmute = false) =>
+    api.post(`/meetings/${code}/participants/mute-all`, { restrictUnmute }).then((r) => r.data.data),
+  updatePermissions: (code, identity, perms) =>
+    api
+      .patch(`/meetings/${code}/participants/${encodeURIComponent(identity)}/permissions`, perms)
+      .then((r) => r.data.data),
+  updateRole: (code, identity, role) =>
+    api
+      .post(`/meetings/${code}/participants/${encodeURIComponent(identity)}/role`, { role })
+      .then((r) => r.data.data),
+  transferHost: (code, targetIdentity) =>
+    api.post(`/meetings/${code}/participants/transfer-host`, { targetIdentity }).then((r) => r.data.data),
+  remove: (code, identity, blockRejoin = false) =>
+    api
+      .post(`/meetings/${code}/participants/${encodeURIComponent(identity)}/remove`, { blockRejoin })
+      .then((r) => r.data.data),
+};
+
+export const chatApi = {
+  history: (code, afterSeq = 0) =>
+    api.get(`/meetings/${code}/chat`, { params: { afterSeq } }).then((r) => r.data.data),
+  send: (code, payload) => api.post(`/meetings/${code}/chat`, payload).then((r) => r.data.data),
+};
+
+export const filesApi = {
+  signUpload: (payload) => api.post('/files/sign-upload', payload).then((r) => r.data.data),
+  confirmUpload: (payload) => api.post('/files/confirm', payload).then((r) => r.data.data),
+  getDownloadUrl: (fileId, download = false) =>
+    api.get(`/files/${fileId}/url`, { params: download ? { download: '1' } : undefined }).then((r) => r.data.data),
+};
+
+export const pollsApi = {
+  create: (code, payload) => api.post(`/meetings/${code}/polls`, payload).then((r) => r.data.data),
+  vote: (code, pollId, optionIds) =>
+    api.post(`/meetings/${code}/polls/${pollId}/vote`, { optionIds }).then((r) => r.data.data),
+  updateStatus: (code, pollId, status) =>
+    api.patch(`/meetings/${code}/polls/${pollId}`, { status }).then((r) => r.data.data),
+  exportCsvUrl: (code, pollId) =>
+    `${import.meta.env.VITE_API_URL || '/api/v1'}/meetings/${code}/polls/${pollId}/export?format=csv`,
+};
+
+export const qaApi = {
+  submit: (code, text) => api.post(`/meetings/${code}/qa`, { text }).then((r) => r.data.data),
+  upvote: (code, qid) => api.post(`/meetings/${code}/qa/${qid}/upvote`).then((r) => r.data.data),
+  moderate: (code, qid, payload) =>
+    api.patch(`/meetings/${code}/qa/${qid}`, payload).then((r) => r.data.data),
+  remove: (code, qid) => api.delete(`/meetings/${code}/qa/${qid}`).then((r) => r.data.data),
+};
+
+export const breakoutsApi = {
+  create: (code, payload) => api.post(`/meetings/${code}/breakouts`, payload).then((r) => r.data.data),
+  assign: (code, participantIdentity, breakoutRoomId) =>
+    api
+      .patch(`/meetings/${code}/breakouts/assign`, { participantIdentity, breakoutRoomId })
+      .then((r) => r.data.data),
+  joinSelf: (code, breakoutRoomId) =>
+    api.post(`/meetings/${code}/breakouts/join`, { breakoutRoomId }).then((r) => r.data.data),
+  rename: (code, roomId, name) =>
+    api.patch(`/meetings/${code}/breakouts/${roomId}`, { name }).then((r) => r.data.data),
+  broadcast: (code, message) =>
+    api.post(`/meetings/${code}/breakouts/broadcast`, { message }).then((r) => r.data.data),
+  getToken: (code, breakoutRoomId) =>
+    api.post(`/meetings/${code}/breakouts/token`, { breakoutRoomId }).then((r) => r.data.data),
+  closeAll: (code) => api.post(`/meetings/${code}/breakouts/close`).then((r) => r.data.data),
+};
+
+export const recordingsApi = {
+  list: (code) => api.get(`/meetings/${code}/recordings`).then((r) => r.data.data),
+  start: (code, payload) => api.post(`/meetings/${code}/recordings/start`, payload).then((r) => r.data.data),
+  pause: (code) => api.post(`/meetings/${code}/recordings/pause`).then((r) => r.data.data),
+  resume: (code) => api.post(`/meetings/${code}/recordings/resume`).then((r) => r.data.data),
+  stop: (code) => api.post(`/meetings/${code}/recordings/stop`).then((r) => r.data.data),
+  clientComplete: (code, payload) =>
+    api.post(`/meetings/${code}/recordings/client-complete`, payload).then((r) => r.data.data),
+  consent: (code) => api.post(`/meetings/${code}/recordings/consent`).then((r) => r.data.data),
+  getDownloadUrl: (recordingId, download = false) =>
+    api
+      .get(`/recordings/${recordingId}/download`, { params: download ? { download: '1' } : undefined })
+      .then((r) => r.data.data),
+};
+
+export const transcriptsApi = {
+  get: (code, q = '') =>
+    api.get(`/meetings/${code}/transcript`, { params: q ? { q } : undefined }).then((r) => r.data.data),
+  generateSummary: (code) => api.post(`/meetings/${code}/ai/summary`).then((r) => r.data.data),
+  askAi: (code, question) =>
+    api.post(`/meetings/${code}/ai/ask`, { question }).then((r) => r.data.data),
+  exportUrl: (code, format = 'txt') =>
+    `${import.meta.env.VITE_API_URL || '/api/v1'}/meetings/${code}/transcript/export?format=${format}`,
+};
+
+export const schedulingApi = {
+  upcoming: () => api.get('/scheduling/upcoming').then((r) => r.data.data),
+  create: (payload) => api.post('/scheduling', payload).then((r) => r.data.data),
+  update: (id, payload) => api.patch(`/scheduling/${id}`, payload).then((r) => r.data.data),
+  cancel: (id) => api.delete(`/scheduling/${id}`).then((r) => r.data.data),
+};

@@ -1,0 +1,462 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { useDispatch } from 'react-redux';
+import {
+  ArrowDown,
+  Download,
+  FileText,
+  Megaphone,
+  Paperclip,
+  RotateCw,
+  Send,
+  Smile,
+  X,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { chatApi, filesApi } from '@/api/endpoints';
+import { getApiErrorMessage } from '@/api/client';
+import { emitWithAck } from '@/services/socket';
+import {
+  addOptimisticMessage,
+  markMessageFailed,
+  upsertServerMessage,
+} from '@/store/meetingSlice';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Badge } from '@/components/ui/surfaces';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/overlays';
+
+const QUICK_EMOJIS = ['👍', '👏', '❤️', '😂', '🎉', '🙌', '👀', '🔥', '✅', '💡'];
+
+function AttachmentPreview({ attachment }) {
+  const [url, setUrl] = useState('');
+
+  useEffect(() => {
+    if (attachment.resourceType === 'image' && attachment.fileId) {
+      filesApi
+        .getDownloadUrl(attachment.fileId, false)
+        .then((res) => setUrl(res.url))
+        .catch(() => {});
+    }
+  }, [attachment.fileId, attachment.resourceType]);
+
+  const handleDownload = async () => {
+    try {
+      const res = await filesApi.getDownloadUrl(attachment.fileId, true);
+      window.open(res.url, '_blank', 'noopener,noreferrer');
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'Could not fetch attachment'));
+    }
+  };
+
+  if (attachment.resourceType === 'image' && url) {
+    return (
+      <button
+        type="button"
+        onClick={handleDownload}
+        className="mt-1.5 block overflow-hidden rounded-lg border border-[var(--border-subtle)] cursor-pointer"
+      >
+        <img src={url} alt={attachment.name} className="max-h-40 w-full object-cover" />
+      </button>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={handleDownload}
+      className="mt-1.5 flex w-full items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs hover:bg-[var(--bg-surface-subtle)] cursor-pointer"
+    >
+      <span className="flex items-center gap-1.5 truncate">
+        <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]" />
+        <span className="truncate">{attachment.name}</span>
+      </span>
+      <Download className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+    </button>
+  );
+}
+
+export function ChatPanel({
+  meetingCode,
+  meeting,
+  messages,
+  participants,
+  self,
+  isModerator,
+}) {
+  const dispatch = useDispatch();
+  const [text, setText] = useState('');
+  const [scope, setScope] = useState('public'); // 'public' | 'private' | 'announcement'
+  const [recipientIdentity, setRecipientIdentity] = useState('');
+  const [pendingAttachments, setPendingAttachments] = useState([]);
+  const [uploading, setUploading] = useState(false);
+  const [showScrollBtn, setShowScrollBtn] = useState(false);
+
+  const listRef = useRef(null);
+  const fileInputRef = useRef(null);
+  const bottomRef = useRef(null);
+
+  const scrollToLatest = () => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+    if (nearBottom) scrollToLatest();
+  }, [messages.length]);
+
+  const handleScroll = () => {
+    const el = listRef.current;
+    if (!el) return;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setShowScrollBtn(distance > 140);
+  };
+
+  const handleFileUpload = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setUploading(true);
+    try {
+      const sign = await filesApi.signUpload({
+        meetingCode,
+        purpose: 'chat_attachment',
+        fileName: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        sizeBytes: file.size,
+      });
+
+      const form = new FormData();
+      form.append('file', file);
+      form.append('api_key', sign.apiKey);
+      form.append('timestamp', String(sign.timestamp));
+      form.append('signature', sign.signature);
+      form.append('folder', sign.folder);
+      form.append('public_id', sign.publicId);
+      form.append('type', sign.deliveryType);
+
+      const uploadRes = await fetch(sign.uploadUrl, { method: 'POST', body: form });
+      if (!uploadRes.ok) throw new Error('Cloudinary upload failed');
+      const uploaded = await uploadRes.json();
+
+      const confirmed = await filesApi.confirmUpload({
+        meetingCode,
+        publicId: uploaded.public_id,
+        resourceType: sign.resourceType,
+        originalName: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        sizeBytes: file.size,
+        format: uploaded.format || '',
+      });
+
+      setPendingAttachments((prev) => [
+        ...prev,
+        {
+          fileId: confirmed.file._id,
+          name: file.name,
+          mimeType: file.type || 'application/octet-stream',
+          sizeBytes: file.size,
+          resourceType: sign.resourceType,
+        },
+      ]);
+      toast.success(`${file.name} attached`);
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'Attachment upload failed'));
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const deliverMessage = async (msgPayload) => {
+    try {
+      const res = await emitWithAck('chat:send', { meetingCode, ...msgPayload });
+      if (res?.data?.message) {
+        dispatch(upsertServerMessage(res.data.message));
+      }
+    } catch {
+      try {
+        const res = await chatApi.send(meetingCode, msgPayload);
+        if (res?.message) dispatch(upsertServerMessage(res.message));
+      } catch (restErr) {
+        dispatch(markMessageFailed(msgPayload.clientMessageId));
+        toast.error(getApiErrorMessage(restErr, 'Message failed to send'));
+      }
+    }
+  };
+
+  const handleSend = async (e) => {
+    e.preventDefault();
+    const trimmed = text.trim();
+    if (!trimmed && pendingAttachments.length === 0) return;
+
+    if (scope === 'private' && !recipientIdentity) {
+      toast.error('Choose a recipient for a private message');
+      return;
+    }
+
+    const clientMessageId =
+      typeof crypto?.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+    const target = participants.find((p) => p.participantIdentity === recipientIdentity);
+    const optimistic = {
+      clientMessageId,
+      senderIdentity: self?.participantIdentity,
+      senderName: self?.displayName || 'You',
+      scope,
+      recipientIdentity: scope === 'private' ? recipientIdentity : '',
+      recipientName: scope === 'private' ? target?.displayName || '' : '',
+      content: trimmed,
+      attachments: pendingAttachments,
+      createdAt: new Date().toISOString(),
+      deliveryStatus: 'sending',
+    };
+
+    dispatch(addOptimisticMessage(optimistic));
+    setText('');
+    setPendingAttachments([]);
+
+    await deliverMessage({
+      clientMessageId,
+      content: trimmed,
+      scope,
+      recipientIdentity: scope === 'private' ? recipientIdentity : '',
+      attachments: optimistic.attachments,
+    });
+  };
+
+  const chatDisabled = !meeting?.chatPolicy?.enabled && !isModerator;
+  const announcementsOnly = meeting?.chatPolicy?.announcementsOnly && !isModerator;
+  const otherParticipants = participants.filter(
+    (p) => p.participantIdentity !== self?.participantIdentity
+  );
+
+  return (
+    <div className="relative flex h-full flex-col">
+      {/* Permission Banner */}
+      {(chatDisabled || announcementsOnly) && (
+        <div className="mb-2 rounded-xl bg-[var(--bg-surface-subtle)] px-3 py-2 text-xs text-[var(--text-secondary)]">
+          {chatDisabled
+            ? 'Chat is currently disabled by the host.'
+            : 'Host enabled announcement-only mode.'}
+        </div>
+      )}
+
+      {/* Messages Feed */}
+      <div
+        ref={listRef}
+        onScroll={handleScroll}
+        className="flex-1 overflow-y-auto space-y-3 pr-1 pb-2"
+      >
+        {messages.length === 0 ? (
+          <div className="py-12 text-center text-xs text-[var(--text-muted)]">
+            Messages sent here are visible to everyone in the call unless sent privately.
+          </div>
+        ) : (
+          messages.map((m) => {
+            const isMine = m.senderIdentity === self?.participantIdentity;
+            const isAnnouncement = m.scope === 'announcement';
+            const isPrivate = m.scope === 'private';
+
+            return (
+              <div
+                key={m.clientMessageId || m._id}
+                className={`rounded-xl p-2.5 text-sm ${
+                  isAnnouncement
+                    ? 'border border-[var(--accent-primary)]/40 bg-[var(--accent-soft)]'
+                    : isPrivate
+                      ? 'border border-purple-500/30 bg-purple-500/10'
+                      : isMine
+                        ? 'bg-[var(--bg-surface-subtle)]'
+                        : 'bg-[var(--bg-canvas)] border border-[var(--border-subtle)]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <div className="flex items-center gap-1.5 font-semibold truncate">
+                    <span>{isMine ? 'You' : m.senderName}</span>
+                    {isAnnouncement && (
+                      <Badge variant="accent">
+                        <Megaphone className="h-2.5 w-2.5" />
+                        Announcement
+                      </Badge>
+                    )}
+                    {isPrivate && (
+                      <Badge variant="default">
+                        Private {isMine ? `to ${m.recipientName}` : 'to you'}
+                      </Badge>
+                    )}
+                  </div>
+                  <span className="text-[var(--text-muted)] shrink-0">
+                    {new Date(m.createdAt).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </span>
+                </div>
+
+                {m.content && (
+                  <p className="mt-1 whitespace-pre-wrap break-words text-[13px] leading-relaxed">
+                    {m.content}
+                  </p>
+                )}
+
+                {m.attachments?.map((att, idx) => (
+                  <AttachmentPreview key={`${att.fileId}-${idx}`} attachment={att} />
+                ))}
+
+                {m.deliveryStatus === 'sending' && (
+                  <div className="mt-1 text-[10px] text-[var(--text-muted)]">Sending...</div>
+                )}
+                {m.deliveryStatus === 'failed' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      deliverMessage({
+                        clientMessageId: m.clientMessageId,
+                        content: m.content,
+                        scope: m.scope,
+                        recipientIdentity: m.recipientIdentity,
+                        attachments: m.attachments,
+                      })
+                    }
+                    className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-[var(--danger)] hover:underline cursor-pointer"
+                  >
+                    <RotateCw className="h-3 w-3" />
+                    Failed · Retry
+                  </button>
+                )}
+              </div>
+            );
+          })
+        )}
+        <div ref={bottomRef} />
+      </div>
+
+      {showScrollBtn && (
+        <button
+          type="button"
+          onClick={scrollToLatest}
+          className="absolute bottom-28 right-4 flex items-center gap-1 rounded-full bg-[var(--accent-primary)] px-3 py-1 text-xs font-medium text-white shadow-md cursor-pointer"
+        >
+          <ArrowDown className="h-3 w-3" />
+          Latest
+        </button>
+      )}
+
+      {/* Composer */}
+      {!chatDisabled && !announcementsOnly && (
+        <form onSubmit={handleSend} className="mt-2 space-y-2 border-t border-[var(--border-subtle)] pt-2.5">
+          {/* Scope Selector */}
+          {(meeting?.chatPolicy?.allowPrivate || isModerator) && (
+            <div className="flex items-center gap-2">
+              <select
+                value={scope}
+                onChange={(e) => setScope(e.target.value)}
+                className="h-7 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 text-[11px]"
+              >
+                <option value="public">Everyone</option>
+                {(meeting?.chatPolicy?.allowPrivate || isModerator) && (
+                  <option value="private">Private DM</option>
+                )}
+                {isModerator && <option value="announcement">Announcement</option>}
+              </select>
+
+              {scope === 'private' && (
+                <select
+                  value={recipientIdentity}
+                  onChange={(e) => setRecipientIdentity(e.target.value)}
+                  className="h-7 flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 text-[11px]"
+                >
+                  <option value="">Select recipient...</option>
+                  {otherParticipants.map((p) => (
+                    <option key={p.participantIdentity} value={p.participantIdentity}>
+                      {p.displayName}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          )}
+
+          {pendingAttachments.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {pendingAttachments.map((att, idx) => (
+                <span
+                  key={att.fileId}
+                  className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-surface-subtle)] px-2.5 py-1 text-[11px]"
+                >
+                  <span className="max-w-[120px] truncate">{att.name}</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPendingAttachments((prev) => prev.filter((_, i) => i !== idx))
+                    }
+                    className="cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+
+          <div className="flex items-center gap-1.5">
+            <input
+              ref={fileInputRef}
+              type="file"
+              className="hidden"
+              onChange={handleFileUpload}
+            />
+            {(meeting?.chatPolicy?.allowAttachments || isModerator) && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                loading={uploading}
+                onClick={() => fileInputRef.current?.click()}
+                title="Attach file"
+              >
+                <Paperclip className="h-4 w-4" />
+              </Button>
+            )}
+
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button type="button" variant="ghost" size="icon-sm" title="Insert emoji">
+                  <Smile className="h-4 w-4" />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent className="w-56 p-2" align="start">
+                <div className="grid grid-cols-5 gap-1">
+                  {QUICK_EMOJIS.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={() => setText((prev) => prev + emoji)}
+                      className="rounded-lg p-1.5 text-lg hover:bg-[var(--bg-surface-subtle)] cursor-pointer"
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+              </PopoverContent>
+            </Popover>
+
+            <Input
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              placeholder="Send a message..."
+              className="h-9 flex-1 text-xs"
+            />
+            <Button type="submit" size="icon-sm" disabled={!text.trim() && !pendingAttachments.length}>
+              <Send className="h-4 w-4" />
+            </Button>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+}

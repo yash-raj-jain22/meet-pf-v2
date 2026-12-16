@@ -1,0 +1,59 @@
+import { z } from 'zod';
+
+export const updateProfileSchema = z.object({
+  name: z.string().trim().min(1).max(80).optional(),
+  avatarColor: z
+    .string()
+    .regex(/^#[0-9A-Fa-f]{6}$/)
+    .optional(),
+});
+
+export const updatePreferencesSchema = z.object({
+  audio: z
+    .object({
+      preferredMicId: z.string().max(200).optional(),
+      preferredSpeakerId: z.string().max(200).optional(),
+      noiseSuppression: z.boolean().optional(),
+      echoCancellation: z.boolean().optional(),
+      autoGainControl: z.boolean().optional(),
+      originalSound: z.boolean().optional(),
+      pushToTalk: z.boolean().optional(),
+    })
+    .optional(),
+  video: z
+    .object({
+      preferredCameraId: z.string().max(200).optional(),
+      defaultQuality: z.enum(['auto', 'low', 'standard', 'hd', 'full_hd']).optional(),
+      mirrorVideo: z.boolean().optional(),
+      backgroundEffect: z.enum(['none', 'blur', 'virtual']).optional(),
+      virtualBackgroundId: z.string().max(200).optional(),
+      optimizationMode: z.enum(['adaptive', 'prefer_quality', 'prefer_stability']).optional(),
+      bandwidthSaver: z.boolean().optional(),
+    })
+    .optional(),
+  meeting: z
+    .object({
+      muteOnJoin: z.boolean().optional(),
+      cameraOffOnJoin: z.boolean().optional(),
+      defaultLayout: z.enum(['auto', 'gallery', 'speaker']).optional(),
+      captionsEnabled: z.boolean().optional(),
+      captionLanguage: z.string().max(20).optional(),
+      notificationsSound: z.boolean().optional(),
+      joinNotification: z.boolean().optional(),
+    })
+    .optional(),
+  recording: z
+    .object({
+      defaultMode: z.enum(['video', 'audio_only']).optional(),
+      defaultAccessPolicy: z.enum(['host_only', 'participants', 'invited']).optional(),
+      retentionDays: z.number().int().min(1).max(365).optional(),
+      autoTranscribe: z.boolean().optional(),
+    })
+    .optional(),
+  appearance: z
+    .object({
+      theme: z.enum(['light', 'dark', 'system']).optional(),
+      reducedMotion: z.boolean().optional(),
+    })
+    .optional(),
+});

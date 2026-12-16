@@ -1,0 +1,502 @@
+import React, { useState } from 'react';
+import { useDispatch, useSelector } from 'react-redux';
+import {
+  Captions,
+  ChevronUp,
+  Disc,
+  Hand,
+  Info,
+  LayoutGrid,
+  Maximize2,
+  MessageSquare,
+  Mic,
+  MicOff,
+  MonitorUp,
+  MoreVertical,
+  PhoneOff,
+  PictureInPicture2,
+  Settings,
+  Shapes,
+  Shield,
+  Smile,
+  Users,
+  Video,
+  VideoOff,
+} from 'lucide-react';
+import { setActivePanel, setLayout } from '@/store/meetingSlice';
+import { updateMediaPrefs } from '@/store/mediaPrefsSlice';
+import { cn } from '@/lib/utils';
+import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '@/components/ui/overlays';
+import { AudioSettingsPopover } from './AudioSettingsPopover';
+import { VideoQualityPopover } from './VideoQualityPopover';
+import { CAPTION_LANGUAGES } from './LiveCaptionsBar';
+
+const REACTION_CHOICES = ['👍', '❤️', '👏', '😂', '😮', '🎉'];
+
+export function MeetingToolbar({
+  room,
+  meeting,
+  self,
+  isModerator,
+  isPresenting,
+  onToggleMic,
+  onToggleCam,
+  onToggleHand,
+  onSendReaction,
+  onToggleScreenShare,
+  onToggleFullscreen,
+  onTogglePip,
+  onLeaveClick,
+  recordingControls,
+}) {
+  const dispatch = useDispatch();
+  const prefs = useSelector((s) => s.mediaPrefs);
+  const { activePanel, unreadChatCount, participants, waitingRoom, layout } = useSelector(
+    (s) => s.meeting
+  );
+
+  const [shareSystemAudio, setShareSystemAudio] = useState(true);
+  const [presentOpen, setPresentOpen] = useState(false);
+
+  const micMuted = self?.isMuted ?? prefs.micMuted;
+  const camOff = self?.isCameraOff ?? prefs.camOff;
+
+  const toolBtnClass = (active, danger = false) =>
+    cn(
+      'flex h-11 w-11 items-center justify-center rounded-full border transition-all cursor-pointer focus-visible:outline-2',
+      danger
+        ? 'border-transparent bg-[var(--danger)] text-white hover:bg-[var(--danger-hover)]'
+        : active
+          ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-subtle)]'
+    );
+
+  const panelBtnClass = (panelName) =>
+    cn(
+      'relative flex h-10 w-10 items-center justify-center rounded-full transition-colors cursor-pointer',
+      activePanel === panelName
+        ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]'
+    );
+
+  return (
+    <TooltipProvider delayDuration={300}>
+      <footer className="z-30 flex h-[76px] shrink-0 items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-toolbar)] px-3 sm:px-5 backdrop-blur-md">
+        {/* Left: Time / Quality quick badge on desktop */}
+        <div className="hidden md:flex items-center gap-2 min-w-[140px]">
+          <span className="text-xs font-medium text-[var(--text-secondary)]">
+            {new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+          </span>
+          {prefs.pushToTalk && micMuted && (
+            <span className="rounded-full bg-[var(--bg-surface-subtle)] px-2.5 py-0.5 text-[11px] text-[var(--text-secondary)]">
+              Hold Space to talk
+            </span>
+          )}
+        </div>
+
+        {/* Center: Primary Media & Interaction Controls */}
+        <div className="flex flex-1 md:flex-none items-center justify-center gap-1.5 sm:gap-2.5">
+          {/* Mic + Audio Settings Chevron */}
+          <div className="flex items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 shadow-xs">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  onClick={onToggleMic}
+                  aria-label={micMuted ? 'Unmute microphone' : 'Mute microphone'}
+                  className={cn(
+                    'flex h-10 w-10 items-center justify-center rounded-full transition-colors cursor-pointer',
+                    micMuted
+                      ? 'bg-[var(--danger)] text-white hover:bg-[var(--danger-hover)]'
+                      : 'hover:bg-[var(--bg-surface-subtle)]'
+                  )}
+                >
+                  {micMuted ? <MicOff className="h-[18px] w-[18px]" /> : <Mic className="h-[18px] w-[18px]" />}
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>{micMuted ? 'Turn on microphone' : 'Turn off microphone'}</TooltipContent>
+            </Tooltip>
+
+            <Popover>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="Audio settings"
+                  className="hidden sm:flex h-8 w-6 items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] cursor-pointer"
+                >
+                  <ChevronUp className="h-3.5 w-3.5" />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent side="top" align="center" className="w-80">
+                <AudioSettingsPopover room={room} />
+              </PopoverContent>
+            </Popover>
+          </div>
+
+          {/* Camera + Video Quality Chevron */}
+          <div className="flex items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 shadow-xs">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  onClick={onToggleCam}
+                  aria-label={camOff ? 'Turn camera on' : 'Turn camera off'}
+                  className={cn(
+                    'flex h-10 w-10 items-center justify-center rounded-full transition-colors cursor-pointer',
+                    camOff
+                      ? 'bg-[var(--danger)] text-white hover:bg-[var(--danger-hover)]'
+                      : 'hover:bg-[var(--bg-surface-subtle)]'
+                  )}
+                >
+                  {camOff ? <VideoOff className="h-[18px] w-[18px]" /> : <Video className="h-[18px] w-[18px]" />}
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>{camOff ? 'Turn on camera' : 'Turn off camera'}</TooltipContent>
+            </Tooltip>
+
+            <Popover>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="Video and quality settings"
+                  className="hidden sm:flex h-8 w-6 items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] cursor-pointer"
+                >
+                  <ChevronUp className="h-3.5 w-3.5" />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent side="top" align="center" className="w-88">
+                <VideoQualityPopover room={room} />
+              </PopoverContent>
+            </Popover>
+          </div>
+
+          {/* Captions */}
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                aria-label="Toggle live captions"
+                onClick={() => dispatch(updateMediaPrefs({ captionsEnabled: !prefs.captionsEnabled }))}
+                className={cn(toolBtnClass(prefs.captionsEnabled), 'hidden sm:flex')}
+              >
+                <Captions className="h-[18px] w-[18px]" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>Captions</TooltipContent>
+          </Tooltip>
+
+          {/* Reactions */}
+          <Popover>
+            <PopoverTrigger asChild>
+              <button type="button" aria-label="Send reaction" className={toolBtnClass(false)}>
+                <Smile className="h-[18px] w-[18px]" />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent side="top" className="w-auto p-2">
+              <div className="flex items-center gap-1.5">
+                {REACTION_CHOICES.map((emoji) => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    onClick={() => onSendReaction(emoji)}
+                    className="flex h-10 w-10 items-center justify-center rounded-full text-xl hover:bg-[var(--bg-surface-subtle)] hover:scale-110 transition-transform cursor-pointer"
+                  >
+                    {emoji}
+                  </button>
+                ))}
+              </div>
+            </PopoverContent>
+          </Popover>
+
+          {/* Raise Hand */}
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                aria-label="Raise hand"
+                onClick={onToggleHand}
+                className={toolBtnClass(Boolean(self?.isHandRaised))}
+              >
+                <Hand className="h-[18px] w-[18px]" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>{self?.isHandRaised ? 'Lower hand' : 'Raise hand'}</TooltipContent>
+          </Tooltip>
+
+          {/* Present Now */}
+          <Popover open={presentOpen} onOpenChange={setPresentOpen}>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                aria-label="Present screen"
+                className={cn(toolBtnClass(isPresenting), 'hidden sm:flex')}
+              >
+                <MonitorUp className="h-[18px] w-[18px]" />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent side="top" className="w-72 space-y-3">
+              <div className="text-sm font-semibold">
+                {isPresenting ? 'Presentation active' : 'Present your screen'}
+              </div>
+              {!isPresenting ? (
+                <>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    Share your entire screen, an application window, or a browser tab.
+                  </p>
+                  <label className="flex items-center gap-2 text-xs cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={shareSystemAudio}
+                      onChange={(e) => setShareSystemAudio(e.target.checked)}
+                    />
+                    Include system / tab audio (where supported)
+                  </label>
+                  <Button
+                    className="w-full"
+                    size="sm"
+                    onClick={() => {
+                      setPresentOpen(false);
+                      onToggleScreenShare(true, shareSystemAudio);
+                    }}
+                  >
+                    Choose screen to share
+                  </Button>
+                </>
+              ) : (
+                <Button
+                  variant="destructive"
+                  className="w-full"
+                  size="sm"
+                  onClick={() => {
+                    setPresentOpen(false);
+                    onToggleScreenShare(false);
+                  }}
+                >
+                  Stop presenting
+                </Button>
+              )}
+            </PopoverContent>
+          </Popover>
+
+          {/* More Meeting Options */}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button type="button" aria-label="More options" className={toolBtnClass(false)}>
+                <MoreVertical className="h-[18px] w-[18px]" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent side="top" align="center" className="w-60">
+              <DropdownMenuItem onClick={() => dispatch(setLayout('auto'))}>
+                <LayoutGrid className="h-4 w-4" />
+                Layout: Auto {layout === 'auto' ? '✓' : ''}
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => dispatch(setLayout('gallery'))}>
+                <LayoutGrid className="h-4 w-4" />
+                Layout: Gallery grid {layout === 'gallery' ? '✓' : ''}
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => dispatch(setLayout('speaker'))}>
+                <LayoutGrid className="h-4 w-4" />
+                Layout: Active speaker {layout === 'speaker' ? '✓' : ''}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+
+              <DropdownMenuItem
+                className="sm:hidden"
+                onClick={() =>
+                  dispatch(updateMediaPrefs({ captionsEnabled: !prefs.captionsEnabled }))
+                }
+              >
+                <Captions className="h-4 w-4" />
+                {prefs.captionsEnabled ? 'Turn off captions' : 'Turn on captions'}
+              </DropdownMenuItem>
+
+              <DropdownMenuItem
+                className="sm:hidden"
+                onClick={() => onToggleScreenShare(!isPresenting, shareSystemAudio)}
+              >
+                <MonitorUp className="h-4 w-4" />
+                {isPresenting ? 'Stop presenting' : 'Present screen'}
+              </DropdownMenuItem>
+
+              <DropdownMenuItem onClick={onToggleFullscreen}>
+                <Maximize2 className="h-4 w-4" />
+                Toggle fullscreen
+              </DropdownMenuItem>
+
+              {document.pictureInPictureEnabled && (
+                <DropdownMenuItem onClick={onTogglePip}>
+                  <PictureInPicture2 className="h-4 w-4" />
+                  Picture-in-picture
+                </DropdownMenuItem>
+              )}
+
+              {isModerator && (
+                <>
+                  <DropdownMenuSeparator />
+                  {meeting?.recordingState === 'idle' ? (
+                    <DropdownMenuItem
+                      onClick={() =>
+                        recordingControls?.start({ mode: 'video', accessPolicy: 'host_only' })
+                      }
+                    >
+                      <Disc className="h-4 w-4 text-[var(--danger)]" />
+                      Start recording
+                    </DropdownMenuItem>
+                  ) : (
+                    <DropdownMenuItem onClick={() => recordingControls?.stop()}>
+                      <Disc className="h-4 w-4 text-[var(--danger)]" />
+                      Stop recording
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuItem onClick={() => dispatch(setActivePanel('host'))}>
+                    <Shield className="h-4 w-4" />
+                    Host Control Center
+                  </DropdownMenuItem>
+                </>
+              )}
+
+              <DropdownMenuSeparator />
+              <div className="px-2.5 py-1.5 text-[11px] text-[var(--text-muted)]">
+                Caption language:
+                <select
+                  value={prefs.captionLanguage}
+                  onChange={(e) =>
+                    dispatch(updateMediaPrefs({ captionLanguage: e.target.value }))
+                  }
+                  className="mt-1 h-7 w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 text-xs text-[var(--text-primary)]"
+                >
+                  {CAPTION_LANGUAGES.map((l) => (
+                    <option key={l.code} value={l.code}>
+                      {l.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <DropdownMenuItem onClick={() => window.open('/settings', '_blank')}>
+                <Settings className="h-4 w-4" />
+                Personal settings
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          {/* Leave Call Pill */}
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                aria-label="Leave meeting"
+                onClick={onLeaveClick}
+                className="ml-1 flex h-11 items-center gap-2 rounded-full bg-[var(--danger)] px-5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-[var(--danger-hover)] cursor-pointer"
+              >
+                <PhoneOff className="h-[18px] w-[18px]" />
+                <span className="hidden lg:inline">Leave</span>
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>Leave meeting</TooltipContent>
+          </Tooltip>
+        </div>
+
+        {/* Right: Side Panel Toggles */}
+        <div className="flex items-center gap-0.5 sm:gap-1 min-w-0">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                aria-label="Meeting details and transcript"
+                onClick={() => dispatch(setActivePanel('info'))}
+                className={cn(panelBtnClass('info'), 'hidden md:flex')}
+              >
+                <Info className="h-[18px] w-[18px]" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>Meeting details</TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                aria-label="Participants"
+                onClick={() => dispatch(setActivePanel('people'))}
+                className={panelBtnClass('people')}
+              >
+                <Users className="h-[18px] w-[18px]" />
+                <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--bg-surface-subtle)] px-1 text-[10px] font-semibold text-[var(--text-primary)]">
+                  {participants.length}
+                </span>
+                {isModerator && waitingRoom.length > 0 && (
+                  <span className="absolute bottom-0.5 right-0.5 h-2.5 w-2.5 rounded-full bg-[var(--accent-primary)] ring-2 ring-[var(--bg-surface)]" />
+                )}
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>Participants</TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                aria-label="Meeting chat"
+                onClick={() => dispatch(setActivePanel('chat'))}
+                className={panelBtnClass('chat')}
+              >
+                <MessageSquare className="h-[18px] w-[18px]" />
+                {unreadChatCount > 0 && (
+                  <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--accent-primary)] px-1 text-[10px] font-semibold text-white">
+                    {unreadChatCount}
+                  </span>
+                )}
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>Chat</TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                aria-label="Activities"
+                onClick={() => dispatch(setActivePanel('activities'))}
+                className={panelBtnClass('activities')}
+              >
+                <Shapes className="h-[18px] w-[18px]" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>Activities (Polls, Q&A, Whiteboard, Breakouts)</TooltipContent>
+          </Tooltip>
+
+          {isModerator && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="Host controls"
+                  onClick={() => dispatch(setActivePanel('host'))}
+                  className={panelBtnClass('host')}
+                >
+                  <Shield className="h-[18px] w-[18px]" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>Host controls</TooltipContent>
+            </Tooltip>
+          )}
+        </div>
+      </footer>
+    </TooltipProvider>
+  );
+}

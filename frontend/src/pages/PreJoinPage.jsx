@@ -1,0 +1,692 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useDispatch, useSelector } from 'react-redux';
+import { motion } from 'framer-motion';
+import { createLocalAudioTrack, createLocalVideoTrack } from 'livekit-client';
+import {
+  AlertCircle,
+  Check,
+  Copy,
+  FlipHorizontal,
+  Lock,
+  Mic,
+  MicOff,
+  RefreshCw,
+  Shield,
+  Sparkles,
+  Users,
+  Video,
+  VideoOff,
+  Volume2,
+  Wifi,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { meetingsApi } from '@/api/endpoints';
+import { getApiErrorMessage, setStoredMeetingToken } from '@/api/client';
+import { updateMediaPrefs } from '@/store/mediaPrefsSlice';
+import { AppHeader } from '@/components/layout/AppHeader';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Badge, Card } from '@/components/ui/surfaces';
+import {
+  VIRTUAL_BACKGROUNDS,
+  applyVideoBackgroundEffect,
+  createMicLevelMonitor,
+  enumerateMediaDevices,
+  getMediaCapabilities,
+  playSpeakerTestTone,
+} from '@/services/mediaEngine';
+import { formatMeetingLink, getInitials } from '@/lib/utils';
+
+export function PreJoinPage() {
+  const { code } = useParams();
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const dispatch = useDispatch();
+
+  const { user } = useSelector((s) => s.auth);
+  const prefs = useSelector((s) => s.mediaPrefs);
+
+  const [lookup, setLookup] = useState(null);
+  const [lookupError, setLookupError] = useState('');
+  const [loadingLookup, setLoadingLookup] = useState(true);
+
+  const [displayName, setDisplayName] = useState(user?.name || '');
+  const [passcode, setPasscode] = useState('');
+  const [joining, setJoining] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  const [devices, setDevices] = useState({ microphones: [], cameras: [], speakers: [] });
+  const [permissionError, setPermissionError] = useState('');
+  const [micLevel, setMicLevel] = useState(0);
+  const [testingMic, setTestingMic] = useState(false);
+
+  const videoRef = useRef(null);
+  const localVideoTrackRef = useRef(null);
+  const localAudioTrackRef = useRef(null);
+  const stopMonitorRef = useRef(null);
+  const capabilities = getMediaCapabilities();
+
+  useEffect(() => {
+    if (user?.name && !displayName) {
+      setDisplayName(user.name);
+    }
+  }, [user, displayName]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoadingLookup(true);
+    setLookupError('');
+
+    meetingsApi
+      .lookup(code)
+      .then((data) => {
+        if (!cancelled) setLookup(data);
+      })
+      .catch((err) => {
+        if (!cancelled) setLookupError(getApiErrorMessage(err, 'Meeting not found'));
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingLookup(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [code]);
+
+  const cleanupTracks = useCallback(() => {
+    if (stopMonitorRef.current) {
+      stopMonitorRef.current();
+      stopMonitorRef.current = null;
+    }
+    if (localVideoTrackRef.current) {
+      localVideoTrackRef.current.stop();
+      localVideoTrackRef.current = null;
+    }
+    if (localAudioTrackRef.current) {
+      localAudioTrackRef.current.stop();
+      localAudioTrackRef.current = null;
+    }
+  }, []);
+
+  const initDevicesAndPreview = useCallback(async () => {
+    cleanupTracks();
+    setPermissionError('');
+
+    try {
+      if (!prefs.camOff) {
+        try {
+          const vTrack = await createLocalVideoTrack({
+            deviceId: prefs.preferredCamId || undefined,
+            resolution: { width: 1280, height: 720, frameRate: 30 },
+          });
+          localVideoTrackRef.current = vTrack;
+          if (videoRef.current) {
+            vTrack.attach(videoRef.current);
+          }
+          if (prefs.backgroundEffect !== 'none') {
+            applyVideoBackgroundEffect(
+              vTrack,
+              prefs.backgroundEffect,
+              prefs.virtualBackgroundId
+            ).catch(() => {});
+          }
+        } catch (camErr) {
+          if (camErr?.name === 'NotAllowedError' || camErr?.name === 'PermissionDeniedError') {
+            setPermissionError(
+              'Camera permission was denied. Allow camera access in your browser site settings and click Retry.'
+            );
+          } else {
+            setPermissionError(`Camera unavailable: ${camErr?.message || 'No camera detected'}`);
+          }
+        }
+      }
+
+      if (!prefs.micMuted) {
+        try {
+          const aTrack = await createLocalAudioTrack({
+            deviceId: prefs.preferredMicId || undefined,
+            noiseSuppression: prefs.originalSound ? false : prefs.noiseSuppression,
+            echoCancellation: prefs.originalSound ? false : prefs.echoCancellation,
+            autoGainControl: prefs.originalSound ? false : prefs.autoGainControl,
+          });
+          localAudioTrackRef.current = aTrack;
+          const audioStream = new MediaStream([aTrack.mediaStreamTrack]);
+          stopMonitorRef.current = createMicLevelMonitor(audioStream, setMicLevel);
+        } catch (micErr) {
+          if (micErr?.name === 'NotAllowedError' || micErr?.name === 'PermissionDeniedError') {
+            setPermissionError(
+              'Microphone permission was denied. Allow microphone access in your browser site settings.'
+            );
+          }
+        }
+      } else {
+        setMicLevel(0);
+      }
+
+      const list = await enumerateMediaDevices();
+      setDevices(list);
+    } catch (err) {
+      setPermissionError(err?.message || 'Unable to inspect media devices.');
+    }
+  }, [
+    cleanupTracks,
+    prefs.camOff,
+    prefs.micMuted,
+    prefs.preferredCamId,
+    prefs.preferredMicId,
+    prefs.noiseSuppression,
+    prefs.echoCancellation,
+    prefs.autoGainControl,
+    prefs.originalSound,
+    prefs.backgroundEffect,
+    prefs.virtualBackgroundId,
+  ]);
+
+  useEffect(() => {
+    initDevicesAndPreview();
+    const onDeviceChange = () => {
+      enumerateMediaDevices().then(setDevices).catch(() => {});
+    };
+    navigator.mediaDevices?.addEventListener?.('devicechange', onDeviceChange);
+    return () => {
+      navigator.mediaDevices?.removeEventListener?.('devicechange', onDeviceChange);
+      cleanupTracks();
+    };
+  }, [initDevicesAndPreview, cleanupTracks]);
+
+  const handleToggleBg = async (effect, virtualId = prefs.virtualBackgroundId) => {
+    dispatch(updateMediaPrefs({ backgroundEffect: effect, virtualBackgroundId: virtualId }));
+    if (localVideoTrackRef.current) {
+      const res = await applyVideoBackgroundEffect(localVideoTrackRef.current, effect, virtualId);
+      if (!res.supported && effect !== 'none') {
+        toast.error(res.reason || 'Background effects unsupported in this browser');
+      }
+    }
+  };
+
+  const handleMicLoopbackTest = async () => {
+    if (!localAudioTrackRef.current) {
+      toast.info('Unmute your microphone to test audio input');
+      return;
+    }
+    try {
+      setTestingMic(true);
+      const stream = new MediaStream([localAudioTrackRef.current.mediaStreamTrack]);
+      const recorder = new MediaRecorder(stream);
+      const chunks = [];
+      recorder.ondataavailable = (e) => e.data.size > 0 && chunks.push(e.data);
+      recorder.start();
+      toast.info('Recording 3-second mic sample...');
+      setTimeout(() => recorder.stop(), 3000);
+      recorder.onstop = async () => {
+        const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+        const audio = new Audio(URL.createObjectURL(blob));
+        if (prefs.preferredSpeakerId && typeof audio.setSinkId === 'function') {
+          await audio.setSinkId(prefs.preferredSpeakerId).catch(() => {});
+        }
+        await audio.play();
+        setTestingMic(false);
+      };
+    } catch (err) {
+      setTestingMic(false);
+      toast.error(err?.message || 'Microphone test failed');
+    }
+  };
+
+  const handleSpeakerTest = async () => {
+    try {
+      await playSpeakerTestTone(prefs.preferredSpeakerId);
+    } catch (err) {
+      toast.error(err?.message || 'Unable to play test tone');
+    }
+  };
+
+  const handleCopyInvite = async () => {
+    await navigator.clipboard.writeText(formatMeetingLink(code));
+    setCopied(true);
+    toast.success('Meeting link copied');
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleJoin = async (e) => {
+    e.preventDefault();
+    if (!user && !displayName.trim()) {
+      toast.error('Please enter your display name to join');
+      return;
+    }
+    setJoining(true);
+    try {
+      const guestKey = localStorage.getItem('meridian_guest_key') || '';
+      const inviteToken = searchParams.get('invite') || '';
+      const res = await meetingsApi.join(code, {
+        displayName: displayName.trim() || user?.name,
+        passcode: passcode || undefined,
+        guestKey: guestKey || undefined,
+        invitationToken: inviteToken || undefined,
+      });
+
+      if (res.guestKey) {
+        localStorage.setItem('meridian_guest_key', res.guestKey);
+      }
+      setStoredMeetingToken(res.meeting.meetingCode, res.meetingSessionToken);
+      cleanupTracks();
+
+      navigate(`/meet/${res.meeting.meetingCode}`, {
+        state: {
+          joinResult: res,
+        },
+      });
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'Could not join meeting'));
+    } finally {
+      setJoining(false);
+    }
+  };
+
+  const meeting = lookup?.meeting;
+  const authBlocked = meeting?.accessPolicy === 'authenticated_only' && !user;
+
+  return (
+    <div className="min-h-screen bg-[var(--bg-canvas)]">
+      <AppHeader />
+
+      <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:py-12">
+        {loadingLookup ? (
+          <div className="py-24 text-center text-sm text-[var(--text-secondary)]">
+            Checking meeting details...
+          </div>
+        ) : lookupError ? (
+          <Card className="mx-auto max-w-md p-8 text-center space-y-4">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[var(--danger-soft)] text-[var(--danger)]">
+              <AlertCircle className="h-6 w-6" />
+            </div>
+            <h1 className="text-xl font-semibold">Unable to access meeting</h1>
+            <p className="text-sm text-[var(--text-secondary)]">{lookupError}</p>
+            <Button onClick={() => navigate('/')}>Return home</Button>
+          </Card>
+        ) : (
+          <motion.div
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-start"
+          >
+            {/* Left: Large Google Meet Camera Preview */}
+            <div className="lg:col-span-7 space-y-4">
+              {searchParams.get('new') === '1' && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--accent-primary)]/30 bg-[var(--accent-soft)] px-4 py-3">
+                  <div className="text-sm">
+                    <span className="font-semibold text-[var(--accent-primary)]">
+                      Your meeting is ready.
+                    </span>{' '}
+                    <span className="text-[var(--text-secondary)]">
+                      Share the invite link so others can join.
+                    </span>
+                  </div>
+                  <Button size="sm" variant="secondary" onClick={handleCopyInvite}>
+                    {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copied ? 'Copied' : 'Copy link'}
+                  </Button>
+                </div>
+              )}
+
+              <div className="relative aspect-video w-full overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-stage)] shadow-[var(--shadow-md)]">
+                {!prefs.camOff ? (
+                  <video
+                    ref={videoRef}
+                    autoPlay
+                    muted
+                    playsInline
+                    className={`h-full w-full object-cover ${prefs.mirrorVideo ? '-scale-x-100' : ''}`}
+                  />
+                ) : (
+                  <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-[var(--bg-tile)]">
+                    <div
+                      className="flex h-24 w-24 items-center justify-center rounded-full text-2xl font-semibold text-white shadow-md"
+                      style={{ backgroundColor: user?.avatarColor || '#2563EB' }}
+                    >
+                      {getInitials(displayName || user?.name || 'Guest')}
+                    </div>
+                    <p className="text-sm text-[var(--text-secondary)]">Camera is off</p>
+                  </div>
+                )}
+
+                {/* Top Status Pills */}
+                <div className="absolute left-4 top-4 flex items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-black/55 px-3 py-1 text-xs font-medium text-white backdrop-blur-sm">
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        prefs.micMuted ? 'bg-red-400' : 'bg-emerald-400'
+                      }`}
+                    />
+                    {displayName || 'Guest'}
+                  </span>
+                </div>
+
+                {/* Live Mic Meter Bar */}
+                {!prefs.micMuted && (
+                  <div className="absolute bottom-4 left-4 flex items-center gap-1.5 rounded-full bg-black/55 px-3 py-1.5 backdrop-blur-sm">
+                    <Mic className="h-3.5 w-3.5 text-emerald-400" />
+                    <div className="h-1.5 w-16 overflow-hidden rounded-full bg-white/25">
+                      <div
+                        className="h-full bg-emerald-400 transition-all duration-75"
+                        style={{ width: `${micLevel}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Bottom Center Mic / Cam / Mirror / Effects Controls */}
+                <div className="absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-3">
+                  <button
+                    type="button"
+                    aria-label={prefs.micMuted ? 'Unmute microphone' : 'Mute microphone'}
+                    onClick={() => dispatch(updateMediaPrefs({ micMuted: !prefs.micMuted }))}
+                    className={`flex h-12 w-12 items-center justify-center rounded-full border transition-all cursor-pointer shadow-md ${
+                      prefs.micMuted
+                        ? 'border-transparent bg-[var(--danger)] text-white hover:bg-[var(--danger-hover)]'
+                        : 'border-white/25 bg-black/55 text-white hover:bg-black/75 backdrop-blur-sm'
+                    }`}
+                  >
+                    {prefs.micMuted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-label={prefs.camOff ? 'Turn camera on' : 'Turn camera off'}
+                    onClick={() => dispatch(updateMediaPrefs({ camOff: !prefs.camOff }))}
+                    className={`flex h-12 w-12 items-center justify-center rounded-full border transition-all cursor-pointer shadow-md ${
+                      prefs.camOff
+                        ? 'border-transparent bg-[var(--danger)] text-white hover:bg-[var(--danger-hover)]'
+                        : 'border-white/25 bg-black/55 text-white hover:bg-black/75 backdrop-blur-sm'
+                    }`}
+                  >
+                    {prefs.camOff ? <VideoOff className="h-5 w-5" /> : <Video className="h-5 w-5" />}
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-label="Mirror preview"
+                    title="Mirror video"
+                    onClick={() => dispatch(updateMediaPrefs({ mirrorVideo: !prefs.mirrorVideo }))}
+                    className={`flex h-10 w-10 items-center justify-center rounded-full border transition-all cursor-pointer ${
+                      prefs.mirrorVideo
+                        ? 'border-white/40 bg-[var(--accent-primary)] text-white'
+                        : 'border-white/25 bg-black/55 text-white hover:bg-black/75'
+                    }`}
+                  >
+                    <FlipHorizontal className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              {permissionError && (
+                <div className="flex items-start justify-between gap-3 rounded-xl border border-[var(--warning)]/40 bg-[var(--warning-soft)] p-3.5 text-sm">
+                  <div className="flex items-start gap-2.5">
+                    <AlertCircle className="h-4 w-4 shrink-0 text-[var(--warning)] mt-0.5" />
+                    <span className="text-[var(--text-primary)]">{permissionError}</span>
+                  </div>
+                  <Button size="sm" variant="secondary" onClick={initDevicesAndPreview}>
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Retry
+                  </Button>
+                </div>
+              )}
+
+              {/* Device & Effect Selectors */}
+              <Card className="p-4 space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-[var(--text-secondary)]">
+                      Microphone
+                    </label>
+                    <select
+                      value={prefs.preferredMicId}
+                      onChange={(e) =>
+                        dispatch(updateMediaPrefs({ preferredMicId: e.target.value }))
+                      }
+                      className="h-9 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-xs"
+                    >
+                      <option value="">Default microphone</option>
+                      {devices.microphones.map((d, i) => (
+                        <option key={d.deviceId || i} value={d.deviceId}>
+                          {d.label || `Microphone ${i + 1}`}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-[var(--text-secondary)]">
+                      Camera
+                    </label>
+                    <select
+                      value={prefs.preferredCamId}
+                      onChange={(e) =>
+                        dispatch(updateMediaPrefs({ preferredCamId: e.target.value }))
+                      }
+                      className="h-9 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-xs"
+                    >
+                      <option value="">Default camera</option>
+                      {devices.cameras.map((d, i) => (
+                        <option key={d.deviceId || i} value={d.deviceId}>
+                          {d.label || `Camera ${i + 1}`}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-[var(--text-secondary)]">
+                      Speakers
+                    </label>
+                    {capabilities.speakerSelectionSupported ? (
+                      <select
+                        value={prefs.preferredSpeakerId}
+                        onChange={(e) =>
+                          dispatch(updateMediaPrefs({ preferredSpeakerId: e.target.value }))
+                        }
+                        className="h-9 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-xs"
+                      >
+                        <option value="">System default output</option>
+                        {devices.speakers.map((d, i) => (
+                          <option key={d.deviceId || i} value={d.deviceId}>
+                            {d.label || `Speaker ${i + 1}`}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <div className="flex h-9 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-2.5 text-xs text-[var(--text-muted)]">
+                        Managed by OS / browser
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={handleMicLoopbackTest}
+                      loading={testingMic}
+                    >
+                      <Mic className="h-3.5 w-3.5" />
+                      {testingMic ? 'Listening (3s)...' : 'Test mic'}
+                    </Button>
+                    <Button size="sm" variant="secondary" onClick={handleSpeakerTest}>
+                      <Volume2 className="h-3.5 w-3.5" />
+                      Test speakers
+                    </Button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Sparkles className="h-3.5 w-3.5 text-[var(--text-muted)] mr-1" />
+                    <Button
+                      size="sm"
+                      variant={prefs.backgroundEffect === 'none' ? 'default' : 'ghost'}
+                      onClick={() => handleToggleBg('none')}
+                    >
+                      No effect
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant={prefs.backgroundEffect === 'blur' ? 'default' : 'ghost'}
+                      onClick={() => handleToggleBg('blur')}
+                      disabled={!capabilities.backgroundEffectsSupported}
+                    >
+                      Blur
+                    </Button>
+                    {VIRTUAL_BACKGROUNDS.slice(0, 2).map((bg) => (
+                      <Button
+                        key={bg.id}
+                        size="sm"
+                        variant={
+                          prefs.backgroundEffect === 'virtual' &&
+                          prefs.virtualBackgroundId === bg.id
+                            ? 'default'
+                            : 'ghost'
+                        }
+                        onClick={() => handleToggleBg('virtual', bg.id)}
+                        disabled={!capabilities.backgroundEffectsSupported}
+                      >
+                        {bg.label}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              </Card>
+            </div>
+
+            {/* Right: Meeting Summary & Join CTA */}
+            <div className="lg:col-span-5">
+              <Card className="p-6 sm:p-7 space-y-5 shadow-[var(--shadow-sm)]">
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant={lookup?.livekitConfigured ? 'success' : 'warning'}>
+                      <Wifi className="h-3 w-3" />
+                      {lookup?.livekitConfigured ? 'Media server ready' : 'LiveKit unconfigured'}
+                    </Badge>
+                    {meeting?.isLocked && (
+                      <Badge variant="danger">
+                        <Lock className="h-3 w-3" />
+                        Locked
+                      </Badge>
+                    )}
+                    {meeting?.waitingRoomEnabled && (
+                      <Badge variant="accent">
+                        <Shield className="h-3 w-3" />
+                        Waiting room
+                      </Badge>
+                    )}
+                  </div>
+
+                  <h1 className="text-2xl font-semibold tracking-tight">{meeting?.title}</h1>
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--text-secondary)]">
+                    <span className="font-mono">{meeting?.meetingCode}</span>
+                    {meeting?.host?.name && <span>Host: {meeting.host.name}</span>}
+                    <span className="inline-flex items-center gap-1">
+                      <Users className="h-3.5 w-3.5" />
+                      {lookup?.admittedCount || 0} in call
+                    </span>
+                  </div>
+                </div>
+
+                {authBlocked ? (
+                  <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-4">
+                    <p className="text-sm text-[var(--text-secondary)]">
+                      This meeting requires a Meridian account to join.
+                    </p>
+                    <Button
+                      className="w-full"
+                      onClick={() =>
+                        navigate(`/login?redirect=${encodeURIComponent(`/join/${code}`)}`)
+                      }
+                    >
+                      Sign in to continue
+                    </Button>
+                  </div>
+                ) : (
+                  <form onSubmit={handleJoin} className="space-y-4">
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-medium text-[var(--text-secondary)]">
+                        Your name in this meeting
+                      </label>
+                      <Input
+                        value={displayName}
+                        onChange={(e) => setDisplayName(e.target.value)}
+                        placeholder="Enter your display name"
+                        required={!user}
+                      />
+                    </div>
+
+                    {meeting?.hasPasscode && (
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-medium text-[var(--text-secondary)]">
+                          Meeting passcode
+                        </label>
+                        <Input
+                          type="password"
+                          value={passcode}
+                          onChange={(e) => setPasscode(e.target.value)}
+                          placeholder="Enter passcode"
+                          required
+                        />
+                      </div>
+                    )}
+
+                    <div className="rounded-xl bg-[var(--bg-surface-subtle)] p-3 text-xs text-[var(--text-secondary)] space-y-1">
+                      <div>
+                        Joining with microphone{' '}
+                        <strong>{prefs.micMuted ? 'muted' : 'on'}</strong> and camera{' '}
+                        <strong>{prefs.camOff ? 'off' : 'on'}</strong>.
+                      </div>
+                      {meeting?.waitingRoomEnabled && (
+                        <div>The host will admit you from the waiting room.</div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                      <Button
+                        type="submit"
+                        variant="pill"
+                        size="lg"
+                        loading={joining}
+                        disabled={meeting?.isLocked && !user}
+                        className="flex-1 h-12 text-[15px]"
+                      >
+                        {meeting?.waitingRoomEnabled ? 'Ask to join' : 'Join now'}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="lg"
+                        className="h-12"
+                        onClick={handleCopyInvite}
+                      >
+                        <Copy className="h-4 w-4" />
+                      </Button>
+                    </div>
+
+                    {!user && (
+                      <p className="text-center text-xs text-[var(--text-muted)]">
+                        Have an account?{' '}
+                        <Link
+                          to={`/login?redirect=${encodeURIComponent(`/join/${code}`)}`}
+                          className="text-[var(--accent-primary)] hover:underline"
+                        >
+                          Sign in
+                        </Link>
+                      </p>
+                    )}
+                  </form>
+                )}
+              </Card>
+            </div>
+          </motion.div>
+        )}
+      </main>
+    </div>
+  );
+}

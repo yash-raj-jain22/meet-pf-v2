@@ -1,0 +1,13 @@
+{
+  "name": "meridian-meet",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Meridian — Private Google Meet-inspired video conferencing platform",
+  "scripts": {
+    "dev:backend": "npm --prefix backend run dev",
+    "dev:worker": "npm --prefix backend run worker",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "build:frontend": "npm --prefix frontend run build",
+    "test:backend": "npm --prefix backend test"
+  }
+}

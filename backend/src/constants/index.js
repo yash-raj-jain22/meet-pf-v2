@@ -1,0 +1,91 @@
+export const COOKIE_NAMES = {
+  ACCESS_TOKEN: 'meridian_access',
+  REFRESH_TOKEN: 'meridian_refresh',
+};
+
+export const MEETING_STATUS = {
+  SCHEDULED: 'scheduled',
+  WAITING: 'waiting',
+  LIVE: 'live',
+  ENDED: 'ended',
+  CANCELLED: 'cancelled',
+};
+
+export const ACCESS_POLICY = {
+  OPEN: 'open',
+  AUTHENTICATED_ONLY: 'authenticated_only',
+  INVITE_ONLY: 'invite_only',
+};
+
+export const PARTICIPANT_ROLE = {
+  HOST: 'host',
+  COHOST: 'cohost',
+  PARTICIPANT: 'participant',
+  GUEST: 'guest',
+};
+
+export const PARTICIPANT_STATUS = {
+  WAITING: 'waiting',
+  ADMITTED: 'admitted',
+  REJECTED: 'rejected',
+  LEFT: 'left',
+  REMOVED: 'removed',
+  BLOCKED: 'blocked',
+};
+
+export const SCREEN_SHARE_POLICY = {
+  EVERYONE: 'everyone',
+  HOST_ONLY: 'host_only',
+  SELECTED: 'selected',
+  APPROVAL_REQUIRED: 'approval_required',
+};
+
+export const RECORDING_STATUS = {
+  RECORDING: 'recording',
+  PAUSED: 'paused',
+  PROCESSING: 'processing',
+  READY: 'ready',
+  FAILED: 'failed',
+};
+
+export const JOB_TYPE = {
+  SEND_EMAIL: 'send_email',
+  MEETING_REMINDER: 'meeting_reminder',
+  PROCESS_RECORDING: 'process_recording',
+  GENERATE_AI_SUMMARY: 'generate_ai_summary',
+  CLEANUP_EXPIRED: 'cleanup_expired',
+};
+
+export const JOB_STATUS = {
+  PENDING: 'pending',
+  PROCESSING: 'processing',
+  COMPLETED: 'completed',
+  FAILED: 'failed',
+};
+
+export const AVATAR_PALETTE = [
+  '#2563EB',
+  '#4F46E5',
+  '#0891B2',
+  '#059669',
+  '#D97706',
+  '#DB2777',
+  '#7C3AED',
+  '#0D9488',
+];
+
+export const ALLOWED_CHAT_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'application/pdf',
+  'text/plain',
+  'text/csv',
+  'application/json',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+]);
+
+export const MAX_CHAT_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10 MB
+export const MAX_RECORDING_CLIENT_BYTES = 100 * 1024 * 1024; // 100 MB Cloudinary safe boundary

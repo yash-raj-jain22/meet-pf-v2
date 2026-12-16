@@ -1,0 +1,57 @@
+import { Router } from 'express';
+import { optionalAuth, requireAuth, requireMeetingAccess } from '../../middleware/auth.js';
+import { validate } from '../../middleware/validate.js';
+import * as meetingsController from './meetings.controller.js';
+import {
+  createMeetingSchema,
+  joinMeetingSchema,
+  updateControlsSchema,
+} from './meetings.validator.js';
+
+const router = Router();
+
+router.get('/history', requireAuth, meetingsController.getMeetingHistory);
+router.get('/:code/summary', requireAuth, meetingsController.getMeetingSummary);
+router.post('/', requireAuth, validate(createMeetingSchema), meetingsController.createMeeting);
+router.get('/lookup/:code', optionalAuth, meetingsController.lookupMeeting);
+router.post('/:code/join', optionalAuth, validate(joinMeetingSchema), meetingsController.joinMeeting);
+
+router.post(
+  '/:code/token',
+  optionalAuth,
+  requireMeetingAccess(),
+  meetingsController.refreshMeetingToken
+);
+router.get(
+  '/:code/state',
+  optionalAuth,
+  requireMeetingAccess({ allowWaiting: true }),
+  meetingsController.getMeetingState
+);
+router.post(
+  '/:code/leave',
+  optionalAuth,
+  requireMeetingAccess({ allowWaiting: true }),
+  meetingsController.leaveMeeting
+);
+router.post(
+  '/:code/end',
+  optionalAuth,
+  requireMeetingAccess({ hostOnly: true }),
+  meetingsController.endMeeting
+);
+router.patch(
+  '/:code/controls',
+  optionalAuth,
+  requireMeetingAccess({ hostOnly: true }),
+  validate(updateControlsSchema),
+  meetingsController.updateControls
+);
+router.get(
+  '/:code/audit',
+  optionalAuth,
+  requireMeetingAccess({ hostOnly: true }),
+  meetingsController.getAuditEvents
+);
+
+export default router;

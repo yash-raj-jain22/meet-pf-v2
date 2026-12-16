@@ -1,0 +1,246 @@
+import { createSlice } from '@reduxjs/toolkit';
+
+const initialState = {
+  meeting: null,
+  self: null,
+  isModerator: false,
+  participants: [],
+  waitingRoom: [],
+  messages: [],
+  polls: [],
+  questions: [],
+  breakoutRooms: [],
+  whiteboard: { version: 0, elements: [] },
+  recordings: [],
+  transcriptSegments: [],
+  reactions: [],
+  liveCaptions: [], // transient captions shown in caption bar
+  activePanel: null, // null | 'people' | 'chat' | 'activities' | 'host' | 'info'
+  unreadChatCount: 0,
+  layout: 'auto', // 'auto' | 'gallery' | 'speaker'
+  pinnedIdentity: null,
+  activeSpeakerIdentity: null,
+  socketConnected: false,
+  breakoutBroadcast: null,
+  activeBreakoutRoom: null,
+};
+
+const meetingSlice = createSlice({
+  name: 'meeting',
+  initialState,
+  reducers: {
+    resetMeetingState() {
+      return initialState;
+    },
+    hydrateMeetingState(state, action) {
+      const s = action.payload;
+      state.meeting = s.meeting || null;
+      state.self = s.self || null;
+      state.isModerator = Boolean(s.isModerator);
+      state.participants = s.participants || [];
+      state.waitingRoom = s.waitingRoom || [];
+      state.messages = s.messages || [];
+      state.polls = s.polls || [];
+      state.questions = s.questions || [];
+      state.breakoutRooms = s.breakoutRooms || [];
+      state.whiteboard = s.whiteboard || { version: 0, elements: [] };
+      state.recordings = s.recordings || [];
+      state.transcriptSegments = s.transcriptSegments || [];
+    },
+    setSocketConnected(state, action) {
+      state.socketConnected = Boolean(action.payload);
+    },
+    setMeetingMetadata(state, action) {
+      state.meeting = action.payload;
+    },
+    setParticipantsList(state, action) {
+      state.participants = action.payload;
+      if (state.self) {
+        const updatedSelf = action.payload.find(
+          (p) => p.participantIdentity === state.self.participantIdentity
+        );
+        if (updatedSelf) {
+          state.self = updatedSelf;
+          state.isModerator = updatedSelf.role === 'host' || updatedSelf.role === 'cohost';
+        }
+      }
+    },
+    upsertParticipant(state, action) {
+      const p = action.payload;
+      const idx = state.participants.findIndex(
+        (x) => x.participantIdentity === p.participantIdentity
+      );
+      if (idx === -1) state.participants.push(p);
+      else state.participants[idx] = p;
+
+      if (state.self?.participantIdentity === p.participantIdentity) {
+        state.self = p;
+        state.isModerator = p.role === 'host' || p.role === 'cohost';
+      }
+    },
+    removeParticipantById(state, action) {
+      const identity = action.payload;
+      state.participants = state.participants.filter((p) => p.participantIdentity !== identity);
+      if (state.pinnedIdentity === identity) state.pinnedIdentity = null;
+    },
+    setWaitingRoom(state, action) {
+      state.waitingRoom = action.payload;
+    },
+    addWaitingParticipant(state, action) {
+      const p = action.payload;
+      if (!state.waitingRoom.some((w) => w.participantIdentity === p.participantIdentity)) {
+        state.waitingRoom.push(p);
+      }
+    },
+    addOptimisticMessage(state, action) {
+      const msg = action.payload;
+      if (!state.messages.some((m) => m.clientMessageId === msg.clientMessageId)) {
+        state.messages.push(msg);
+      }
+    },
+    markMessageFailed(state, action) {
+      const clientMessageId = action.payload;
+      const msg = state.messages.find((m) => m.clientMessageId === clientMessageId);
+      if (msg) msg.deliveryStatus = 'failed';
+    },
+    upsertServerMessage(state, action) {
+      const msg = action.payload;
+      const idx = state.messages.findIndex((m) => m.clientMessageId === msg.clientMessageId);
+      if (idx === -1) {
+        state.messages.push({ ...msg, deliveryStatus: 'sent' });
+        if (state.activePanel !== 'chat') {
+          state.unreadChatCount += 1;
+        }
+      } else {
+        state.messages[idx] = { ...msg, deliveryStatus: 'sent' };
+      }
+      state.messages.sort((a, b) => (a.seq || Number.MAX_SAFE_INTEGER) - (b.seq || Number.MAX_SAFE_INTEGER));
+    },
+    upsertPoll(state, action) {
+      const poll = action.payload;
+      const idx = state.polls.findIndex((p) => p._id === poll._id);
+      if (idx === -1) state.polls.unshift(poll);
+      else {
+        const prevMine = state.polls[idx].mySelectedOptionIds;
+        state.polls[idx] = {
+          ...poll,
+          mySelectedOptionIds: poll.mySelectedOptionIds?.length ? poll.mySelectedOptionIds : prevMine || [],
+        };
+      }
+    },
+    upsertQuestion(state, action) {
+      const q = action.payload;
+      const idx = state.questions.findIndex((x) => x._id === q._id);
+      if (idx === -1) state.questions.push(q);
+      else state.questions[idx] = q;
+      state.questions.sort((a, b) => (b.upvoteCount || 0) - (a.upvoteCount || 0));
+    },
+    removeQuestionById(state, action) {
+      state.questions = state.questions.filter((q) => q._id !== action.payload);
+    },
+    applyWhiteboardOp(state, action) {
+      const payload = action.payload;
+      if (payload.op === 'add' && payload.element) {
+        if (!state.whiteboard.elements.some((e) => e.id === payload.element.id)) {
+          state.whiteboard.elements.push(payload.element);
+        }
+      } else if (payload.op === 'remove') {
+        state.whiteboard.elements = state.whiteboard.elements.filter(
+          (e) => e.id !== payload.elementId
+        );
+      } else if (payload.op === 'clear') {
+        state.whiteboard.elements = [];
+      }
+      if (payload.version !== undefined) state.whiteboard.version = payload.version;
+    },
+    setBreakoutRooms(state, action) {
+      state.breakoutRooms = action.payload;
+    },
+    setActiveBreakoutRoom(state, action) {
+      state.activeBreakoutRoom = action.payload;
+    },
+    setBreakoutBroadcast(state, action) {
+      state.breakoutBroadcast = action.payload;
+    },
+    pushReaction(state, action) {
+      state.reactions.push(action.payload);
+      if (state.reactions.length > 24) {
+        state.reactions.shift();
+      }
+    },
+    removeReaction(state, action) {
+      state.reactions = state.reactions.filter((r) => r.id !== action.payload);
+    },
+    pushCaptionSegment(state, action) {
+      const seg = action.payload;
+      const idx = state.liveCaptions.findIndex((c) => c.id === seg.id);
+      if (idx === -1) state.liveCaptions.push(seg);
+      else state.liveCaptions[idx] = seg;
+      if (state.liveCaptions.length > 4) {
+        state.liveCaptions = state.liveCaptions.slice(-4);
+      }
+      if (seg.isFinal) {
+        if (!state.transcriptSegments.some((t) => t.id === seg.id)) {
+          state.transcriptSegments.push(seg);
+        }
+      }
+    },
+    updateRecordingStatus(state, action) {
+      const { recordingState, recording } = action.payload;
+      if (state.meeting) state.meeting.recordingState = recordingState;
+      if (recording) {
+        const idx = state.recordings.findIndex((r) => r._id === recording._id);
+        if (idx === -1) state.recordings.unshift(recording);
+        else state.recordings[idx] = recording;
+      }
+    },
+    setActivePanel(state, action) {
+      const next = state.activePanel === action.payload ? null : action.payload;
+      state.activePanel = next;
+      if (next === 'chat') {
+        state.unreadChatCount = 0;
+      }
+    },
+    setLayout(state, action) {
+      state.layout = action.payload;
+    },
+    setPinnedIdentity(state, action) {
+      state.pinnedIdentity = state.pinnedIdentity === action.payload ? null : action.payload;
+    },
+    setActiveSpeakerIdentity(state, action) {
+      state.activeSpeakerIdentity = action.payload;
+    },
+  },
+});
+
+export const {
+  resetMeetingState,
+  hydrateMeetingState,
+  setSocketConnected,
+  setMeetingMetadata,
+  setParticipantsList,
+  upsertParticipant,
+  removeParticipantById,
+  setWaitingRoom,
+  addWaitingParticipant,
+  addOptimisticMessage,
+  markMessageFailed,
+  upsertServerMessage,
+  upsertPoll,
+  upsertQuestion,
+  removeQuestionById,
+  applyWhiteboardOp,
+  setBreakoutRooms,
+  setActiveBreakoutRoom,
+  setBreakoutBroadcast,
+  pushReaction,
+  removeReaction,
+  pushCaptionSegment,
+  updateRecordingStatus,
+  setActivePanel,
+  setLayout,
+  setPinnedIdentity,
+  setActiveSpeakerIdentity,
+} = meetingSlice.actions;
+
+export default meetingSlice.reducer;
