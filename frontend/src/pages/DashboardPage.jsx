@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useSelector } from 'react-redux';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -6,6 +6,7 @@ import { motion } from 'framer-motion';
 import {
   ArrowRight,
   Calendar,
+  CalendarPlus,
   Check,
   Clock,
   Copy,
@@ -13,6 +14,7 @@ import {
   Keyboard,
   Link2,
   Plus,
+  Search,
   Trash2,
   UserCheck,
   Video,
@@ -41,6 +43,8 @@ export function DashboardPage() {
   const [joinInput, setJoinInput] = useState('');
   const [creating, setCreating] = useState(false);
   const [copiedPersonal, setCopiedPersonal] = useState(false);
+  const [overviewSearch, setOverviewSearch] = useState('');
+  const [dateFilter, setDateFilter] = useState('all');
 
   const { data: upcomingData, isLoading: loadingUpcoming } = useQuery({
     queryKey: ['scheduled-upcoming'],
@@ -91,8 +95,50 @@ export function DashboardPage() {
     setTimeout(() => setCopiedPersonal(false), 2000);
   };
 
-  const upcomingMeetings = upcomingData?.meetings || [];
-  const recentMeetings = (historyData?.meetings || []).slice(0, 6);
+  const rawUpcoming = upcomingData?.meetings || [];
+  const rawHistory = historyData?.meetings || [];
+
+  const upcomingMeetings = useMemo(() => {
+    const q = overviewSearch.trim().toLowerCase();
+    const now = new Date();
+    const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+    const weekAhead = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+
+    return rawUpcoming.filter((m) => {
+      if (q) {
+        const hay = `${m.title || ''} ${m.meetingCode || ''} ${m.hostId?.name || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (dateFilter !== 'all') {
+        const t = new Date(m.startTime);
+        if (dateFilter === 'today' && (t < now || t > endOfToday)) return false;
+        if (dateFilter === 'week' && (t < now || t > weekAhead)) return false;
+      }
+      return true;
+    });
+  }, [rawUpcoming, overviewSearch, dateFilter]);
+
+  const recentMeetings = useMemo(() => {
+    const q = overviewSearch.trim().toLowerCase();
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+    const weekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+
+    return rawHistory
+      .filter((m) => {
+        if (q) {
+          const hay = `${m.title || ''} ${m.meetingCode || ''} ${m.hostName || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        if (dateFilter !== 'all') {
+          const t = new Date(m.startedAt || m.createdAt);
+          if (dateFilter === 'today' && t < startOfToday) return false;
+          if (dateFilter === 'week' && t < weekAgo) return false;
+        }
+        return true;
+      })
+      .slice(0, 6);
+  }, [rawHistory, overviewSearch, dateFilter]);
 
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)]">
@@ -232,6 +278,39 @@ export function DashboardPage() {
                   </Link>
                 </div>
 
+                <div className="mt-3 flex flex-col sm:flex-row sm:items-center gap-2">
+                  <div className="relative flex-1">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                    <Input
+                      value={overviewSearch}
+                      onChange={(e) => setOverviewSearch(e.target.value)}
+                      placeholder="Filter meetings by title or code..."
+                      aria-label="Filter meetings"
+                      className="h-8 pl-8 text-xs"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {[
+                      { id: 'all', label: 'All' },
+                      { id: 'today', label: 'Today' },
+                      { id: 'week', label: '7 days' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setDateFilter(opt.id)}
+                        className={`rounded-full px-2.5 py-1 text-[11px] font-medium cursor-pointer transition-colors ${
+                          dateFilter === opt.id
+                            ? 'bg-[var(--accent-primary)] text-white'
+                            : 'bg-[var(--bg-surface-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 <TabsContent value="upcoming" className="mt-4 space-y-3">
                   {loadingUpcoming ? (
                     <div className="py-10 text-center text-sm text-[var(--text-muted)]">
@@ -301,6 +380,22 @@ export function DashboardPage() {
                           >
                             <Copy className="h-3.5 w-3.5" />
                           </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label="Export .ics"
+                            title="Export to calendar (.ics)"
+                            onClick={async () => {
+                              try {
+                                await schedulingApi.downloadIcs(m._id, m.meetingCode);
+                                toast.success('Calendar event downloaded (.ics)');
+                              } catch (err) {
+                                toast.error(getApiErrorMessage(err));
+                              }
+                            }}
+                          >
+                            <CalendarPlus className="h-3.5 w-3.5" />
+                          </Button>
                           {String(m.hostId?._id || m.hostId) === String(user?.id || user?._id) && (
                             <>
                               <Button
@@ -355,11 +450,17 @@ export function DashboardPage() {
                               <span className="font-mono text-[11px] text-[var(--text-muted)]">
                                 {m.meetingCode}
                               </span>
+                              <Badge variant={m.status === 'ended' ? 'default' : 'success'}>
+                                {m.status}
+                              </Badge>
                             </div>
-                            <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--text-secondary)]">
+                              {m.hostName && <span>Host: {m.hostName}</span>}
+                              <span>·</span>
                               <span>{m.participantCount} participant(s)</span>
                               {m.recordingsCount > 0 && <Badge variant="accent">Recording</Badge>}
                               {m.hasTranscript && <Badge variant="success">Transcript</Badge>}
+                              {m.summaryStatus === 'ready' && <Badge variant="accent">Summary</Badge>}
                             </div>
                           </div>
 

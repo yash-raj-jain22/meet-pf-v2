@@ -24,6 +24,10 @@ export function participantChannel(meetingCode, participantIdentity) {
   return `participant:${meetingCode}:${participantIdentity}`;
 }
 
+export function userChannel(userId) {
+  return `user:${String(userId)}`;
+}
+
 export function emitToMeeting(meetingCode, event, payload) {
   if (!ioInstance) return;
   ioInstance.to(meetingRoomChannel(meetingCode)).emit(event, payload);
@@ -42,4 +46,9 @@ export function emitToModerators(meetingCode, event, payload) {
 export function emitToParticipant(meetingCode, participantIdentity, event, payload) {
   if (!ioInstance) return;
   ioInstance.to(participantChannel(meetingCode, participantIdentity)).emit(event, payload);
+}
+
+export function emitToUser(userId, event, payload) {
+  if (!ioInstance || !userId) return;
+  ioInstance.to(userChannel(userId)).emit(event, payload);
 }

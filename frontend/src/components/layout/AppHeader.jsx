@@ -6,14 +6,19 @@ import {
   Bell,
   Calendar,
   Check,
+  CheckCheck,
   Clock,
   LogOut,
   Monitor,
   Moon,
   Settings,
+  Shield,
   Sun,
+  Trash2,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { authApi, usersApi } from '@/api/endpoints';
+import { connectUserSocket, disconnectUserSocket } from '@/services/userSocket';
 import { clearUser } from '@/store/authSlice';
 import { setThemePreference } from '@/store/themeSlice';
 import { MeridianLogo } from '@/components/brand/MeridianLogo';
@@ -46,15 +51,33 @@ export function AppHeader() {
 
   const { data: notifData } = useQuery({
     queryKey: ['notifications'],
-    queryFn: usersApi.notifications,
+    queryFn: () => usersApi.notifications(),
     enabled: Boolean(user),
     refetchInterval: 60000,
   });
 
   const notifications = notifData?.notifications || [];
-  const unreadCount = notifications.filter((n) => !n.readAt).length;
+  const unreadCount = notifData?.unreadCount ?? notifications.filter((n) => !n.readAt).length;
+
+  useEffect(() => {
+    if (!user) {
+      disconnectUserSocket();
+      return;
+    }
+    const s = connectUserSocket();
+    const onNotification = ({ notification }) => {
+      if (!notification) return;
+      queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      toast(notification.title, { description: notification.body });
+    };
+    s.on('notification:new', onNotification);
+    return () => {
+      s.off('notification:new', onNotification);
+    };
+  }, [user, queryClient]);
 
   const handleLogout = async () => {
+    disconnectUserSocket();
     try {
       await authApi.logout();
     } catch {
@@ -86,11 +109,31 @@ export function AppHeader() {
     if (n.link) navigate(n.link);
   };
 
+  const handleMarkAllRead = async () => {
+    try {
+      await usersApi.markAllNotificationsRead();
+      queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      toast.success('All notifications marked as read');
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleDeleteNotification = async (e, id) => {
+    e.stopPropagation();
+    try {
+      await usersApi.deleteNotification(id);
+      queryClient.invalidateQueries({ queryKey: ['notifications'] });
+    } catch {
+      // ignore
+    }
+  };
+
   const timeStr = now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   const dateStr = now.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
 
   const navLinkClass = (path) =>
-    `px-3 py-1.5 rounded-full text-sm font-medium transition-colors ${
+    `px-2.5 lg:px-3 py-1.5 rounded-full text-sm font-medium whitespace-nowrap transition-colors ${
       location.pathname === path
         ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
         : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-subtle)]'
@@ -98,8 +141,8 @@ export function AppHeader() {
 
   return (
     <header className="sticky top-0 z-30 h-16 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/92 backdrop-blur-md">
-      <div className="mx-auto flex h-full max-w-7xl items-center justify-between px-4 sm:px-6">
-        <div className="flex items-center gap-6">
+      <div className="mx-auto flex h-full max-w-7xl items-center justify-between gap-2 px-3 sm:px-6">
+        <div className="flex items-center gap-3 lg:gap-6 min-w-0">
           <Link to="/" className="focus-visible:outline-none">
             <MeridianLogo />
           </Link>
@@ -115,6 +158,21 @@ export function AppHeader() {
               <Link to="/history" className={navLinkClass('/history')}>
                 History
               </Link>
+              <Link to="/notifications" className={navLinkClass('/notifications')}>
+                <span className="inline-flex items-center gap-1.5">
+                  Notifications
+                  {unreadCount > 0 && (
+                    <span className="inline-flex min-w-[18px] h-[18px] items-center justify-center rounded-full bg-[var(--accent-primary)] px-1 text-[10px] font-semibold text-white">
+                      {unreadCount > 9 ? '9+' : unreadCount}
+                    </span>
+                  )}
+                </span>
+              </Link>
+              {user.role === 'owner' && (
+                <Link to="/admin" className={navLinkClass('/admin')}>
+                  Admin
+                </Link>
+              )}
             </nav>
           )}
         </div>
@@ -167,8 +225,18 @@ export function AppHeader() {
                   </Button>
                 </PopoverTrigger>
                 <PopoverContent align="end" className="w-80 p-0">
-                  <div className="border-b border-[var(--border-subtle)] px-4 py-3 font-medium text-sm">
-                    Notifications
+                  <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
+                    <span className="font-medium text-sm">Notifications</span>
+                    {unreadCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleMarkAllRead}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent-primary)] hover:underline cursor-pointer"
+                      >
+                        <CheckCheck className="h-3.5 w-3.5" />
+                        Mark all read
+                      </button>
+                    )}
                   </div>
                   <div className="max-h-72 overflow-y-auto divide-y divide-[var(--border-subtle)]">
                     {notifications.length === 0 ? (
@@ -176,22 +244,44 @@ export function AppHeader() {
                         No notifications yet
                       </div>
                     ) : (
-                      notifications.map((n) => (
-                        <button
+                      notifications.slice(0, 8).map((n) => (
+                        <div
                           key={n._id}
-                          type="button"
                           onClick={() => handleMarkRead(n)}
-                          className={`w-full text-left px-4 py-3 hover:bg-[var(--bg-surface-subtle)] transition-colors cursor-pointer ${
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') handleMarkRead(n);
+                          }}
+                          className={`group flex items-start justify-between gap-2 w-full text-left px-4 py-3 hover:bg-[var(--bg-surface-subtle)] transition-colors cursor-pointer ${
                             !n.readAt ? 'bg-[var(--accent-soft)]/40' : ''
                           }`}
                         >
-                          <div className="text-sm font-medium">{n.title}</div>
-                          <div className="text-xs text-[var(--text-secondary)] mt-0.5 line-clamp-2">
-                            {n.body}
+                          <div className="min-w-0">
+                            <div className="text-sm font-medium truncate">{n.title}</div>
+                            <div className="text-xs text-[var(--text-secondary)] mt-0.5 line-clamp-2">
+                              {n.body}
+                            </div>
                           </div>
-                        </button>
+                          <button
+                            type="button"
+                            aria-label="Delete notification"
+                            onClick={(e) => handleDeleteNotification(e, n._id)}
+                            className="shrink-0 rounded p-1 text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-surface)] cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       ))
                     )}
+                  </div>
+                  <div className="border-t border-[var(--border-subtle)] px-4 py-2 text-center">
+                    <Link
+                      to="/notifications"
+                      className="text-xs font-medium text-[var(--accent-primary)] hover:underline"
+                    >
+                      Open notification center
+                    </Link>
                   </div>
                 </PopoverContent>
               </Popover>
@@ -230,10 +320,25 @@ export function AppHeader() {
                     <Clock className="h-4 w-4" />
                     History
                   </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => navigate('/notifications')} className="md:hidden">
+                    <Bell className="h-4 w-4" />
+                    Notifications
+                    {unreadCount > 0 && (
+                      <span className="ml-auto text-xs font-semibold text-[var(--accent-primary)]">
+                        {unreadCount}
+                      </span>
+                    )}
+                  </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => navigate('/settings')}>
                     <Settings className="h-4 w-4" />
                     Personal Settings
                   </DropdownMenuItem>
+                  {user.role === 'owner' && (
+                    <DropdownMenuItem onClick={() => navigate('/admin')}>
+                      <Shield className="h-4 w-4 text-[var(--accent-primary)]" />
+                      Admin Panel
+                    </DropdownMenuItem>
+                  )}
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
                     onClick={handleLogout}

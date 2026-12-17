@@ -1,4 +1,5 @@
 import { io } from 'socket.io-client';
+import { getStoredAccessToken } from '@/api/client';
 
 const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || window.location.origin;
 
@@ -10,9 +11,13 @@ export function connectMeetingSocket({ meetingToken }) {
     socket = null;
   }
 
+  const accessToken = getStoredAccessToken();
   socket = io(SOCKET_URL, {
     withCredentials: true,
-    auth: { meetingToken },
+    auth: {
+      ...(meetingToken ? { meetingToken } : {}),
+      ...(accessToken ? { accessToken } : {}),
+    },
     transports: ['websocket', 'polling'],
     reconnection: true,
     reconnectionAttempts: Infinity,

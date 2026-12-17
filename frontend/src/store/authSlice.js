@@ -1,10 +1,11 @@
 import { createAsyncThunk, createSlice } from '@reduxjs/toolkit';
+import { clearStoredAuthTokens } from '@/api/client';
 import { authApi } from '@/api/endpoints';
 
 export const fetchCurrentUser = createAsyncThunk('auth/fetchMe', async (_, { rejectWithValue }) => {
   try {
-    const data = await authApi.me();
-    return data.user;
+    const data = await authApi.session();
+    return data.user || null;
   } catch (err) {
     return rejectWithValue(err?.response?.status || 401);
   }
@@ -23,6 +24,7 @@ const authSlice = createSlice({
       state.initialized = true;
     },
     clearUser(state) {
+      clearStoredAuthTokens();
       state.user = null;
       state.initialized = true;
     },

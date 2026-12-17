@@ -1,0 +1,1025 @@
+import React, { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Activity,
+  AlertCircle,
+  Calendar,
+  CheckCircle2,
+  Database,
+  Download,
+  Eye,
+  FileText,
+  HardDrive,
+  LayoutDashboard,
+  LogOut,
+  Mail,
+  Play,
+  RefreshCw,
+  Search,
+  Shield,
+  Trash2,
+  UserCheck,
+  UserX,
+  Users,
+  Video,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { adminApi } from '@/api/endpoints';
+import { getApiErrorMessage } from '@/api/client';
+import { AppHeader } from '@/components/layout/AppHeader';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Badge, Card } from '@/components/ui/surfaces';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { formatDuration } from '@/lib/utils';
+
+function formatBytes(bytes = 0) {
+  if (!bytes) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let idx = 0;
+  let val = bytes;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx += 1;
+  }
+  return `${val.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+}
+
+const NAV_ITEMS = [
+  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'users', label: 'Users', icon: Users },
+  { id: 'meetings', label: 'Meetings', icon: Video },
+  { id: 'storage', label: 'Recordings & Storage', icon: HardDrive },
+  { id: 'health', label: 'System Health & Audit', icon: Activity },
+];
+
+export function AdminPage() {
+  const queryClient = useQueryClient();
+  const [section, setSection] = useState('overview');
+
+  // Filters
+  const [userQuery, setUserQuery] = useState('');
+  const [userStatus, setUserStatus] = useState('all');
+  const [meetingQuery, setMeetingQuery] = useState('');
+  const [meetingStatus, setMeetingStatus] = useState('all');
+
+  // Modals & Confirmations
+  const [selectedUserId, setSelectedUserId] = useState(null);
+  const [selectedMeetingId, setSelectedMeetingId] = useState(null);
+  const [confirmAction, setConfirmAction] = useState(null);
+  const [playbackUrl, setPlaybackUrl] = useState('');
+
+  const { data: overviewData, isLoading: loadingOverview } = useQuery({
+    queryKey: ['admin-overview'],
+    queryFn: adminApi.overview,
+    enabled: section === 'overview',
+  });
+
+  const { data: usersData, isLoading: loadingUsers } = useQuery({
+    queryKey: ['admin-users', userQuery, userStatus],
+    queryFn: () => adminApi.users({ q: userQuery, status: userStatus }),
+    enabled: section === 'users',
+  });
+
+  const { data: userDetailData } = useQuery({
+    queryKey: ['admin-user-detail', selectedUserId],
+    queryFn: () => adminApi.userDetails(selectedUserId),
+    enabled: Boolean(selectedUserId),
+  });
+
+  const { data: meetingsData, isLoading: loadingMeetings } = useQuery({
+    queryKey: ['admin-meetings', meetingQuery, meetingStatus],
+    queryFn: () => adminApi.meetings({ q: meetingQuery, status: meetingStatus }),
+    enabled: section === 'meetings',
+  });
+
+  const { data: meetingDetailData } = useQuery({
+    queryKey: ['admin-meeting-detail', selectedMeetingId],
+    queryFn: () => adminApi.meetingDetails(selectedMeetingId),
+    enabled: Boolean(selectedMeetingId),
+  });
+
+  const { data: recordingsData, isLoading: loadingRecordings } = useQuery({
+    queryKey: ['admin-recordings'],
+    queryFn: adminApi.recordings,
+    enabled: section === 'storage',
+  });
+
+  const { data: filesData, isLoading: loadingFiles } = useQuery({
+    queryKey: ['admin-files'],
+    queryFn: adminApi.files,
+    enabled: section === 'storage',
+  });
+
+  const {
+    data: healthData,
+    isLoading: loadingHealth,
+    refetch: refetchHealth,
+    isFetching: fetchingHealth,
+  } = useQuery({
+    queryKey: ['admin-health'],
+    queryFn: adminApi.health,
+    enabled: section === 'health',
+  });
+
+  const actionMutation = useMutation({
+    mutationFn: async (action) => {
+      if (action.type === 'toggleUser') {
+        return adminApi.updateUserStatus(action.id, action.nextActive);
+      }
+      if (action.type === 'revokeSessions') {
+        return adminApi.revokeUserSessions(action.id);
+      }
+      if (action.type === 'deleteMeeting') {
+        return adminApi.deleteMeeting(action.id);
+      }
+      if (action.type === 'deleteRecording') {
+        return adminApi.deleteRecording(action.id);
+      }
+      if (action.type === 'deleteFile') {
+        return adminApi.deleteFile(action.id);
+      }
+      return null;
+    },
+    onSuccess: (_res, action) => {
+      toast.success(action.successMessage || 'Action completed');
+      setConfirmAction(null);
+      queryClient.invalidateQueries({ queryKey: ['admin-overview'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-users'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-user-detail'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-meetings'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-recordings'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-files'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-health'] });
+    },
+    onError: (err) => {
+      toast.error(getApiErrorMessage(err));
+    },
+  });
+
+  const handleRecordingAccess = async (id, download = false) => {
+    try {
+      const res = await adminApi.recordingUrl(id, download);
+      if (download) {
+        window.open(res.url, '_blank', 'noopener,noreferrer');
+      } else {
+        setPlaybackUrl(res.url);
+      }
+    } catch (err) {
+      toast.error(getApiErrorMessage(err));
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[var(--bg-canvas)]">
+      <AppHeader />
+
+      <div className="mx-auto flex max-w-7xl flex-col lg:flex-row gap-6 px-4 py-6 sm:px-6">
+        {/* Sidebar Navigation */}
+        <aside className="lg:w-60 shrink-0">
+          <Card className="p-3 space-y-1">
+            <div className="flex items-center gap-2 px-3 py-2 mb-1 border-b border-[var(--border-subtle)]">
+              <Shield className="h-4 w-4 text-[var(--accent-primary)]" />
+              <span className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                Owner Admin
+              </span>
+            </div>
+            <div className="flex lg:flex-col gap-1 overflow-x-auto pb-1 lg:pb-0">
+              {NAV_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const active = section === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setSection(item.id)}
+                    className={`flex items-center gap-2.5 whitespace-nowrap rounded-xl px-3 py-2.5 text-sm font-medium transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <Icon className="h-4 w-4 shrink-0" />
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+          </Card>
+        </aside>
+
+        {/* Main Content */}
+        <main className="flex-1 min-w-0 space-y-6">
+          {/* OVERVIEW */}
+          {section === 'overview' && (
+            <>
+              <div>
+                <h1 className="text-2xl font-semibold">Admin Overview</h1>
+                <p className="text-sm text-[var(--text-secondary)]">
+                  Real-time workspace statistics, system status, and recent operational activity.
+                </p>
+              </div>
+
+              {loadingOverview ? (
+                <div className="py-12 text-center text-sm text-[var(--text-muted)]">
+                  Loading overview metrics...
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+                    {[
+                      { label: 'Registered Users', value: overviewData?.stats.totalUsers ?? 0, sub: `${overviewData?.stats.activeUsers ?? 0} active` },
+                      { label: 'Total Meetings', value: overviewData?.stats.totalMeetings ?? 0, sub: `${overviewData?.stats.activeMeetings ?? 0} live now` },
+                      { label: 'Scheduled', value: overviewData?.stats.totalScheduled ?? 0, sub: 'Upcoming' },
+                      { label: 'Recordings & Files', value: (overviewData?.stats.totalRecordings ?? 0) + (overviewData?.stats.totalFiles ?? 0), sub: formatBytes(overviewData?.stats.storageBytes?.total) },
+                    ].map((stat) => (
+                      <Card key={stat.label} className="p-4 space-y-1">
+                        <div className="text-xs text-[var(--text-muted)]">{stat.label}</div>
+                        <div className="text-2xl font-semibold">{stat.value}</div>
+                        <div className="text-xs text-[var(--text-secondary)]">{stat.sub}</div>
+                      </Card>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    <Card className="p-5 space-y-3">
+                      <h2 className="text-sm font-semibold">System Health Snapshot</h2>
+                      <div className="grid grid-cols-2 gap-2.5 text-xs">
+                        <div className="rounded-xl bg-[var(--bg-canvas)] p-3 flex items-center justify-between">
+                          <span>Backend API</span>
+                          <Badge variant="success">{overviewData?.systemHealth.apiStatus}</Badge>
+                        </div>
+                        <div className="rounded-xl bg-[var(--bg-canvas)] p-3 flex items-center justify-between">
+                          <span>MongoDB</span>
+                          <Badge variant={overviewData?.systemHealth.mongoConnected ? 'success' : 'danger'}>
+                            {overviewData?.systemHealth.mongoConnected ? 'Connected' : 'Down'}
+                          </Badge>
+                        </div>
+                        <div className="rounded-xl bg-[var(--bg-canvas)] p-3 flex items-center justify-between">
+                          <span>Socket.IO Clients</span>
+                          <span className="font-mono font-semibold">
+                            {overviewData?.systemHealth.socketClients ?? 0}
+                          </span>
+                        </div>
+                        <div className="rounded-xl bg-[var(--bg-canvas)] p-3 flex items-center justify-between">
+                          <span>Failed Jobs</span>
+                          <Badge variant={overviewData?.systemHealth.jobs?.failed > 0 ? 'warning' : 'default'}>
+                            {overviewData?.systemHealth.jobs?.failed ?? 0}
+                          </Badge>
+                        </div>
+                      </div>
+                    </Card>
+
+                    <Card className="p-5 space-y-3">
+                      <h2 className="text-sm font-semibold">Recent Admin & Meeting Activity</h2>
+                      <div className="space-y-2 max-h-56 overflow-y-auto text-xs">
+                        {(overviewData?.recentAdminActivity || []).map((ev) => (
+                          <div key={ev._id} className="flex justify-between gap-2 rounded-lg bg-[var(--bg-canvas)] px-3 py-2">
+                            <span>
+                              <strong>{ev.action}</strong> · {ev.targetLabel}
+                            </span>
+                            <span className="text-[var(--text-muted)] shrink-0">
+                              {new Date(ev.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                            </span>
+                          </div>
+                        ))}
+                        {(overviewData?.recentMeetingActivity || []).slice(0, 6).map((ev) => (
+                          <div key={ev._id} className="flex justify-between gap-2 rounded-lg bg-[var(--bg-canvas)] px-3 py-2">
+                            <span>
+                              <strong>{ev.actorName}</strong> · {ev.action}
+                            </span>
+                            <span className="text-[var(--text-muted)] shrink-0">
+                              {new Date(ev.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </Card>
+                  </div>
+                </>
+              )}
+            </>
+          )}
+
+          {/* USERS */}
+          {section === 'users' && (
+            <>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h1 className="text-2xl font-semibold">User Management</h1>
+                  <p className="text-sm text-[var(--text-secondary)]">
+                    Inspect registered accounts, revoke active sessions, or toggle access.
+                  </p>
+                </div>
+                <div className="flex gap-2">
+                  <div className="relative w-56">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                    <Input
+                      value={userQuery}
+                      onChange={(e) => setUserQuery(e.target.value)}
+                      placeholder="Search name or email..."
+                      className="h-9 pl-8 text-xs"
+                    />
+                  </div>
+                  <select
+                    value={userStatus}
+                    onChange={(e) => setUserStatus(e.target.value)}
+                    className="h-9 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-xs"
+                  >
+                    <option value="all">All statuses</option>
+                    <option value="active">Active</option>
+                    <option value="inactive">Deactivated</option>
+                  </select>
+                </div>
+              </div>
+
+              <Card className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-secondary)]">
+                    <tr>
+                      <th className="px-4 py-3 font-medium">User</th>
+                      <th className="px-4 py-3 font-medium">Role</th>
+                      <th className="px-4 py-3 font-medium">Status</th>
+                      <th className="px-4 py-3 font-medium">Sessions</th>
+                      <th className="px-4 py-3 font-medium">Hosted</th>
+                      <th className="px-4 py-3 font-medium">Last Active</th>
+                      <th className="px-4 py-3 font-medium text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-subtle)]">
+                    {loadingUsers ? (
+                      <tr>
+                        <td colSpan={7} className="px-4 py-8 text-center text-[var(--text-muted)]">
+                          Loading users...
+                        </td>
+                      </tr>
+                    ) : (usersData?.users || []).length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="px-4 py-8 text-center text-[var(--text-muted)]">
+                          No matching users
+                        </td>
+                      </tr>
+                    ) : (
+                      usersData.users.map((u) => (
+                        <tr key={u.id || u._id} className="hover:bg-[var(--bg-surface-subtle)]/40">
+                          <td className="px-4 py-3">
+                            <div className="font-medium text-sm">{u.name}</div>
+                            <div className="text-[var(--text-muted)]">{u.email}</div>
+                          </td>
+                          <td className="px-4 py-3">
+                            <Badge variant={u.role === 'owner' ? 'accent' : 'default'}>
+                              {u.role}
+                            </Badge>
+                          </td>
+                          <td className="px-4 py-3">
+                            <Badge variant={u.isActive ? 'success' : 'danger'}>
+                              {u.isActive ? 'Active' : 'Inactive'}
+                            </Badge>
+                          </td>
+                          <td className="px-4 py-3 font-mono">{u.activeSessionsCount}</td>
+                          <td className="px-4 py-3 font-mono">{u.hostedMeetingsCount}</td>
+                          <td className="px-4 py-3 text-[var(--text-secondary)]">
+                            {u.lastActiveAt || u.lastLoginAt
+                              ? new Date(u.lastActiveAt || u.lastLoginAt).toLocaleDateString()
+                              : 'Never'}
+                          </td>
+                          <td className="px-4 py-3 text-right space-x-1">
+                            <Button
+                              size="icon-sm"
+                              variant="ghost"
+                              title="View details"
+                              onClick={() => setSelectedUserId(u.id || u._id)}
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button
+                              size="icon-sm"
+                              variant="ghost"
+                              title="Revoke all sessions"
+                              onClick={() =>
+                                setConfirmAction({
+                                  type: 'revokeSessions',
+                                  id: u.id || u._id,
+                                  title: `Revoke sessions for ${u.name}?`,
+                                  description: 'This signs the user out of all active browsers and devices.',
+                                  successMessage: 'All user sessions revoked',
+                                })
+                              }
+                            >
+                              <LogOut className="h-3.5 w-3.5" />
+                            </Button>
+                            {u.role !== 'owner' && (
+                              <Button
+                                size="icon-sm"
+                                variant="ghost"
+                                title={u.isActive ? 'Deactivate account' : 'Activate account'}
+                                onClick={() =>
+                                  setConfirmAction({
+                                    type: 'toggleUser',
+                                    id: u.id || u._id,
+                                    nextActive: !u.isActive,
+                                    title: u.isActive ? `Deactivate ${u.name}?` : `Activate ${u.name}?`,
+                                    description: u.isActive
+                                      ? 'Deactivated accounts cannot sign in or host meetings and their sessions are revoked.'
+                                      : 'Restores sign-in access for this account.',
+                                    destructive: u.isActive,
+                                    successMessage: u.isActive ? 'Account deactivated' : 'Account activated',
+                                  })
+                                }
+                              >
+                                {u.isActive ? (
+                                  <UserX className="h-3.5 w-3.5 text-[var(--danger)]" />
+                                ) : (
+                                  <UserCheck className="h-3.5 w-3.5 text-[var(--success)]" />
+                                )}
+                              </Button>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </Card>
+            </>
+          )}
+
+          {/* MEETINGS */}
+          {section === 'meetings' && (
+            <>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h1 className="text-2xl font-semibold">Meeting Management</h1>
+                  <p className="text-sm text-[var(--text-secondary)]">
+                    Inspect meeting metadata, participant rosters, and audit logs. Private streams are never monitored.
+                  </p>
+                </div>
+                <div className="flex gap-2">
+                  <div className="relative w-56">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                    <Input
+                      value={meetingQuery}
+                      onChange={(e) => setMeetingQuery(e.target.value)}
+                      placeholder="Search title or code..."
+                      className="h-9 pl-8 text-xs"
+                    />
+                  </div>
+                  <select
+                    value={meetingStatus}
+                    onChange={(e) => setMeetingStatus(e.target.value)}
+                    className="h-9 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-xs"
+                  >
+                    <option value="all">All statuses</option>
+                    <option value="live">Live</option>
+                    <option value="waiting">Waiting</option>
+                    <option value="scheduled">Scheduled</option>
+                    <option value="ended">Ended</option>
+                  </select>
+                </div>
+              </div>
+
+              <Card className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/60 text-[var(--text-secondary)]">
+                    <tr>
+                      <th className="px-4 py-3 font-medium">Meeting</th>
+                      <th className="px-4 py-3 font-medium">Host</th>
+                      <th className="px-4 py-3 font-medium">Status</th>
+                      <th className="px-4 py-3 font-medium">Participants</th>
+                      <th className="px-4 py-3 font-medium">Created</th>
+                      <th className="px-4 py-3 font-medium text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-subtle)]">
+                    {loadingMeetings ? (
+                      <tr>
+                        <td colSpan={6} className="px-4 py-8 text-center text-[var(--text-muted)]">
+                          Loading meetings...
+                        </td>
+                      </tr>
+                    ) : (meetingsData?.meetings || []).length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="px-4 py-8 text-center text-[var(--text-muted)]">
+                          No meetings match your filter
+                        </td>
+                      </tr>
+                    ) : (
+                      meetingsData.meetings.map((m) => (
+                        <tr key={m.id} className="hover:bg-[var(--bg-surface-subtle)]/40">
+                          <td className="px-4 py-3">
+                            <div className="font-medium text-sm">{m.title}</div>
+                            <div className="font-mono text-[var(--text-muted)]">{m.meetingCode}</div>
+                          </td>
+                          <td className="px-4 py-3">
+                            <div>{m.host?.name || 'Unknown'}</div>
+                            <div className="text-[var(--text-muted)]">{m.host?.email || ''}</div>
+                          </td>
+                          <td className="px-4 py-3">
+                            <Badge variant={m.status === 'live' ? 'success' : 'default'}>
+                              {m.status}
+                            </Badge>
+                          </td>
+                          <td className="px-4 py-3 font-mono">{m.participantCount}</td>
+                          <td className="px-4 py-3 text-[var(--text-secondary)]">
+                            {new Date(m.createdAt).toLocaleString()}
+                          </td>
+                          <td className="px-4 py-3 text-right space-x-1">
+                            <Button
+                              size="icon-sm"
+                              variant="ghost"
+                              title="View details"
+                              onClick={() => setSelectedMeetingId(m.id)}
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button
+                              size="icon-sm"
+                              variant="ghost"
+                              title="Delete meeting"
+                              onClick={() =>
+                                setConfirmAction({
+                                  type: 'deleteMeeting',
+                                  id: m.id,
+                                  title: `Delete meeting "${m.title}"?`,
+                                  description: 'Removes the meeting record, chat messages, polls, Q&A, and transcript.',
+                                  destructive: true,
+                                  successMessage: 'Meeting deleted',
+                                })
+                              }
+                            >
+                              <Trash2 className="h-3.5 w-3.5 text-[var(--danger)]" />
+                            </Button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </Card>
+            </>
+          )}
+
+          {/* RECORDINGS & STORAGE */}
+          {section === 'storage' && (
+            <>
+              <div>
+                <h1 className="text-2xl font-semibold">Recordings & Storage</h1>
+                <p className="text-sm text-[var(--text-secondary)]">
+                  Protected recording playback/deletion and attachment storage audit.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <Card className="p-4">
+                  <div className="text-xs text-[var(--text-muted)]">Recordings Storage</div>
+                  <div className="text-xl font-semibold mt-1">
+                    {formatBytes(filesData?.summary?.recordingsBytes)}
+                  </div>
+                  <div className="text-xs text-[var(--text-secondary)]">
+                    {filesData?.summary?.recordingsCount ?? 0} recording(s)
+                  </div>
+                </Card>
+                <Card className="p-4">
+                  <div className="text-xs text-[var(--text-muted)]">Attachments Storage</div>
+                  <div className="text-xl font-semibold mt-1">
+                    {formatBytes(filesData?.summary?.filesBytes)}
+                  </div>
+                  <div className="text-xs text-[var(--text-secondary)]">
+                    {filesData?.summary?.filesCount ?? 0} file(s)
+                  </div>
+                </Card>
+                <Card className="p-4">
+                  <div className="text-xs text-[var(--text-muted)]">Combined Usage</div>
+                  <div className="text-xl font-semibold mt-1">
+                    {formatBytes(
+                      (filesData?.summary?.recordingsBytes || 0) +
+                        (filesData?.summary?.filesBytes || 0)
+                    )}
+                  </div>
+                  <div className="text-xs text-[var(--text-secondary)]">Cloudinary authenticated delivery</div>
+                </Card>
+              </div>
+
+              {playbackUrl && (
+                <Card className="p-4 space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold">Authenticated Recording Playback</span>
+                    <Button size="sm" variant="ghost" onClick={() => setPlaybackUrl('')}>
+                      Close player
+                    </Button>
+                  </div>
+                  <video src={playbackUrl} controls autoPlay className="w-full max-h-80 rounded-xl bg-black" />
+                </Card>
+              )}
+
+              <Card className="p-5 space-y-3">
+                <h2 className="text-sm font-semibold">Recordings</h2>
+                {loadingRecordings ? (
+                  <div className="py-6 text-center text-xs text-[var(--text-muted)]">Loading...</div>
+                ) : (recordingsData?.recordings || []).length === 0 ? (
+                  <div className="py-6 text-center text-xs text-[var(--text-muted)]">
+                    No recordings stored
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {recordingsData.recordings.map((r) => (
+                      <div
+                        key={r.id}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] p-3 text-xs"
+                      >
+                        <div>
+                          <div className="font-medium text-sm">{r.title || 'Recording'}</div>
+                          <div className="text-[var(--text-muted)]">
+                            {r.meeting?.meetingCode || 'N/A'} · {r.mode} · {r.status} ·{' '}
+                            {formatDuration(r.durationSec)} · {formatBytes(r.sizeBytes)} · Consent:{' '}
+                            {r.consentCount}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {r.status === 'ready' && (
+                            <>
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => handleRecordingAccess(r.id, false)}
+                              >
+                                <Play className="h-3.5 w-3.5" />
+                                Play
+                              </Button>
+                              <Button
+                                size="icon-sm"
+                                variant="outline"
+                                onClick={() => handleRecordingAccess(r.id, true)}
+                              >
+                                <Download className="h-3.5 w-3.5" />
+                              </Button>
+                            </>
+                          )}
+                          <Button
+                            size="icon-sm"
+                            variant="ghost"
+                            onClick={() =>
+                              setConfirmAction({
+                                type: 'deleteRecording',
+                                id: r.id,
+                                title: `Delete recording "${r.title || r.id}"?`,
+                                description: 'Permanently removes this recording and its stored media.',
+                                destructive: true,
+                                successMessage: 'Recording deleted',
+                              })
+                            }
+                          >
+                            <Trash2 className="h-3.5 w-3.5 text-[var(--danger)]" />
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Card>
+
+              <Card className="p-5 space-y-3">
+                <h2 className="text-sm font-semibold">Uploaded Chat & Meeting Files</h2>
+                {loadingFiles ? (
+                  <div className="py-6 text-center text-xs text-[var(--text-muted)]">Loading...</div>
+                ) : (filesData?.files || []).length === 0 ? (
+                  <div className="py-6 text-center text-xs text-[var(--text-muted)]">
+                    No uploaded files
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {filesData.files.map((f) => (
+                      <div
+                        key={f._id}
+                        className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] p-3 text-xs"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <FileText className="h-4 w-4 text-[var(--accent-primary)] shrink-0" />
+                          <div className="min-w-0">
+                            <div className="font-medium truncate">{f.originalName}</div>
+                            <div className="text-[var(--text-muted)]">
+                              {f.ownerUserId?.email || f.ownerIdentity} · {f.mimeType} ·{' '}
+                              {formatBytes(f.sizeBytes)}
+                            </div>
+                          </div>
+                        </div>
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          onClick={() =>
+                            setConfirmAction({
+                              type: 'deleteFile',
+                              id: f._id,
+                              title: `Delete file "${f.originalName}"?`,
+                              description: 'Removes this attachment from Cloudinary and database metadata.',
+                              destructive: true,
+                              successMessage: 'File deleted',
+                            })
+                          }
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-[var(--danger)]" />
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Card>
+            </>
+          )}
+
+          {/* SYSTEM HEALTH & AUDIT */}
+          {section === 'health' && (
+            <>
+              <div className="flex items-center justify-between">
+                <div>
+                  <h1 className="text-2xl font-semibold">System Health & Audit Logs</h1>
+                  <p className="text-sm text-[var(--text-secondary)]">
+                    Live service probes without exposing credentials, plus administrative audit history.
+                  </p>
+                </div>
+                <Button variant="secondary" size="sm" loading={fetchingHealth} onClick={() => refetchHealth()}>
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Refresh probes
+                </Button>
+              </div>
+
+              {loadingHealth ? (
+                <div className="py-12 text-center text-sm text-[var(--text-muted)]">
+                  Running diagnostics...
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                    <Card className="p-4 space-y-1.5">
+                      <div className="flex items-center justify-between font-semibold">
+                        <span className="flex items-center gap-1.5">
+                          <CheckCircle2 className="h-4 w-4 text-[var(--success)]" />
+                          Backend API
+                        </span>
+                        <Badge variant="success">{healthData?.api?.status}</Badge>
+                      </div>
+                      <div className="text-[var(--text-muted)]">
+                        Uptime: {formatDuration(healthData?.api?.uptimeSec)} · RSS:{' '}
+                        {healthData?.api?.memoryMb} MB
+                      </div>
+                    </Card>
+
+                    <Card className="p-4 space-y-1.5">
+                      <div className="flex items-center justify-between font-semibold">
+                        <span className="flex items-center gap-1.5">
+                          <Database className="h-4 w-4 text-[var(--accent-primary)]" />
+                          MongoDB & Socket.IO
+                        </span>
+                        <Badge variant={healthData?.mongodb?.status === 'connected' ? 'success' : 'danger'}>
+                          {healthData?.mongodb?.status}
+                        </Badge>
+                      </div>
+                      <div className="text-[var(--text-muted)]">
+                        Socket.IO: {healthData?.socketIo?.status} ({healthData?.socketIo?.connectedClients} connected)
+                      </div>
+                    </Card>
+
+                    <Card className="p-4 space-y-1.5">
+                      <div className="flex items-center justify-between font-semibold">
+                        <span className="flex items-center gap-1.5">
+                          <Video className="h-4 w-4 text-[var(--accent-primary)]" />
+                          LiveKit Cloud
+                        </span>
+                        <Badge variant={healthData?.livekit?.reachable ? 'success' : 'warning'}>
+                          {healthData?.livekit?.status}
+                        </Badge>
+                      </div>
+                      <div className="text-[var(--text-muted)]">
+                        {healthData?.livekit?.reachable
+                          ? `${healthData.livekit.activeRoomsCount} active SFU room(s)`
+                          : healthData?.livekit?.error || 'Credentials not configured'}
+                      </div>
+                    </Card>
+
+                    <Card className="p-4 space-y-1.5">
+                      <div className="flex items-center justify-between font-semibold">
+                        <span className="flex items-center gap-1.5">
+                          <Mail className="h-4 w-4 text-[var(--accent-primary)]" />
+                          Brevo SMTP
+                        </span>
+                        <Badge variant={healthData?.brevo?.reachable ? 'success' : 'warning'}>
+                          {healthData?.brevo?.status}
+                        </Badge>
+                      </div>
+                      <div className="text-[var(--text-muted)]">
+                        {healthData?.brevo?.configured
+                          ? `${healthData.brevo.host}:${healthData.brevo.port}`
+                          : 'Set BREVO_SMTP_* variables to enable'}
+                      </div>
+                    </Card>
+
+                    <Card className="p-4 space-y-1.5">
+                      <div className="flex items-center justify-between font-semibold">
+                        <span className="flex items-center gap-1.5">
+                          <Calendar className="h-4 w-4 text-[var(--accent-primary)]" />
+                          Background Jobs
+                        </span>
+                        <Badge variant={healthData?.jobs?.failed > 0 ? 'danger' : 'default'}>
+                          {healthData?.jobs?.pending} pending
+                        </Badge>
+                      </div>
+                      <div className="text-[var(--text-muted)]">
+                        Completed: {healthData?.jobs?.completed} · Failed: {healthData?.jobs?.failed}
+                      </div>
+                    </Card>
+
+                    <Card className="p-4 space-y-1.5">
+                      <div className="flex items-center justify-between font-semibold">
+                        <span>Cloudinary</span>
+                        <Badge variant={healthData?.cloudinary?.configured ? 'success' : 'warning'}>
+                          {healthData?.cloudinary?.configured ? 'Configured' : 'Unconfigured'}
+                        </Badge>
+                      </div>
+                      <div className="text-[var(--text-muted)]">Authenticated private storage</div>
+                    </Card>
+                  </div>
+
+                  {healthData?.jobs?.recentErrors?.length > 0 && (
+                    <Card className="p-5 space-y-2">
+                      <h2 className="text-sm font-semibold flex items-center gap-1.5 text-[var(--danger)]">
+                        <AlertCircle className="h-4 w-4" />
+                        Recent Job Errors
+                      </h2>
+                      <div className="space-y-2 text-xs">
+                        {healthData.jobs.recentErrors.map((err) => (
+                          <div key={err._id} className="rounded-lg bg-[var(--danger-soft)] p-2.5">
+                            <strong>{err.type}</strong> (attempts: {err.attempts}) — {err.lastError}
+                          </div>
+                        ))}
+                      </div>
+                    </Card>
+                  )}
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    <Card className="p-5 space-y-3">
+                      <h2 className="text-sm font-semibold">Admin Audit Log</h2>
+                      <div className="space-y-2 max-h-72 overflow-y-auto text-xs">
+                        {(healthData?.adminAuditLogs || []).length === 0 ? (
+                          <div className="text-[var(--text-muted)] py-4 text-center">No admin actions yet</div>
+                        ) : (
+                          healthData.adminAuditLogs.map((log) => (
+                            <div key={log._id} className="rounded-lg bg-[var(--bg-canvas)] p-2.5 space-y-0.5">
+                              <div className="flex justify-between">
+                                <span className="font-semibold">{log.action}</span>
+                                <span className="text-[var(--text-muted)]">
+                                  {new Date(log.createdAt).toLocaleString()}
+                                </span>
+                              </div>
+                              <div className="text-[var(--text-secondary)]">
+                                {log.targetType}: {log.targetLabel} (by {log.actorEmail})
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </Card>
+
+                    <Card className="p-5 space-y-3">
+                      <h2 className="text-sm font-semibold">Security & Moderation Events</h2>
+                      <div className="space-y-2 max-h-72 overflow-y-auto text-xs">
+                        {(healthData?.securityEvents || []).length === 0 ? (
+                          <div className="text-[var(--text-muted)] py-4 text-center">No security events yet</div>
+                        ) : (
+                          healthData.securityEvents.map((ev) => (
+                            <div key={ev._id} className="rounded-lg bg-[var(--bg-canvas)] p-2.5 flex justify-between gap-2">
+                              <span>
+                                <strong>{ev.action}</strong> by {ev.actorName}
+                              </span>
+                              <span className="text-[var(--text-muted)] shrink-0">
+                                {new Date(ev.createdAt).toLocaleString()}
+                              </span>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </Card>
+                  </div>
+                </>
+              )}
+            </>
+          )}
+        </main>
+      </div>
+
+      {/* User Details Modal */}
+      <Dialog open={Boolean(selectedUserId)} onOpenChange={() => setSelectedUserId(null)}>
+        <DialogContent className="max-w-xl">
+          <DialogHeader>
+            <DialogTitle>User Details</DialogTitle>
+            <DialogDescription>Account metadata, active sessions, and meeting history.</DialogDescription>
+          </DialogHeader>
+          {userDetailData && (
+            <div className="space-y-4 text-xs">
+              <div className="rounded-xl bg-[var(--bg-surface-subtle)] p-3.5 space-y-1">
+                <div className="text-sm font-semibold">{userDetailData.user.name}</div>
+                <div>{userDetailData.user.email}</div>
+                <div className="text-[var(--text-muted)]">
+                  Created: {new Date(userDetailData.user.createdAt).toLocaleString()} · 2FA:{' '}
+                  {userDetailData.user.twoFactor?.enabled ? 'Enabled' : 'Off'}
+                </div>
+              </div>
+              <div>
+                <div className="font-semibold mb-1.5">
+                  Active Sessions ({userDetailData.sessions.length})
+                </div>
+                <div className="space-y-1.5 max-h-32 overflow-y-auto">
+                  {userDetailData.sessions.map((s) => (
+                    <div key={s._id} className="flex justify-between rounded-lg border p-2">
+                      <span>{s.deviceLabel}</span>
+                      <span className="text-[var(--text-muted)]">
+                        {new Date(s.lastUsedAt).toLocaleString()}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <div className="font-semibold mb-1.5">
+                  Hosted Meetings ({userDetailData.hostedMeetings.length})
+                </div>
+                <div className="space-y-1 max-h-32 overflow-y-auto">
+                  {userDetailData.hostedMeetings.map((m) => (
+                    <div key={m._id} className="flex justify-between rounded-lg border p-2">
+                      <span>{m.title}</span>
+                      <span className="font-mono">{m.meetingCode}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Meeting Details Modal */}
+      <Dialog open={Boolean(selectedMeetingId)} onOpenChange={() => setSelectedMeetingId(null)}>
+        <DialogContent className="max-w-xl">
+          <DialogHeader>
+            <DialogTitle>Meeting Details</DialogTitle>
+            <DialogDescription>Participants and audit activity for this meeting.</DialogDescription>
+          </DialogHeader>
+          {meetingDetailData && (
+            <div className="space-y-4 text-xs">
+              <div className="rounded-xl bg-[var(--bg-surface-subtle)] p-3.5 space-y-1">
+                <div className="text-sm font-semibold">{meetingDetailData.meeting.title}</div>
+                <div className="font-mono">{meetingDetailData.meeting.meetingCode}</div>
+                <div className="text-[var(--text-muted)]">
+                  Status: {meetingDetailData.meeting.status} · Host:{' '}
+                  {meetingDetailData.meeting.host?.name}
+                </div>
+              </div>
+              <div>
+                <div className="font-semibold mb-1.5">
+                  Participants ({meetingDetailData.participants.length})
+                </div>
+                <div className="space-y-1 max-h-40 overflow-y-auto">
+                  {meetingDetailData.participants.map((p, idx) => (
+                    <div key={idx} className="flex justify-between rounded-lg border p-2">
+                      <span>
+                        {p.displayName} ({p.role})
+                      </span>
+                      <span className="text-[var(--text-muted)]">{p.status}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Destructive Action Confirmation */}
+      <Dialog open={Boolean(confirmAction)} onOpenChange={() => setConfirmAction(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{confirmAction?.title}</DialogTitle>
+            <DialogDescription>{confirmAction?.description}</DialogDescription>
+          </DialogHeader>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" onClick={() => setConfirmAction(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant={confirmAction?.destructive ? 'destructive' : 'default'}
+              loading={actionMutation.isPending}
+              onClick={() => actionMutation.mutate(confirmAction)}
+            >
+              Confirm
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

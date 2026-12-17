@@ -223,9 +223,12 @@ describe('Meridian Backend API & Real-Time Flow', () => {
       assert.equal(endRes.status, 200);
       assert.equal(endRes.body.data.meeting.status, 'ended');
 
-      // Run queued background job
-      const worked = await processSingleJob();
-      assert.equal(worked, true);
+      // Drain queued background jobs (including AI summary)
+      let processedCount = 0;
+      while (await processSingleJob()) {
+        processedCount += 1;
+      }
+      assert.ok(processedCount >= 1);
 
       const summaryRes = await hostAgent.get(`/api/v1/meetings/${meetingCode}/summary`);
       assert.equal(summaryRes.status, 200);

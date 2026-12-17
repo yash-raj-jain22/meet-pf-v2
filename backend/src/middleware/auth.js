@@ -6,12 +6,13 @@ import { asyncHandler } from '../utils/asyncHandler.js';
 import { normalizeMeetingCode } from '../utils/meetingCode.js';
 
 function extractAccessToken(req) {
-  if (req.cookies?.[COOKIE_NAMES.ACCESS_TOKEN]) {
-    return req.cookies[COOKIE_NAMES.ACCESS_TOKEN];
-  }
   const auth = req.headers.authorization;
   if (auth && auth.startsWith('Bearer ')) {
-    return auth.slice(7).trim();
+    const bearer = auth.slice(7).trim();
+    if (bearer) return bearer;
+  }
+  if (req.cookies?.[COOKIE_NAMES.ACCESS_TOKEN]) {
+    return req.cookies[COOKIE_NAMES.ACCESS_TOKEN];
   }
   return null;
 }
@@ -35,13 +36,34 @@ export const requireAuth = asyncHandler(async (req, _res, next) => {
   if (!user || !user.isActive) {
     throw ApiError.unauthorized('Account not found or disabled', 'ACCOUNT_INACTIVE');
   }
+  if (!user.lastActiveAt || Date.now() - new Date(user.lastActiveAt).getTime() > 60_000) {
+    User.updateOne({ _id: user._id }, { $set: { lastActiveAt: new Date() } }).catch(() => {});
+  }
   req.user = user;
   next();
 });
 
+export const requireOwner = [
+  requireAuth,
+  (req, _res, next) => {
+    if (req.user?.role !== 'owner') {
+      return next(ApiError.forbidden('Owner authorization required', 'OWNER_REQUIRED'));
+    }
+    return next();
+  },
+];
+
 export const optionalAuth = asyncHandler(async (req, _res, next) => {
   const token = extractAccessToken(req);
-  if (!token) return next();
+  const authExpected = req.headers['x-auth-expected'] === '1';
+
+  if (!token) {
+    if (authExpected && req.cookies?.[COOKIE_NAMES.REFRESH_TOKEN]) {
+      throw ApiError.unauthorized('Your session has expired', 'TOKEN_EXPIRED');
+    }
+    return next();
+  }
+
   try {
     const payload = verifyAccessToken(token);
     if (payload.type === 'access' && payload.sub) {
@@ -51,7 +73,11 @@ export const optionalAuth = asyncHandler(async (req, _res, next) => {
       }
     }
   } catch {
-    // Optional auth silently ignores expired/invalid tokens
+    // If frontend expects an authenticated session (e.g., host joining their meeting),
+    // surface 401 so Axios refreshes the expired access token instead of demoting host to guest.
+    if (authExpected) {
+      throw ApiError.unauthorized('Your session has expired', 'TOKEN_EXPIRED');
+    }
   }
   next();
 });

@@ -17,6 +17,7 @@ import {
   clearStoredMeetingToken,
   getApiErrorMessage,
   getStoredMeetingToken,
+  setStoredMeetingToken,
 } from '@/api/client';
 import {
   addWaitingParticipant,
@@ -62,6 +63,7 @@ import { MeridianLogo } from '@/components/brand/MeridianLogo';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { MeetingHeader } from '@/components/meeting/MeetingHeader';
+import { MeetingRecoveryBanner } from '@/components/meeting/MeetingRecoveryBanner';
 import { VideoStage } from '@/components/meeting/VideoStage';
 import { LiveCaptionsBar } from '@/components/meeting/LiveCaptionsBar';
 import { ReactionsOverlay } from '@/components/meeting/ReactionsOverlay';
@@ -86,10 +88,13 @@ export function MeetingRoomPage() {
   const navigate = useNavigate();
   const dispatch = useDispatch();
 
-  const { user } = useSelector((s) => s.auth);
+  const { user, initialized: authInitialized } = useSelector((s) => s.auth);
   const prefs = useSelector((s) => s.mediaPrefs);
   const meetingState = useSelector((s) => s.meeting);
 
+  const [activeMeetingToken, setActiveMeetingToken] = useState(
+    () => location.state?.joinResult?.meetingSessionToken || getStoredMeetingToken(code)
+  );
   const [waitingStatus, setWaitingStatus] = useState(
     location.state?.joinResult?.status === 'waiting' ? 'waiting' : 'loading'
   );
@@ -111,8 +116,44 @@ export function MeetingRoomPage() {
   const stageContainerRef = useRef(null);
   const pttActiveRef = useRef(false);
 
-  const meetingToken =
-    location.state?.joinResult?.meetingSessionToken || getStoredMeetingToken(code);
+  const meetingToken = activeMeetingToken;
+
+  useEffect(() => {
+    setActiveMeetingToken(
+      location.state?.joinResult?.meetingSessionToken || getStoredMeetingToken(code)
+    );
+  }, [code, location.state?.joinResult?.meetingSessionToken]);
+
+  // If user opened /meet/:code directly (or in a new tab without sessionStorage token),
+  // restore host/authenticated participant session seamlessly or route to pre-join
+  useEffect(() => {
+    if (meetingToken || !authInitialized) return;
+    if (!user) {
+      navigate(`/join/${code}`, { replace: true });
+      return;
+    }
+
+    let cancelled = false;
+    meetingsApi
+      .join(code, { displayName: user.name })
+      .then((res) => {
+        if (cancelled) return;
+        setStoredMeetingToken(res.meeting.meetingCode, res.meetingSessionToken);
+        setLivekitConfigured(res.livekitConfigured ?? true);
+        if (res.status === 'waiting') {
+          setWaitingStatus('waiting');
+          setWaitingReason(res.reason || '');
+        }
+        setActiveMeetingToken(res.meetingSessionToken);
+      })
+      .catch(() => {
+        if (!cancelled) navigate(`/join/${code}`, { replace: true });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [meetingToken, authInitialized, user, code, navigate]);
 
   // Connect / Switch LiveKit Room
   const connectLiveKit = useCallback(
@@ -230,7 +271,6 @@ export function MeetingRoomPage() {
   // Initialize Socket.IO & Room Lifecycle
   useEffect(() => {
     if (!meetingToken) {
-      navigate(`/join/${code}`, { replace: true });
       return undefined;
     }
 
@@ -270,6 +310,14 @@ export function MeetingRoomPage() {
 
     socket.on('connect', joinAndSync);
     socket.on('disconnect', () => dispatch(setSocketConnected(false)));
+    socket.on('connect_error', (err) => {
+      dispatch(setSocketConnected(false));
+      if (err?.message === 'AUTH_INVALID' || err?.message === 'UNAUTHORIZED') {
+        clearStoredMeetingToken(code);
+        toast.error('Meeting session expired. Please rejoin.');
+        navigate(`/join/${code}`, { replace: true });
+      }
+    });
 
     socket.on('participant:admitted', async () => {
       toast.success('Host admitted you to the meeting');
@@ -692,6 +740,19 @@ export function MeetingRoomPage() {
     }
   }
 
+  // Loading / Connecting View
+  if (waitingStatus === 'loading' && !meetingState.meeting) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[var(--bg-canvas)] px-4">
+        <div className="w-full max-w-sm rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-8 text-center shadow-[var(--shadow-sm)] space-y-4">
+          <MeridianLogo className="justify-center" />
+          <Loader2 className="mx-auto h-6 w-6 animate-spin text-[var(--accent-primary)]" />
+          <p className="text-sm text-[var(--text-secondary)]">Connecting to meeting...</p>
+        </div>
+      </div>
+    );
+  }
+
   // Waiting Room View
   if (waitingStatus === 'waiting') {
     return (
@@ -739,6 +800,14 @@ export function MeetingRoomPage() {
         meeting={meetingState.meeting}
         socketConnected={meetingState.socketConnected}
         activeBreakoutRoom={meetingState.activeBreakoutRoom}
+      />
+
+      <MeetingRecoveryBanner
+        meetingCode={code}
+        meetingToken={meetingToken}
+        room={roomRef.current}
+        socketConnected={meetingState.socketConnected}
+        messages={meetingState.messages}
       />
 
       {/* Alert / Disclosure Banners */}
@@ -932,7 +1001,12 @@ export function MeetingRoomPage() {
                   />
                 )}
                 {meetingState.activePanel === 'info' && (
-                  <MeetingInfoPanel meetingCode={code} meeting={meetingState.meeting} />
+                  <MeetingInfoPanel
+                    meetingCode={code}
+                    meeting={meetingState.meeting}
+                    room={roomRef.current}
+                    socketConnected={meetingState.socketConnected}
+                  />
                 )}
               </div>
             </motion.aside>

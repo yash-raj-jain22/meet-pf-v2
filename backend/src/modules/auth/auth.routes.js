@@ -1,13 +1,15 @@
 import { Router } from 'express';
-import { requireAuth } from '../../middleware/auth.js';
+import { optionalAuth, requireAuth } from '../../middleware/auth.js';
 import { authRateLimiter } from '../../middleware/rateLimit.js';
 import { validate } from '../../middleware/validate.js';
 import * as authController from './auth.controller.js';
 import {
   changePasswordSchema,
   disableTwoFactorSchema,
+  forgotPasswordSchema,
   loginSchema,
   registerSchema,
+  resetPasswordSchema,
   twoFactorCodeSchema,
   verifyTwoFactorLoginSchema,
 } from './auth.validator.js';
@@ -25,7 +27,10 @@ router.post(
 );
 router.post('/refresh', authController.refresh);
 router.post('/logout', authController.logout);
+router.post('/forgot-password', authRateLimiter, validate(forgotPasswordSchema), authController.forgotPassword);
+router.post('/reset-password', authRateLimiter, validate(resetPasswordSchema), authController.resetPassword);
 
+router.get('/session', optionalAuth, authController.session);
 router.get('/me', requireAuth, authController.me);
 router.get('/sessions', requireAuth, authController.getSessions);
 router.delete('/sessions/:sessionId', requireAuth, authController.revokeSession);

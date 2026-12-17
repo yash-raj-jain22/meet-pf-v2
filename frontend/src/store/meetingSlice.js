@@ -37,7 +37,12 @@ const meetingSlice = createSlice({
       state.meeting = s.meeting || null;
       state.self = s.self || null;
       state.isModerator = Boolean(s.isModerator);
-      state.participants = s.participants || [];
+      const seenParticipants = new Set();
+      state.participants = (s.participants || []).filter((p) => {
+        if (!p?.participantIdentity || seenParticipants.has(p.participantIdentity)) return false;
+        seenParticipants.add(p.participantIdentity);
+        return true;
+      });
       state.waitingRoom = s.waitingRoom || [];
       state.messages = s.messages || [];
       state.polls = s.polls || [];
@@ -47,6 +52,22 @@ const meetingSlice = createSlice({
       state.recordings = s.recordings || [];
       state.transcriptSegments = s.transcriptSegments || [];
     },
+    mergeChatHistory(state, action) {
+      const incoming = action.payload || [];
+      for (const msg of incoming) {
+        const idx = state.messages.findIndex(
+          (m) =>
+            (msg.clientMessageId && m.clientMessageId === msg.clientMessageId) ||
+            (msg._id && m._id === msg._id)
+        );
+        if (idx === -1) {
+          state.messages.push({ ...msg, deliveryStatus: 'sent' });
+        } else {
+          state.messages[idx] = { ...msg, deliveryStatus: 'sent' };
+        }
+      }
+      state.messages.sort((a, b) => (a.seq || Number.MAX_SAFE_INTEGER) - (b.seq || Number.MAX_SAFE_INTEGER));
+    },
     setSocketConnected(state, action) {
       state.socketConnected = Boolean(action.payload);
     },
@@ -54,9 +75,14 @@ const meetingSlice = createSlice({
       state.meeting = action.payload;
     },
     setParticipantsList(state, action) {
-      state.participants = action.payload;
+      const seen = new Set();
+      state.participants = (action.payload || []).filter((p) => {
+        if (!p?.participantIdentity || seen.has(p.participantIdentity)) return false;
+        seen.add(p.participantIdentity);
+        return true;
+      });
       if (state.self) {
-        const updatedSelf = action.payload.find(
+        const updatedSelf = state.participants.find(
           (p) => p.participantIdentity === state.self.participantIdentity
         );
         if (updatedSelf) {
@@ -216,6 +242,7 @@ const meetingSlice = createSlice({
 export const {
   resetMeetingState,
   hydrateMeetingState,
+  mergeChatHistory,
   setSocketConnected,
   setMeetingMetadata,
   setParticipantsList,

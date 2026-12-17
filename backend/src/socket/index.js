@@ -22,6 +22,7 @@ import {
   moderatorChannel,
   participantChannel,
   setSocketIO,
+  userChannel,
   waitingRoomChannel,
 } from './emitter.js';
 
@@ -65,7 +66,11 @@ export function initSocketServer(httpServer) {
       const accessToken =
         socket.handshake.auth?.accessToken || cookies[COOKIE_NAMES.ACCESS_TOKEN];
       if (accessToken) {
-        socket.data.userAuth = verifyAccessToken(accessToken);
+        try {
+          socket.data.userAuth = verifyAccessToken(accessToken);
+        } catch {
+          // Do not reject a valid meeting session token when an access token expired
+        }
       }
 
       if (!socket.data.meetingAuth && !socket.data.userAuth) {
@@ -80,6 +85,9 @@ export function initSocketServer(httpServer) {
 
   io.on('connection', (socket) => {
     logger.debug({ socketId: socket.id }, 'Socket connected');
+    if (socket.data.userAuth?.sub) {
+      socket.join(userChannel(socket.data.userAuth.sub));
+    }
 
     async function resolveSessionContext(rawCode, ack) {
       const code = normalizeMeetingCode(rawCode || socket.data.meetingCode);

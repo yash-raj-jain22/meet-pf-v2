@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Calendar, ChevronDown, ChevronUp, Copy, Plus, Trash2, Users } from 'lucide-react';
+import { Calendar, CalendarPlus, ChevronDown, ChevronUp, Copy, Plus, Trash2, Users } from 'lucide-react';
 import { toast } from 'sonner';
 import { schedulingApi } from '@/api/endpoints';
 import { getApiErrorMessage } from '@/api/client';
@@ -462,6 +462,21 @@ export function SchedulePage() {
                     >
                       <Copy className="h-3.5 w-3.5" />
                       Copy
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={async () => {
+                        try {
+                          await schedulingApi.downloadIcs(m._id, m.meetingCode);
+                          toast.success('Calendar event downloaded (.ics)');
+                        } catch (err) {
+                          toast.error(getApiErrorMessage(err));
+                        }
+                      }}
+                    >
+                      <CalendarPlus className="h-3.5 w-3.5" />
+                      .ics
                     </Button>
                     <Button
                       size="sm"

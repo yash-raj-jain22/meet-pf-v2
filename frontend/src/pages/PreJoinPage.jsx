@@ -44,12 +44,13 @@ export function PreJoinPage() {
   const navigate = useNavigate();
   const dispatch = useDispatch();
 
-  const { user } = useSelector((s) => s.auth);
+  const { user, initialized: authInitialized } = useSelector((s) => s.auth);
   const prefs = useSelector((s) => s.mediaPrefs);
 
   const [lookup, setLookup] = useState(null);
   const [lookupError, setLookupError] = useState('');
   const [loadingLookup, setLoadingLookup] = useState(true);
+  const [joinAuthError, setJoinAuthError] = useState('');
 
   const [displayName, setDisplayName] = useState(user?.name || '');
   const [passcode, setPasscode] = useState('');
@@ -74,6 +75,7 @@ export function PreJoinPage() {
   }, [user, displayName]);
 
   useEffect(() => {
+    if (!authInitialized) return undefined;
     let cancelled = false;
     setLoadingLookup(true);
     setLookupError('');
@@ -93,7 +95,7 @@ export function PreJoinPage() {
     return () => {
       cancelled = true;
     };
-  }, [code]);
+  }, [code, authInitialized, user]);
 
   const cleanupTracks = useCallback(() => {
     if (stopMonitorRef.current) {
@@ -252,13 +254,22 @@ export function PreJoinPage() {
 
   const handleJoin = async (e) => {
     e.preventDefault();
+    if (!authInitialized) return;
+    setJoinAuthError('');
     if (!user && !displayName.trim()) {
       toast.error('Please enter your display name to join');
       return;
     }
     setJoining(true);
     try {
-      const guestKey = localStorage.getItem('meridian_guest_key') || '';
+      let guestKey = localStorage.getItem('meridian_guest_key') || '';
+      if (!user && !guestKey) {
+        guestKey =
+          (typeof crypto !== 'undefined' && crypto.randomUUID
+            ? crypto.randomUUID().replace(/-/g, '').slice(0, 20)
+            : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`);
+        localStorage.setItem('meridian_guest_key', guestKey);
+      }
       const inviteToken = searchParams.get('invite') || '';
       const res = await meetingsApi.join(code, {
         displayName: displayName.trim() || user?.name,
@@ -279,14 +290,20 @@ export function PreJoinPage() {
         },
       });
     } catch (err) {
-      toast.error(getApiErrorMessage(err, 'Could not join meeting'));
+      const status = err?.response?.status;
+      const msg = getApiErrorMessage(err, 'Could not join meeting');
+      if (status === 401) {
+        setJoinAuthError(msg);
+      }
+      toast.error(msg);
     } finally {
       setJoining(false);
     }
   };
 
   const meeting = lookup?.meeting;
-  const authBlocked = meeting?.accessPolicy === 'authenticated_only' && !user;
+  const isHostOrModerator = Boolean(meeting?.isHost || meeting?.isModerator);
+  const authBlocked = authInitialized && meeting?.accessPolicy === 'authenticated_only' && !user;
 
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)]">
@@ -568,13 +585,16 @@ export function PreJoinPage() {
                       <Wifi className="h-3 w-3" />
                       {lookup?.livekitConfigured ? 'Media server ready' : 'LiveKit unconfigured'}
                     </Badge>
+                    {isHostOrModerator && (
+                      <Badge variant="accent">Host</Badge>
+                    )}
                     {meeting?.isLocked && (
                       <Badge variant="danger">
                         <Lock className="h-3 w-3" />
                         Locked
                       </Badge>
                     )}
-                    {meeting?.waitingRoomEnabled && (
+                    {meeting?.waitingRoomEnabled && !isHostOrModerator && (
                       <Badge variant="accent">
                         <Shield className="h-3 w-3" />
                         Waiting room
@@ -621,7 +641,7 @@ export function PreJoinPage() {
                       />
                     </div>
 
-                    {meeting?.hasPasscode && (
+                    {meeting?.hasPasscode && !isHostOrModerator && (
                       <div className="space-y-1.5">
                         <label className="text-xs font-medium text-[var(--text-secondary)]">
                           Meeting passcode
@@ -642,10 +662,28 @@ export function PreJoinPage() {
                         <strong>{prefs.micMuted ? 'muted' : 'on'}</strong> and camera{' '}
                         <strong>{prefs.camOff ? 'off' : 'on'}</strong>.
                       </div>
-                      {meeting?.waitingRoomEnabled && (
+                      {meeting?.waitingRoomEnabled && !isHostOrModerator && (
                         <div>The host will admit you from the waiting room.</div>
                       )}
+                      {isHostOrModerator && (
+                        <div>You are joining as the meeting host with full controls.</div>
+                      )}
                     </div>
+
+                    {joinAuthError && (
+                      <div className="rounded-xl border border-[var(--danger)]/35 bg-[var(--danger-soft)] p-3 text-xs space-y-2">
+                        <div className="text-[var(--danger)] font-medium">{joinAuthError}</div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() =>
+                            navigate(`/login?redirect=${encodeURIComponent(`/join/${code}`)}`)
+                          }
+                        >
+                          Sign in to continue
+                        </Button>
+                      </div>
+                    )}
 
                     <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
                       <Button
@@ -653,10 +691,12 @@ export function PreJoinPage() {
                         variant="pill"
                         size="lg"
                         loading={joining}
-                        disabled={meeting?.isLocked && !user}
+                        disabled={Boolean(meeting?.isLocked && !isHostOrModerator)}
                         className="flex-1 h-12 text-[15px]"
                       >
-                        {meeting?.waitingRoomEnabled ? 'Ask to join' : 'Join now'}
+                        {meeting?.waitingRoomEnabled && !isHostOrModerator
+                          ? 'Ask to join'
+                          : 'Join now'}
                       </Button>
                       <Button
                         type="button"

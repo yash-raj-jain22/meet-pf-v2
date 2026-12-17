@@ -5,7 +5,7 @@ import { motion } from 'framer-motion';
 import { UserPlus } from 'lucide-react';
 import { toast } from 'sonner';
 import { authApi } from '@/api/endpoints';
-import { getApiErrorMessage } from '@/api/client';
+import { getApiErrorMessage, setStoredAuthTokens } from '@/api/client';
 import { setUser } from '@/store/authSlice';
 import { MeridianLogo } from '@/components/brand/MeridianLogo';
 import { Button } from '@/components/ui/button';
@@ -28,6 +28,7 @@ export function RegisterPage() {
     setLoading(true);
     try {
       const res = await authApi.register({ name, email, password });
+      setStoredAuthTokens({ accessToken: res.accessToken, refreshToken: res.refreshToken });
       dispatch(setUser(res.user));
       toast.success('Your Meridian workspace is ready');
       navigate(redirectTo, { replace: true });

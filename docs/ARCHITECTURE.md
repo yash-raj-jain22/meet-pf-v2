@@ -27,7 +27,7 @@ Meridian follows a **modular monolith backend** paired with a **reactive SPA fro
       │ Mongoose            │ Server SDK           │ Signed Auth / REST
       ▼                     ▼                      ▼
 ┌──────────────┐   ┌──────────────────┐   ┌─────────────────────────────────┐
-│ MongoDB Atlas│   │  LiveKit Cloud   │   │  Cloudinary / Resend / AI APIs  │
+│ MongoDB Atlas│   │  LiveKit Cloud   │   │  Cloudinary / Brevo / AI APIs   │
 │  (Primary DB │   │  SFU + Egress    │   │  Authenticated media, email,    │
 │  & Job Queue)│   │                  │   │  async summary w/ local fallback│
 └──────▲───────┘   └──────────────────┘   └─────────────────────────────────┘
@@ -193,4 +193,4 @@ MeetingPage (/meet/:code)
 | **Recording Storage (LiveKit Egress vs Cloudinary)** | LiveKit Cloud Egress requires S3-compatible storage (`S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_REGION`). When absent, host client-side recording uploads directly to Cloudinary `type: 'authenticated'` via signed chunked upload. Free Cloudinary plans require enabling *"Allow delivery of PDF and ZIP files"* in Cloudinary Security Settings for PDF attachments. |
 | **Cross-Origin Cookies (Vercel + Render)** | Frontend on Vercel and Backend on Render sit on different domains -> cookies MUST use `SameSite=None; Secure` in production (`NODE_ENV=production` + HTTPS) with explicit `CORS_ORIGIN` whitelist. |
 | **Browser Feature Gaps** | `setSinkId` (speaker output), Web Speech API captions, and `@livekit/track-processors` background blur vary by browser (Chrome/Edge vs Safari/Firefox). Every unsupported capability is detected at runtime and clearly communicated in UI without dead buttons. |
-| **AI & Email External Outages** | Resend email and OpenAI/Gemini AI summaries run asynchronously via `BackgroundJob` with exponential backoff and never block real-time meetings. AI summarization falls back to a deterministic local extractive summarizer if external APIs are unconfigured or rate-limited. |
+| **AI & Email External Outages** | Brevo SMTP email and OpenAI/Gemini AI summaries run asynchronously via `BackgroundJob` with exponential backoff and never block real-time meetings. AI summarization falls back to a deterministic local extractive summarizer if external APIs are unconfigured or rate-limited. |

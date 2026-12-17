@@ -11,7 +11,10 @@ router.use(requireAuth);
 router.patch('/profile', validate(updateProfileSchema), usersController.updateProfile);
 router.patch('/preferences', validate(updatePreferencesSchema), usersController.updatePreferences);
 router.get('/notifications', usersController.getNotifications);
+router.patch('/notifications/read-all', usersController.markAllNotificationsRead);
 router.patch('/notifications/:id/read', usersController.markNotificationRead);
+router.delete('/notifications/:id', usersController.deleteNotification);
+router.delete('/notifications', usersController.clearNotifications);
 router.delete('/account', usersController.deleteAccount);
 
 export default router;

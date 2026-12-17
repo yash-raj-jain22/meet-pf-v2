@@ -1,4 +1,6 @@
 import { asyncHandler } from '../../utils/asyncHandler.js';
+import { ApiError } from '../../utils/ApiError.js';
+import { COOKIE_NAMES } from '../../constants/index.js';
 import { clearAuthCookies, setAuthCookies } from '../../services/tokenService.js';
 import { env } from '../../config/env.js';
 import { User } from '../../database/models/index.js';
@@ -27,8 +29,8 @@ export const register = asyncHandler(async (req, res) => {
     req.body,
     getReqMeta(req)
   );
-  setAuthCookies(res, { accessToken, refreshToken });
-  res.status(201).json({ ok: true, data: { user, accessToken } });
+  setAuthCookies(res, { accessToken, refreshToken }, req);
+  res.status(201).json({ ok: true, data: { user, accessToken, refreshToken } });
 });
 
 export const login = asyncHandler(async (req, res) => {
@@ -39,10 +41,15 @@ export const login = asyncHandler(async (req, res) => {
       data: { requiresTwoFactor: true, tempToken: result.tempToken },
     });
   }
-  setAuthCookies(res, { accessToken: result.accessToken, refreshToken: result.refreshToken });
+  setAuthCookies(res, { accessToken: result.accessToken, refreshToken: result.refreshToken }, req);
   return res.json({
     ok: true,
-    data: { requiresTwoFactor: false, user: result.user, accessToken: result.accessToken },
+    data: {
+      requiresTwoFactor: false,
+      user: result.user,
+      accessToken: result.accessToken,
+      refreshToken: result.refreshToken,
+    },
   });
 });
 
@@ -51,8 +58,8 @@ export const verifyTwoFactorLogin = asyncHandler(async (req, res) => {
     req.body,
     getReqMeta(req)
   );
-  setAuthCookies(res, { accessToken, refreshToken });
-  res.json({ ok: true, data: { user, accessToken } });
+  setAuthCookies(res, { accessToken, refreshToken }, req);
+  res.json({ ok: true, data: { user, accessToken, refreshToken } });
 });
 
 export const refresh = asyncHandler(async (req, res) => {
@@ -61,19 +68,35 @@ export const refresh = asyncHandler(async (req, res) => {
     token,
     getReqMeta(req)
   );
-  setAuthCookies(res, { accessToken, refreshToken });
-  res.json({ ok: true, data: { user, accessToken } });
+  setAuthCookies(res, { accessToken, refreshToken }, req);
+  res.json({ ok: true, data: { user, accessToken, refreshToken } });
 });
 
 export const logout = asyncHandler(async (req, res) => {
   const token = authService.extractRefreshCookie(req);
   await authService.logoutSession(token);
-  clearAuthCookies(res);
+  clearAuthCookies(res, req);
   res.json({ ok: true, data: { loggedOut: true } });
 });
 
 export const me = asyncHandler(async (req, res) => {
   res.json({ ok: true, data: { user: req.user } });
+});
+
+export const session = asyncHandler(async (req, res) => {
+  if (
+    !req.user &&
+    (req.headers['x-auth-expected'] === '1' || req.cookies?.[COOKIE_NAMES.REFRESH_TOKEN])
+  ) {
+    throw ApiError.unauthorized('Your session has expired', 'TOKEN_EXPIRED');
+  }
+  res.json({
+    ok: true,
+    data: {
+      authenticated: Boolean(req.user),
+      user: req.user || null,
+    },
+  });
 });
 
 export const getSessions = asyncHandler(async (req, res) => {
@@ -111,4 +134,14 @@ export const changePassword = asyncHandler(async (req, res) => {
     authService.extractRefreshCookie(req)
   );
   res.json({ ok: true, data: { changed: true } });
+});
+
+export const forgotPassword = asyncHandler(async (req, res) => {
+  const data = await authService.requestPasswordReset(req.body.email);
+  res.json({ ok: true, data });
+});
+
+export const resetPassword = asyncHandler(async (req, res) => {
+  const data = await authService.resetPasswordWithToken(req.body);
+  res.json({ ok: true, data });
 });

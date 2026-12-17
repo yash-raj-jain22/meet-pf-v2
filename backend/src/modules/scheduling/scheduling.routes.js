@@ -11,8 +11,14 @@ import {
 } from '../../database/models/index.js';
 import { requireAuth } from '../../middleware/auth.js';
 import { validate } from '../../middleware/validate.js';
-import { buildMeetingInviteEmail } from '../../services/emailService.js';
+import {
+  buildMeetingInviteEmail,
+  buildMeetingUpdateEmail,
+  buildScheduleConfirmationEmail,
+} from '../../services/emailService.js';
+import { buildMeetingIcs } from '../../services/icsService.js';
 import { enqueueJob } from '../../services/jobQueueService.js';
+import { createNotification } from '../../services/notificationService.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { randomToken, sha256 } from '../../utils/crypto.js';
@@ -68,6 +74,42 @@ async function generateUniqueScheduleCode() {
 
 async function queueInvitesAndReminders(scheduled, host) {
   const joinUrl = `${env.frontendUrl}/join/${scheduled.meetingCode}`;
+  const icsContent = buildMeetingIcs({
+    uid: `scheduled-${scheduled._id}@meridian`,
+    title: scheduled.title,
+    description: scheduled.description,
+    startTime: scheduled.startTime,
+    endTime: scheduled.endTime,
+    joinUrl,
+    organizerEmail: host.email,
+    organizerName: host.name,
+  });
+
+  // Send schedule confirmation to host
+  const confirmContent = buildScheduleConfirmationEmail({
+    title: scheduled.title,
+    meetingCode: scheduled.meetingCode,
+    startTime: scheduled.startTime,
+    durationMinutes: scheduled.durationMinutes,
+    timezone: scheduled.timezone,
+    joinUrl,
+    inviteeCount: scheduled.invitees.length,
+  });
+  await enqueueJob({
+    type: JOB_TYPE.SEND_EMAIL,
+    payload: {
+      to: host.email,
+      ...confirmContent,
+      attachments: [
+        {
+          filename: `${scheduled.meetingCode}.ics`,
+          content: icsContent,
+          contentType: 'text/calendar; charset=utf-8',
+        },
+      ],
+    },
+    idempotencyKey: `confirm:${scheduled._id}:${scheduled.createdAt?.getTime?.() || Date.now()}`,
+  }).catch(() => {});
 
   for (const inv of scheduled.invitees) {
     const rawToken = randomToken(16);
@@ -81,6 +123,16 @@ async function queueInvitesAndReminders(scheduled, host) {
       tokenHash: sha256(rawToken),
       expiresAt: new Date(scheduled.endTime.getTime() + 7 * 24 * 60 * 60 * 1000),
     });
+
+    if (inviteeUser) {
+      await createNotification({
+        userId: inviteeUser._id,
+        type: 'meeting_invite',
+        title: `Invited: ${scheduled.title}`,
+        body: `${host.name} invited you to a meeting on ${new Date(scheduled.startTime).toLocaleString()}`,
+        link: `/join/${scheduled.meetingCode}?invite=${rawToken}`,
+      }).catch(() => {});
+    }
 
     const emailContent = buildMeetingInviteEmail({
       title: scheduled.title,
@@ -98,8 +150,16 @@ async function queueInvitesAndReminders(scheduled, host) {
       payload: {
         to: inv.email,
         ...emailContent,
+        attachments: [
+          {
+            filename: `${scheduled.meetingCode}.ics`,
+            content: icsContent,
+            contentType: 'text/calendar; charset=utf-8',
+          },
+        ],
       },
-    });
+      idempotencyKey: `invite:${scheduled._id}:${inv.email}:${scheduled.startTime.getTime()}`,
+    }).catch(() => {});
   }
 
   if (scheduled.reminderMinutesBefore > 0) {
@@ -112,7 +172,7 @@ async function queueInvitesAndReminders(scheduled, host) {
         payload: { scheduledMeetingId: String(scheduled._id) },
         runAt,
         idempotencyKey: `reminder:${scheduled._id}:${scheduled.startTime.getTime()}`,
-      });
+      }).catch(() => {});
     }
   }
 }
@@ -248,7 +308,65 @@ router.patch(
     }
 
     await item.save();
+
+    const joinUrl = `${env.frontendUrl}/join/${item.meetingCode}`;
+    for (const inv of item.invitees || []) {
+      const inviteeUser = await User.findOne({ email: inv.email }).select('_id');
+      if (inviteeUser) {
+        await createNotification({
+          userId: inviteeUser._id,
+          type: 'meeting_update',
+          title: `Meeting updated: ${item.title}`,
+          body: `${req.user.name} updated the schedule (${new Date(item.startTime).toLocaleString()}).`,
+          link: `/join/${item.meetingCode}`,
+        }).catch(() => {});
+      }
+      const updateMsg = buildMeetingUpdateEmail({
+        title: item.title,
+        hostName: req.user.name,
+        meetingCode: item.meetingCode,
+        startTime: item.startTime,
+        durationMinutes: item.durationMinutes,
+        timezone: item.timezone,
+        joinUrl,
+        updateType: 'updated',
+      });
+      await enqueueJob({
+        type: JOB_TYPE.SEND_EMAIL,
+        payload: { to: inv.email, ...updateMsg },
+        idempotencyKey: `update:${item._id}:${inv.email}:${item.updatedAt?.getTime?.() || Date.now()}`,
+      }).catch(() => {});
+    }
+
     res.json({ ok: true, data: { scheduledMeeting: item } });
+  })
+);
+
+router.get(
+  '/:id/ics',
+  asyncHandler(async (req, res) => {
+    const item = await ScheduledMeeting.findOne({
+      _id: req.params.id,
+      $or: [{ hostId: req.user._id }, { 'invitees.email': req.user.email }],
+    }).populate('hostId', 'name email');
+    if (!item) throw ApiError.notFound('Scheduled meeting not found');
+
+    const joinUrl = `${env.frontendUrl}/join/${item.meetingCode}`;
+    const ics = buildMeetingIcs({
+      uid: `scheduled-${item._id}@meridian`,
+      title: item.title,
+      description: item.description,
+      startTime: item.startTime,
+      endTime: item.endTime,
+      joinUrl,
+      organizerEmail: item.hostId?.email || req.user.email,
+      organizerName: item.hostId?.name || req.user.name,
+      status: item.status === 'cancelled' ? 'CANCELLED' : 'CONFIRMED',
+    });
+
+    res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${item.meetingCode}.ics"`);
+    res.send(ics);
   })
 );
 
@@ -267,6 +385,35 @@ router.delete(
       'payload.scheduledMeetingId': String(item._id),
       status: 'pending',
     });
+
+    const joinUrl = `${env.frontendUrl}/join/${item.meetingCode}`;
+    for (const inv of item.invitees || []) {
+      const inviteeUser = await User.findOne({ email: inv.email }).select('_id');
+      if (inviteeUser) {
+        await createNotification({
+          userId: inviteeUser._id,
+          type: 'meeting_update',
+          title: `Meeting cancelled: ${item.title}`,
+          body: `${req.user.name} cancelled the scheduled meeting (${item.meetingCode}).`,
+          link: `/schedule`,
+        }).catch(() => {});
+      }
+      const cancelMsg = buildMeetingUpdateEmail({
+        title: item.title,
+        hostName: req.user.name,
+        meetingCode: item.meetingCode,
+        startTime: item.startTime,
+        durationMinutes: item.durationMinutes,
+        timezone: item.timezone,
+        joinUrl,
+        updateType: 'cancelled',
+      });
+      await enqueueJob({
+        type: JOB_TYPE.SEND_EMAIL,
+        payload: { to: inv.email, ...cancelMsg },
+        idempotencyKey: `cancel:${item._id}:${inv.email}`,
+      }).catch(() => {});
+    }
 
     res.json({ ok: true, data: { cancelled: true } });
   })

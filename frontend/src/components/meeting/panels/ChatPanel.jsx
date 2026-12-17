@@ -27,21 +27,21 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/overlay
 
 const QUICK_EMOJIS = ['👍', '👏', '❤️', '😂', '🎉', '🙌', '👀', '🔥', '✅', '💡'];
 
-function AttachmentPreview({ attachment }) {
+function AttachmentPreview({ attachment, meetingCode }) {
   const [url, setUrl] = useState('');
 
   useEffect(() => {
     if (attachment.resourceType === 'image' && attachment.fileId) {
       filesApi
-        .getDownloadUrl(attachment.fileId, false)
+        .getDownloadUrl(attachment.fileId, false, meetingCode)
         .then((res) => setUrl(res.url))
         .catch(() => {});
     }
-  }, [attachment.fileId, attachment.resourceType]);
+  }, [attachment.fileId, attachment.resourceType, meetingCode]);
 
   const handleDownload = async () => {
     try {
-      const res = await filesApi.getDownloadUrl(attachment.fileId, true);
+      const res = await filesApi.getDownloadUrl(attachment.fileId, true, meetingCode);
       window.open(res.url, '_blank', 'noopener,noreferrer');
     } catch (err) {
       toast.error(getApiErrorMessage(err, 'Could not fetch attachment'));
@@ -304,7 +304,11 @@ export function ChatPanel({
                 )}
 
                 {m.attachments?.map((att, idx) => (
-                  <AttachmentPreview key={`${att.fileId}-${idx}`} attachment={att} />
+                  <AttachmentPreview
+                    key={`${att.fileId}-${idx}`}
+                    attachment={att}
+                    meetingCode={meetingCode}
+                  />
                 ))}
 
                 {m.deliveryStatus === 'sending' && (

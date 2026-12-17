@@ -68,28 +68,33 @@ export function verifyMeetingSessionToken(token) {
   return payload;
 }
 
-export function getAuthCookieOptions(maxAgeMs) {
+export function getAuthCookieOptions(maxAgeMs, req = null) {
+  const isHttpsRequest = Boolean(
+    req?.secure ||
+      String(req?.headers?.['x-forwarded-proto'] || '').toLowerCase().includes('https')
+  );
+  const useCrossSiteCookies = env.isProduction || isHttpsRequest;
   return {
     httpOnly: true,
-    secure: env.isProduction,
-    sameSite: env.isProduction ? 'none' : 'lax',
+    secure: useCrossSiteCookies,
+    sameSite: useCrossSiteCookies ? 'none' : 'lax',
     path: '/',
     ...(env.cookieDomain ? { domain: env.cookieDomain } : {}),
     ...(maxAgeMs ? { maxAge: maxAgeMs } : {}),
   };
 }
 
-export function setAuthCookies(res, { accessToken, refreshToken }) {
-  res.cookie(COOKIE_NAMES.ACCESS_TOKEN, accessToken, getAuthCookieOptions(15 * 60 * 1000));
+export function setAuthCookies(res, { accessToken, refreshToken }, req = null) {
+  res.cookie(COOKIE_NAMES.ACCESS_TOKEN, accessToken, getAuthCookieOptions(60 * 60 * 1000, req));
   res.cookie(
     COOKIE_NAMES.REFRESH_TOKEN,
     refreshToken,
-    getAuthCookieOptions(env.jwt.refreshTtlDays * 24 * 60 * 60 * 1000)
+    getAuthCookieOptions(env.jwt.refreshTtlDays * 24 * 60 * 60 * 1000, req)
   );
 }
 
-export function clearAuthCookies(res) {
-  const opts = getAuthCookieOptions();
+export function clearAuthCookies(res, req = null) {
+  const opts = getAuthCookieOptions(undefined, req);
   res.clearCookie(COOKIE_NAMES.ACCESS_TOKEN, opts);
   res.clearCookie(COOKIE_NAMES.REFRESH_TOKEN, opts);
 }

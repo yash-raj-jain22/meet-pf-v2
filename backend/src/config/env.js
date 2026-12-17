@@ -35,7 +35,7 @@ export const env = {
     accessSecret: resolveSecret('JWT_ACCESS_SECRET', 'access'),
     refreshSecret: resolveSecret('JWT_REFRESH_SECRET', 'refresh'),
     meetingSecret: resolveSecret('JWT_MEETING_SECRET', 'meeting'),
-    accessTtl: '15m',
+    accessTtl: '60m',
     refreshTtlDays: 30,
   },
   totpEncryptionKey: resolveSecret('TOTP_ENCRYPTION_KEY', 'totp-aes-key').slice(0, 64),
@@ -59,9 +59,13 @@ export const env = {
     apiKey: process.env.CLOUDINARY_API_KEY || '',
     apiSecret: process.env.CLOUDINARY_API_SECRET || '',
   },
-  resend: {
-    apiKey: process.env.RESEND_API_KEY || '',
-    fromEmail: process.env.RESEND_FROM_EMAIL || 'Meridian <onboarding@resend.dev>',
+  brevo: {
+    smtpHost: process.env.BREVO_SMTP_HOST || 'smtp-relay.brevo.com',
+    smtpPort: Number(process.env.BREVO_SMTP_PORT || 587),
+    smtpUser: process.env.BREVO_SMTP_USER || '',
+    smtpKey: process.env.BREVO_SMTP_KEY || '',
+    senderEmail: process.env.BREVO_SENDER_EMAIL || '',
+    senderName: process.env.BREVO_SENDER_NAME || 'Meridian',
   },
   ai: {
     openaiApiKey: process.env.OPENAI_API_KEY || '',
@@ -92,6 +96,11 @@ export function isCloudinaryConfigured() {
   return Boolean(env.cloudinary.cloudName && env.cloudinary.apiKey && env.cloudinary.apiSecret);
 }
 
-export function isResendConfigured() {
-  return Boolean(env.resend.apiKey);
+export function isBrevoConfigured() {
+  return Boolean(
+    env.brevo.smtpHost &&
+      env.brevo.smtpUser &&
+      env.brevo.smtpKey &&
+      env.brevo.senderEmail
+  );
 }

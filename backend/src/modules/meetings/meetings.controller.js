@@ -10,7 +10,7 @@ export const createMeeting = asyncHandler(async (req, res) => {
 });
 
 export const lookupMeeting = asyncHandler(async (req, res) => {
-  const result = await meetingsService.lookupMeetingByCode(req.params.code);
+  const result = await meetingsService.lookupMeetingByCode(req.params.code, req.user || null);
   res.json({ ok: true, data: result });
 });
 

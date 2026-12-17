@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { Track } from 'livekit-client';
-import { Activity, AlertTriangle, Sparkles } from 'lucide-react';
+import { Activity, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
 import { updateMediaPrefs } from '@/store/mediaPrefsSlice';
 import {
@@ -12,8 +12,8 @@ import {
   applyVideoBackgroundEffect,
   enumerateMediaDevices,
   getMediaCapabilities,
-  readVideoDiagnostics,
 } from '@/services/mediaEngine';
+import { DiagnosticsPanel } from '@/components/meeting/DiagnosticsPanel';
 import { Switch } from '@/components/ui/switch';
 import { Badge } from '@/components/ui/surfaces';
 
@@ -21,7 +21,6 @@ export function VideoQualityPopover({ room }) {
   const dispatch = useDispatch();
   const prefs = useSelector((s) => s.mediaPrefs);
   const [cameras, setCameras] = useState([]);
-  const [stats, setStats] = useState(null);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const caps = getMediaCapabilities();
 
@@ -30,22 +29,6 @@ export function VideoQualityPopover({ room }) {
       .then((d) => setCameras(d.cameras))
       .catch(() => {});
   }, []);
-
-  useEffect(() => {
-    if (!showDiagnostics || !room) return undefined;
-    let active = true;
-    const poll = () => {
-      readVideoDiagnostics(room).then((s) => {
-        if (active && s) setStats(s);
-      });
-    };
-    poll();
-    const id = setInterval(poll, 2000);
-    return () => {
-      active = false;
-      clearInterval(id);
-    };
-  }, [showDiagnostics, room]);
 
   const applyVideoUpdate = async (patch) => {
     const next = { ...prefs, ...patch };
@@ -270,27 +253,9 @@ export function VideoQualityPopover({ room }) {
         </button>
 
         {showDiagnostics && (
-          stats ? (
-            <div className="mt-2.5 rounded-xl bg-[var(--bg-surface-subtle)] p-3 text-[11px] space-y-1 font-mono">
-              <div>
-                Actual: {stats.width || 0}×{stats.height || 0} @ {stats.fps}fps ({stats.codec})
-              </div>
-              <div>
-                Bitrate: {stats.bitrateKbps} kbps · RTT: {stats.rttMs ?? '—'} ms · Loss:{' '}
-                {stats.packetLossPct}%
-              </div>
-              {stats.qualityLimitationReason && stats.qualityLimitationReason !== 'none' && (
-                <div className="mt-1 flex items-center gap-1 text-[var(--warning)] font-sans">
-                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                  Limited by {stats.qualityLimitationReason} (network/CPU constraint)
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="mt-2.5 rounded-xl bg-[var(--bg-surface-subtle)] p-3 text-[11px] text-[var(--text-muted)]">
-              WebRTC sender diagnostics appear when connected to a LiveKit room with camera active.
-            </div>
-          )
+          <div className="mt-2.5">
+            <DiagnosticsPanel room={room} compact />
+          </div>
         )}
       </div>
     </div>

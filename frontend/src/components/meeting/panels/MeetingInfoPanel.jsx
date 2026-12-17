@@ -6,9 +6,10 @@ import { transcriptsApi } from '@/api/endpoints';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/surfaces';
+import { DiagnosticsPanel } from '@/components/meeting/DiagnosticsPanel';
 import { formatMeetingLink } from '@/lib/utils';
 
-export function MeetingInfoPanel({ meetingCode, meeting }) {
+export function MeetingInfoPanel({ meetingCode, meeting, room = null, socketConnected = true }) {
   const [copied, setCopied] = useState(false);
   const [transcriptQuery, setTranscriptQuery] = useState('');
   const segments = useSelector((s) => s.meeting.transcriptSegments);
@@ -54,6 +55,8 @@ export function MeetingInfoPanel({ meetingCode, meeting }) {
           {meeting?.waitingRoomEnabled && <Badge variant="accent">Waiting room</Badge>}
         </div>
       </div>
+
+      <DiagnosticsPanel room={room} socketConnected={socketConnected} compact />
 
       {/* Live Searchable Transcript Drawer */}
       <div className="flex-1 flex flex-col min-h-0 space-y-2.5">

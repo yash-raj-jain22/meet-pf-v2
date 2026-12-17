@@ -3,7 +3,6 @@ import { env, isCloudinaryConfigured } from '../config/env.js';
 import { logger } from '../config/logger.js';
 import {
   Meeting,
-  Notification,
   Recording,
   ScheduledMeeting,
   Transcript,
@@ -11,8 +10,9 @@ import {
 } from '../database/models/index.js';
 import { generateTranscriptSummary } from '../services/aiSummaryService.js';
 import { deleteCloudinaryAsset, uploadRemoteFileToCloudinary } from '../services/cloudinaryService.js';
-import { buildMeetingInviteEmail, sendEmail } from '../services/emailService.js';
+import { buildMeetingReminderEmail, sendEmail } from '../services/emailService.js';
 import { claimNextJob, completeJob, failJob } from '../services/jobQueueService.js';
+import { createNotification } from '../services/notificationService.js';
 
 async function executeJob(job) {
   switch (job.type) {
@@ -36,8 +36,8 @@ async function executeJob(job) {
 
       const uniqueRecipients = [...new Set(recipients)];
       for (const email of uniqueRecipients) {
-        const msg = buildMeetingInviteEmail({
-          title: `Reminder: ${scheduled.title}`,
+        const msg = buildMeetingReminderEmail({
+          title: scheduled.title,
           hostName: host.name,
           meetingCode: scheduled.meetingCode,
           startTime: scheduled.startTime,
@@ -49,7 +49,7 @@ async function executeJob(job) {
         await sendEmail({ to: email, ...msg });
       }
 
-      await Notification.create({
+      await createNotification({
         userId: host._id,
         type: 'meeting_reminder',
         title: `Upcoming meeting: ${scheduled.title}`,
@@ -81,7 +81,7 @@ async function executeJob(job) {
       rec.status = RECORDING_STATUS.READY;
       await rec.save();
 
-      await Notification.create({
+      await createNotification({
         userId: rec.startedByUserId,
         type: 'recording_ready',
         title: 'Meeting recording is ready',
@@ -121,7 +121,7 @@ async function executeJob(job) {
         };
         await transcript.save();
 
-        await Notification.create({
+        await createNotification({
           userId: meeting.hostId,
           type: 'summary_ready',
           title: `AI Summary ready: ${meeting.title}`,

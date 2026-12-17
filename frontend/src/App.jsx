@@ -9,6 +9,8 @@ import { fetchCurrentUser } from '@/store/authSlice';
 import { applyThemeToDom, setThemePreference, syncSystemTheme } from '@/store/themeSlice';
 import { LoginPage } from '@/pages/LoginPage';
 import { RegisterPage } from '@/pages/RegisterPage';
+import { ForgotPasswordPage } from '@/pages/ForgotPasswordPage';
+import { ResetPasswordPage } from '@/pages/ResetPasswordPage';
 import { DashboardPage } from '@/pages/DashboardPage';
 import { PreJoinPage } from '@/pages/PreJoinPage';
 import { MeetingRoomPage } from '@/pages/MeetingRoomPage';
@@ -16,6 +18,8 @@ import { SchedulePage } from '@/pages/SchedulePage';
 import { HistoryPage } from '@/pages/HistoryPage';
 import { MeetingSummaryPage } from '@/pages/MeetingSummaryPage';
 import { SettingsPage } from '@/pages/SettingsPage';
+import { AdminPage } from '@/pages/AdminPage';
+import { NotificationsPage } from '@/pages/NotificationsPage';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -49,6 +53,20 @@ function RequireAuth({ children }) {
   return children;
 }
 
+function RequireOwner({ children }) {
+  const { user, initialized } = useSelector((s) => s.auth);
+  if (!initialized) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[var(--bg-canvas)] text-sm text-[var(--text-secondary)]">
+        Loading Meridian...
+      </div>
+    );
+  }
+  if (!user) return <Navigate to="/login?redirect=/admin" replace />;
+  if (user.role !== 'owner') return <Navigate to="/" replace />;
+  return children;
+}
+
 function AppShell() {
   const dispatch = useDispatch();
   const { user } = useSelector((s) => s.auth);
@@ -78,6 +96,8 @@ function AppShell() {
         <Routes>
           <Route path="/login" element={<LoginPage />} />
           <Route path="/register" element={<RegisterPage />} />
+          <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+          <Route path="/reset-password" element={<ResetPasswordPage />} />
           <Route
             path="/"
             element={
@@ -103,6 +123,14 @@ function AppShell() {
             }
           />
           <Route
+            path="/notifications"
+            element={
+              <RequireAuth>
+                <NotificationsPage />
+              </RequireAuth>
+            }
+          />
+          <Route
             path="/meetings/:code/summary"
             element={
               <RequireAuth>
@@ -116,6 +144,14 @@ function AppShell() {
               <RequireAuth>
                 <SettingsPage />
               </RequireAuth>
+            }
+          />
+          <Route
+            path="/admin"
+            element={
+              <RequireOwner>
+                <AdminPage />
+              </RequireOwner>
             }
           />
           {/* Pre-Join and Live Meeting support both authenticated users and invited guests */}

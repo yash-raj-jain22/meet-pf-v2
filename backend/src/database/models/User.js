@@ -51,6 +51,14 @@ const userSchema = new mongoose.Schema(
       pendingSecretEncrypted: { type: String, select: false, default: '' },
       backupCodesHash: { type: [String], select: false, default: [] },
     },
+    passwordReset: {
+      tokenHash: { type: String, select: false, default: '' },
+      expiresAt: { type: Date, select: false, default: null },
+    },
+    lastActiveAt: {
+      type: Date,
+      default: Date.now,
+    },
     preferences: {
       audio: {
         preferredMicId: { type: String, default: '' },
@@ -127,6 +135,7 @@ const userSchema = new mongoose.Schema(
     timestamps: true,
     toJSON: {
       transform(_doc, ret) {
+        ret.id = String(ret._id);
         delete ret.passwordHash;
         if (ret.twoFactor) {
           ret.twoFactor = { enabled: Boolean(ret.twoFactor.enabled) };

@@ -252,3 +252,26 @@ export async function stopLiveKitEgress(egressId) {
   if (!client || !egressId) return null;
   return client.stopEgress(egressId);
 }
+
+export async function checkLiveKitHealth() {
+  if (!isLiveKitConfigured()) {
+    return { configured: false, reachable: false, status: 'unconfigured' };
+  }
+  const client = getRoomClient();
+  try {
+    const rooms = await client.listRooms();
+    return {
+      configured: true,
+      reachable: true,
+      status: 'connected',
+      activeRoomsCount: Array.isArray(rooms) ? rooms.length : 0,
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      reachable: false,
+      status: 'error',
+      error: err?.message || 'Unable to query LiveKit rooms',
+    };
+  }
+}

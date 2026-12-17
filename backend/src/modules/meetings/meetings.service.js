@@ -53,7 +53,16 @@ async function generateUniqueCode() {
   return generateMeetingCode();
 }
 
-export function serializeMeetingPublic(meeting, hostUser = null) {
+function sameId(a, b) {
+  if (!a || !b) return false;
+  return String(a._id || a) === String(b._id || b);
+}
+
+export function serializeMeetingPublic(meeting, hostUser = null, currentUser = null) {
+  const isHost = Boolean(currentUser && sameId(meeting.hostId, currentUser._id));
+  const isModerator =
+    isHost ||
+    Boolean(currentUser && meeting.coHostIds.some((id) => sameId(id, currentUser._id)));
   return {
     id: meeting._id,
     meetingCode: meeting.meetingCode,
@@ -66,6 +75,8 @@ export function serializeMeetingPublic(meeting, hostUser = null) {
     waitingRoomEnabled: meeting.waitingRoomEnabled,
     joinBeforeHost: meeting.joinBeforeHost,
     isLocked: meeting.isLocked,
+    isHost,
+    isModerator,
     host: hostUser
       ? { id: hostUser._id, name: hostUser.name, avatarColor: hostUser.avatarColor }
       : undefined,
@@ -170,7 +181,7 @@ export async function createMeeting(user, payload = {}) {
   return meeting;
 }
 
-export async function lookupMeetingByCode(rawCode) {
+export async function lookupMeetingByCode(rawCode, currentUser = null) {
   const code = normalizeMeetingCode(rawCode);
   let meeting = await Meeting.findOne({ meetingCode: code }).sort({ createdAt: -1 });
 
@@ -234,7 +245,7 @@ export async function lookupMeetingByCode(rawCode) {
   });
 
   return {
-    meeting: serializeMeetingPublic(meeting, host),
+    meeting: serializeMeetingPublic(meeting, host, currentUser),
     admittedCount,
     livekitConfigured: isLiveKitConfigured(),
   };
@@ -243,7 +254,7 @@ export async function lookupMeetingByCode(rawCode) {
 export async function joinMeeting({ rawCode, user = null, payload = {} }) {
   const code = normalizeMeetingCode(rawCode);
   // Trigger lazy lookup if scheduled or personal
-  await lookupMeetingByCode(code);
+  await lookupMeetingByCode(code, user);
 
   const meeting = await Meeting.findOne({ meetingCode: code }).select('+passcodeHash');
   if (!meeting) throw ApiError.notFound('Meeting not found', 'MEETING_NOT_FOUND');
@@ -256,8 +267,8 @@ export async function joinMeeting({ rawCode, user = null, payload = {} }) {
     throw ApiError.forbidden('This meeting has expired', 'MEETING_EXPIRED');
   }
 
-  const isHost = user && String(meeting.hostId) === String(user._id);
-  const isCoHost = user && meeting.coHostIds.some((id) => String(id) === String(user._id));
+  const isHost = Boolean(user && sameId(meeting.hostId, user._id));
+  const isCoHost = Boolean(user && meeting.coHostIds.some((id) => sameId(id, user._id)));
   const isModerator = Boolean(isHost || isCoHost);
 
   if (!isModerator) {
@@ -373,6 +384,11 @@ export async function joinMeeting({ rawCode, user = null, payload = {} }) {
     existingParticipant.role = role;
     existingParticipant.status = targetStatus;
     existingParticipant.leftAt = null;
+    if (isModerator) {
+      existingParticipant.canSpeak = true;
+      existingParticipant.canShareVideo = true;
+      existingParticipant.canShareScreen = true;
+    }
     if (targetStatus === PARTICIPANT_STATUS.ADMITTED && !existingParticipant.joinedAt) {
       existingParticipant.joinedAt = new Date();
     }
@@ -810,7 +826,10 @@ export async function getUserMeetingHistory(userId, search = '') {
       : {}),
   };
 
-  const meetings = await Meeting.find(query).sort({ updatedAt: -1 }).limit(40);
+  const meetings = await Meeting.find(query)
+    .populate('hostId', 'name email avatarColor')
+    .sort({ updatedAt: -1 })
+    .limit(40);
   const meetingIds = meetings.map((m) => m._id);
 
   const [recordings, transcripts, participantCounts] = await Promise.all([
@@ -834,10 +853,25 @@ export async function getUserMeetingHistory(userId, search = '') {
   return meetings.map((m) => {
     const key = String(m._id);
     const t = transMap.get(key);
+    const recList = recMap.get(key) || [];
+    const computedDurationSec =
+      m.startedAt && m.endedAt
+        ? Math.max(0, Math.round((new Date(m.endedAt).getTime() - new Date(m.startedAt).getTime()) / 1000))
+        : recList.find((r) => r.durationSec > 0)?.durationSec || 0;
+    const hostDoc = m.hostId && typeof m.hostId === 'object' && m.hostId.name ? m.hostId : null;
+
     return {
       ...serializeMeetingFull(m),
+      hostId: hostDoc?._id || m.hostId,
+      hostName: hostDoc?.name || 'Host',
+      host: hostDoc
+        ? { id: hostDoc._id, name: hostDoc.name, avatarColor: hostDoc.avatarColor }
+        : null,
+      createdAt: m.createdAt,
+      durationSec: computedDurationSec,
       participantCount: countMap.get(key) || 0,
-      recordingsCount: (recMap.get(key) || []).length,
+      recordingsCount: recList.length,
+      hasRecording: recList.length > 0,
       hasTranscript: Boolean(t && t.segments?.length > 0),
       summaryStatus: t?.aiSummary?.status || 'none',
     };

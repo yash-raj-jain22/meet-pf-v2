@@ -1,12 +1,14 @@
 import bcrypt from 'bcryptjs';
 import QRCode from 'qrcode';
-import { AVATAR_PALETTE, COOKIE_NAMES } from '../../constants/index.js';
+import { AVATAR_PALETTE, COOKIE_NAMES, JOB_TYPE } from '../../constants/index.js';
 import { env } from '../../config/env.js';
 import { Session, User } from '../../database/models/index.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { decryptSecret, encryptSecret, randomToken, sha256 } from '../../utils/crypto.js';
 import { generateMeetingCode } from '../../utils/meetingCode.js';
 import { buildOtpAuthUri, generateBase32Secret, verifyTotpCode } from '../../utils/totp.js';
+import { buildPasswordResetEmail, buildSecurityAlertEmail } from '../../services/emailService.js';
+import { enqueueJob } from '../../services/jobQueueService.js';
 import {
   signAccessToken,
   signTwoFactorPendingToken,
@@ -268,6 +270,16 @@ export async function enableTwoFactor(userId, code) {
   user.twoFactor.backupCodesHash = backupCodes.map((c) => sha256(c));
   await user.save();
 
+  const alertEmail = buildSecurityAlertEmail({
+    name: user.name,
+    eventTitle: 'Two-factor authentication enabled',
+    eventDetails: 'Two-factor authentication (TOTP) was enabled on your Meridian account.',
+  });
+  await enqueueJob({
+    type: JOB_TYPE.SEND_EMAIL,
+    payload: { to: user.email, ...alertEmail },
+  }).catch(() => {});
+
   return { backupCodes };
 }
 
@@ -292,6 +304,16 @@ export async function disableTwoFactor(userId, { password, code }) {
   user.twoFactor.pendingSecretEncrypted = '';
   user.twoFactor.backupCodesHash = [];
   await user.save();
+
+  const alertEmail = buildSecurityAlertEmail({
+    name: user.name,
+    eventTitle: 'Two-factor authentication disabled',
+    eventDetails: 'Two-factor authentication was disabled on your Meridian account.',
+  });
+  await enqueueJob({
+    type: JOB_TYPE.SEND_EMAIL,
+    payload: { to: user.email, ...alertEmail },
+  }).catch(() => {});
 }
 
 export async function changeUserPassword(userId, { currentPassword, newPassword }, currentRefreshToken) {
@@ -316,8 +338,90 @@ export async function changeUserPassword(userId, { currentPassword, newPassword 
     },
     { $set: { revokedAt: new Date() } }
   );
+
+  const alertEmail = buildSecurityAlertEmail({
+    name: user.name,
+    eventTitle: 'Account password changed',
+    eventDetails: 'Your Meridian account password was updated and other active sessions were signed out.',
+  });
+  await enqueueJob({
+    type: JOB_TYPE.SEND_EMAIL,
+    payload: { to: user.email, ...alertEmail },
+  }).catch(() => {});
+}
+
+export async function requestPasswordReset(email) {
+  const user = await User.findOne({ email: String(email).toLowerCase(), isActive: true }).select(
+    '+passwordReset.tokenHash +passwordReset.expiresAt'
+  );
+  if (!user) {
+    // Never reveal account existence
+    return { requested: true };
+  }
+
+  const rawToken = randomToken(32);
+  user.passwordReset = {
+    tokenHash: sha256(rawToken),
+    expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+  };
+  await user.save();
+
+  const resetUrl = `${env.frontendUrl}/reset-password?token=${rawToken}`;
+  const emailContent = buildPasswordResetEmail({
+    name: user.name,
+    resetUrl,
+    expiresMinutes: 30,
+  });
+
+  await enqueueJob({
+    type: JOB_TYPE.SEND_EMAIL,
+    payload: { to: user.email, ...emailContent },
+  }).catch(() => {});
+
+  return { requested: true };
+}
+
+export async function resetPasswordWithToken({ token, newPassword }) {
+  const tokenHash = sha256(token);
+  const user = await User.findOne({
+    'passwordReset.tokenHash': tokenHash,
+    'passwordReset.expiresAt': { $gt: new Date() },
+    isActive: true,
+  }).select('+passwordHash +passwordReset.tokenHash +passwordReset.expiresAt');
+
+  if (!user) {
+    throw ApiError.badRequest('Password reset link is invalid or has expired', 'INVALID_RESET_TOKEN');
+  }
+
+  user.passwordHash = await bcrypt.hash(newPassword, 12);
+  user.passwordReset = { tokenHash: '', expiresAt: null };
+  await user.save();
+
+  await Session.updateMany(
+    { userId: user._id, revokedAt: null },
+    { $set: { revokedAt: new Date() } }
+  );
+
+  const alertEmail = buildSecurityAlertEmail({
+    name: user.name,
+    eventTitle: 'Password reset completed',
+    eventDetails: 'Your password was reset via email recovery link and all previous sessions were revoked.',
+  });
+  await enqueueJob({
+    type: JOB_TYPE.SEND_EMAIL,
+    payload: { to: user.email, ...alertEmail },
+  }).catch(() => {});
+
+  return { reset: true };
 }
 
 export function extractRefreshCookie(req) {
-  return req.cookies?.[COOKIE_NAMES.REFRESH_TOKEN] || null;
+  if (req.cookies?.[COOKIE_NAMES.REFRESH_TOKEN]) {
+    return req.cookies[COOKIE_NAMES.REFRESH_TOKEN];
+  }
+  const headerToken = req.headers?.['x-refresh-token'];
+  if (typeof headerToken === 'string' && headerToken.trim()) {
+    return headerToken.trim();
+  }
+  return null;
 }

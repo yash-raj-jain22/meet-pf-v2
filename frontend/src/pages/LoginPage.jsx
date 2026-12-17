@@ -5,7 +5,7 @@ import { motion } from 'framer-motion';
 import { Lock, ShieldCheck } from 'lucide-react';
 import { toast } from 'sonner';
 import { authApi } from '@/api/endpoints';
-import { getApiErrorMessage } from '@/api/client';
+import { getApiErrorMessage, setStoredAuthTokens } from '@/api/client';
 import { setUser } from '@/store/authSlice';
 import { setThemePreference } from '@/store/themeSlice';
 import { MeridianLogo } from '@/components/brand/MeridianLogo';
@@ -25,7 +25,8 @@ export function LoginPage() {
   const [searchParams] = useSearchParams();
   const redirectTo = searchParams.get('redirect') || '/';
 
-  const completeSignIn = (user) => {
+  const completeSignIn = (user, accessToken, refreshToken) => {
+    setStoredAuthTokens({ accessToken, refreshToken });
     dispatch(setUser(user));
     if (user?.preferences?.appearance?.theme) {
       dispatch(setThemePreference(user.preferences.appearance.theme));
@@ -43,7 +44,7 @@ export function LoginPage() {
         setTwoFaTempToken(res.tempToken);
         toast.info('Enter the 6-digit code from your authenticator app');
       } else {
-        completeSignIn(res.user);
+        completeSignIn(res.user, res.accessToken, res.refreshToken);
       }
     } catch (err) {
       toast.error(getApiErrorMessage(err, 'Unable to sign in'));
@@ -57,7 +58,7 @@ export function LoginPage() {
     setLoading(true);
     try {
       const res = await authApi.verify2faLogin({ tempToken: twoFaTempToken, code: twoFaCode });
-      completeSignIn(res.user);
+      completeSignIn(res.user, res.accessToken, res.refreshToken);
     } catch (err) {
       toast.error(getApiErrorMessage(err, 'Invalid verification code'));
     } finally {
@@ -106,9 +107,17 @@ export function LoginPage() {
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-medium text-[var(--text-secondary)]" htmlFor="login-password">
-                  Password
-                </label>
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-medium text-[var(--text-secondary)]" htmlFor="login-password">
+                    Password
+                  </label>
+                  <Link
+                    to="/forgot-password"
+                    className="text-xs font-medium text-[var(--accent-primary)] hover:underline"
+                  >
+                    Forgot password?
+                  </Link>
+                </div>
                 <Input
                   id="login-password"
                   type="password"

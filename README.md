@@ -1,6 +1,6 @@
 # Meridian — Private Video Conferencing
 
-A private, Google Meet-inspired video conferencing platform built with JavaScript across React, Vite, Tailwind CSS v4, shadcn/ui, Express, MongoDB Atlas, Socket.IO, LiveKit Cloud, Cloudinary, and Resend.
+A private, Google Meet-inspired video conferencing platform built with JavaScript across React, Vite, Tailwind CSS v4, shadcn/ui, Express, MongoDB Atlas, Socket.IO, LiveKit Cloud, Cloudinary, and Brevo.
 
 ## Architecture & Docs
 - [Architecture Specification](./docs/ARCHITECTURE.md)
@@ -13,7 +13,7 @@ A private, Google Meet-inspired video conferencing platform built with JavaScrip
 cp backend/.env.example backend/.env
 cp frontend/.env.example frontend/.env
 ```
-Populate `MONGODB_URI`, `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, and optionally `CLOUDINARY_*`, `RESEND_API_KEY`, `OPENAI_API_KEY` / `GEMINI_API_KEY`.
+Populate `MONGODB_URI`, `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, and optionally `CLOUDINARY_*`, `BREVO_SMTP_*` / `BREVO_SENDER_EMAIL`, `OPENAI_API_KEY` / `GEMINI_API_KEY`.
 
 ### 2. Install & Run
 ```bash

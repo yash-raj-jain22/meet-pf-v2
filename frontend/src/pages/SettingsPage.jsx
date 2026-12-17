@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  Activity,
   Disc,
   KeyRound,
   Monitor,
@@ -24,6 +25,7 @@ import {
   playSpeakerTestTone,
 } from '@/services/mediaEngine';
 import { AppHeader } from '@/components/layout/AppHeader';
+import { DiagnosticsPanel } from '@/components/meeting/DiagnosticsPanel';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
@@ -130,6 +132,10 @@ export function SettingsPage() {
             <TabsTrigger value="appearance">
               <Palette className="h-3.5 w-3.5" />
               Appearance
+            </TabsTrigger>
+            <TabsTrigger value="diagnostics">
+              <Activity className="h-3.5 w-3.5" />
+              Diagnostics
             </TabsTrigger>
             <TabsTrigger value="security">
               <ShieldCheck className="h-3.5 w-3.5" />
@@ -613,6 +619,19 @@ export function SettingsPage() {
                   </div>
                 ))}
               </div>
+            </Card>
+          </TabsContent>
+
+          {/* DIAGNOSTICS */}
+          <TabsContent value="diagnostics">
+            <Card className="p-6 space-y-4">
+              <div>
+                <h2 className="text-base font-semibold">Connection & device diagnostics</h2>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Test your selected microphone input level, camera preview, and browser network status.
+                </p>
+              </div>
+              <DiagnosticsPanel />
             </Card>
           </TabsContent>
         </Tabs>

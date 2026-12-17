@@ -10,7 +10,7 @@ const notificationSchema = new mongoose.Schema(
     },
     type: {
       type: String,
-      enum: ['meeting_invite', 'meeting_reminder', 'recording_ready', 'summary_ready', 'system'],
+      enum: ['meeting_invite', 'meeting_reminder', 'meeting_update', 'recording_ready', 'summary_ready', 'system'],
       default: 'system',
     },
     title: { type: String, required: true, maxlength: 160 },

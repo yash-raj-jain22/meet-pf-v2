@@ -1,7 +1,8 @@
-import { api } from './client';
+import { api, getStoredMeetingToken } from './client';
 
 export const authApi = {
   status: () => api.get('/auth/status').then((r) => r.data.data),
+  session: () => api.get('/auth/session').then((r) => r.data.data),
   me: () => api.get('/auth/me').then((r) => r.data.data),
   register: (payload) => api.post('/auth/register', payload).then((r) => r.data.data),
   login: (payload) => api.post('/auth/login', payload).then((r) => r.data.data),
@@ -13,13 +14,23 @@ export const authApi = {
   enable2fa: (code) => api.post('/auth/2fa/enable', { code }).then((r) => r.data.data),
   disable2fa: (payload) => api.post('/auth/2fa/disable', payload).then((r) => r.data.data),
   changePassword: (payload) => api.patch('/auth/password', payload).then((r) => r.data.data),
+  forgotPassword: (email) => api.post('/auth/forgot-password', { email }).then((r) => r.data.data),
+  resetPassword: (payload) => api.post('/auth/reset-password', payload).then((r) => r.data.data),
 };
 
 export const usersApi = {
   updateProfile: (payload) => api.patch('/users/profile', payload).then((r) => r.data.data),
   updatePreferences: (payload) => api.patch('/users/preferences', payload).then((r) => r.data.data),
-  notifications: () => api.get('/users/notifications').then((r) => r.data.data),
-  markNotificationRead: (id) => api.patch(`/users/notifications/${id}/read`).then((r) => r.data.data),
+  notifications: (params = {}) =>
+    api.get('/users/notifications', { params }).then((r) => r.data.data),
+  markNotificationRead: (id) =>
+    api.patch(`/users/notifications/${id}/read`).then((r) => r.data.data),
+  markAllNotificationsRead: () =>
+    api.patch('/users/notifications/read-all').then((r) => r.data.data),
+  deleteNotification: (id) =>
+    api.delete(`/users/notifications/${id}`).then((r) => r.data.data),
+  clearNotifications: (all = false) =>
+    api.delete('/users/notifications', { params: all ? { all: 1 } : {} }).then((r) => r.data.data),
   deleteAccount: () => api.delete('/users/account').then((r) => r.data.data),
 };
 
@@ -87,8 +98,15 @@ export const chatApi = {
 export const filesApi = {
   signUpload: (payload) => api.post('/files/sign-upload', payload).then((r) => r.data.data),
   confirmUpload: (payload) => api.post('/files/confirm', payload).then((r) => r.data.data),
-  getDownloadUrl: (fileId, download = false) =>
-    api.get(`/files/${fileId}/url`, { params: download ? { download: '1' } : undefined }).then((r) => r.data.data),
+  getDownloadUrl: (fileId, download = false, meetingCode = '') => {
+    const token = meetingCode ? getStoredMeetingToken(meetingCode) : '';
+    return api
+      .get(`/files/${fileId}/url`, {
+        params: download ? { download: '1' } : undefined,
+        headers: token ? { 'X-Meeting-Token': token } : undefined,
+      })
+      .then((r) => r.data.data);
+  },
 };
 
 export const pollsApi = {
@@ -156,4 +174,38 @@ export const schedulingApi = {
   create: (payload) => api.post('/scheduling', payload).then((r) => r.data.data),
   update: (id, payload) => api.patch(`/scheduling/${id}`, payload).then((r) => r.data.data),
   cancel: (id) => api.delete(`/scheduling/${id}`).then((r) => r.data.data),
+  icsUrl: (id) => `${import.meta.env.VITE_API_URL || '/api/v1'}/scheduling/${id}/ics`,
+  downloadIcs: async (id, filename = 'meeting.ics') => {
+    const res = await api.get(`/scheduling/${id}/ics`, { responseType: 'blob' });
+    const url = URL.createObjectURL(res.data);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename.endsWith('.ics') ? filename : `${filename}.ics`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+};
+
+export const adminApi = {
+  overview: () => api.get('/admin/overview').then((r) => r.data.data),
+  health: () => api.get('/admin/health').then((r) => r.data.data),
+  users: (params) => api.get('/admin/users', { params }).then((r) => r.data.data),
+  userDetails: (id) => api.get(`/admin/users/${id}`).then((r) => r.data.data),
+  updateUserStatus: (id, isActive) =>
+    api.patch(`/admin/users/${id}/status`, { isActive }).then((r) => r.data.data),
+  revokeUserSessions: (id) =>
+    api.post(`/admin/users/${id}/revoke-sessions`).then((r) => r.data.data),
+  meetings: (params) => api.get('/admin/meetings', { params }).then((r) => r.data.data),
+  meetingDetails: (id) => api.get(`/admin/meetings/${id}`).then((r) => r.data.data),
+  deleteMeeting: (id) => api.delete(`/admin/meetings/${id}`).then((r) => r.data.data),
+  recordings: () => api.get('/admin/recordings').then((r) => r.data.data),
+  recordingUrl: (id, download = false) =>
+    api
+      .get(`/admin/recordings/${id}/download`, { params: download ? { download: '1' } : undefined })
+      .then((r) => r.data.data),
+  deleteRecording: (id) => api.delete(`/admin/recordings/${id}`).then((r) => r.data.data),
+  files: () => api.get('/admin/files').then((r) => r.data.data),
+  deleteFile: (id) => api.delete(`/admin/files/${id}`).then((r) => r.data.data),
 };

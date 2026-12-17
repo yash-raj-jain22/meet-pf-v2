@@ -3,7 +3,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import mongoose from 'mongoose';
-import { env, isCloudinaryConfigured, isEgressS3Configured, isLiveKitConfigured, isResendConfigured } from './config/env.js';
+import { env, isBrevoConfigured, isCloudinaryConfigured, isEgressS3Configured, isLiveKitConfigured } from './config/env.js';
 import { apiRateLimiter } from './middleware/rateLimit.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import authRoutes from './modules/auth/auth.routes.js';
@@ -18,6 +18,7 @@ import breakoutRoomsRoutes from './modules/breakoutRooms/breakoutRooms.routes.js
 import recordingsRoutes, { handleLiveKitWebhook, recordingDownloadRouter } from './modules/recordings/recordings.routes.js';
 import { meetingAiRouter, meetingTranscriptRouter } from './modules/transcripts/transcripts.routes.js';
 import schedulingRoutes from './modules/scheduling/scheduling.routes.js';
+import adminRoutes from './modules/admin/admin.routes.js';
 
 export function createApp() {
   const app = express();
@@ -36,6 +37,12 @@ export function createApp() {
         if (!origin) return callback(null, true);
         const normalized = origin.replace(/\/+$/, '');
         if (env.corsOrigins.includes(normalized)) {
+          return callback(null, true);
+        }
+        if (
+          !env.isProduction &&
+          /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalized)
+        ) {
           return callback(null, true);
         }
         return callback(new Error(`Origin ${origin} not allowed by CORS`));
@@ -67,7 +74,7 @@ export function createApp() {
           livekit: isLiveKitConfigured(),
           egressS3: isEgressS3Configured(),
           cloudinary: isCloudinaryConfigured(),
-          resend: isResendConfigured(),
+          brevo: isBrevoConfigured(),
           aiProvider: env.ai.openaiApiKey
             ? 'openai'
             : env.ai.geminiApiKey
@@ -92,6 +99,7 @@ export function createApp() {
   app.use('/api/v1/recordings', recordingDownloadRouter);
   app.use('/api/v1/files', filesRoutes);
   app.use('/api/v1/scheduling', schedulingRoutes);
+  app.use('/api/v1/admin', adminRoutes);
 
   app.use(notFoundHandler);
   app.use(errorHandler);
