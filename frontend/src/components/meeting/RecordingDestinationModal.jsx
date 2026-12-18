@@ -487,7 +487,29 @@ export function RecordingDestinationModal({
               </div>
             )}
 
-            <div className="flex justify-end gap-2 pt-3">
+            <p className="text-[11px] text-[var(--text-muted)] leading-relaxed pt-1">
+              Hosts must inform participants and comply with local recording consent laws. Review our{' '}
+              <a
+                href="/recording-policy"
+                target="_blank"
+                rel="noreferrer"
+                className="text-[var(--accent-primary)] hover:underline"
+              >
+                Recording &amp; Consent Policy
+              </a>{' '}
+              and{' '}
+              <a
+                href="/privacy-policy"
+                target="_blank"
+                rel="noreferrer"
+                className="text-[var(--accent-primary)] hover:underline"
+              >
+                Privacy Policy
+              </a>
+              .
+            </p>
+
+            <div className="flex justify-end gap-2 pt-2">
               <Button variant="outline" onClick={() => onOpenChange(false)}>
                 Cancel
               </Button>

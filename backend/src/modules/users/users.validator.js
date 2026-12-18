@@ -74,3 +74,10 @@ export const updatePreferencesSchema = z.object({
     })
     .optional(),
 });
+
+export const deleteAccountSchema = z.object({
+  password: z.string().min(1, 'Current password is required to delete your account'),
+  confirmText: z.literal('DELETE', {
+    errorMap: () => ({ message: 'Type DELETE exactly to confirm account removal' }),
+  }),
+});

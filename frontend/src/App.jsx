@@ -21,6 +21,7 @@ import { SettingsPage } from '@/pages/SettingsPage';
 import { AdminPage } from '@/pages/AdminPage';
 import { NotificationsPage } from '@/pages/NotificationsPage';
 import { RecordingsPage } from '@/pages/RecordingsPage';
+import { LegalPage } from '@/pages/LegalPage';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -163,6 +164,15 @@ function AppShell() {
               </RequireOwner>
             }
           />
+          {/* Public Legal & Policy Routes (accessible without authentication) */}
+          <Route path="/privacy-policy" element={<LegalPage slug="privacy-policy" />} />
+          <Route path="/terms" element={<LegalPage slug="terms" />} />
+          <Route path="/recording-policy" element={<LegalPage slug="recording-policy" />} />
+          <Route path="/cookie-policy" element={<LegalPage slug="cookie-policy" />} />
+          <Route path="/data-deletion" element={<LegalPage slug="data-deletion" />} />
+          <Route path="/acceptable-use" element={<LegalPage slug="acceptable-use" />} />
+          <Route path="/legal/contact" element={<LegalPage slug="contact" />} />
+          <Route path="/legal" element={<Navigate to="/privacy-policy" replace />} />
           {/* Pre-Join and Live Meeting support both authenticated users and invited guests */}
           <Route path="/join/:code" element={<PreJoinPage />} />
           <Route path="/meet/:code" element={<MeetingRoomPage />} />

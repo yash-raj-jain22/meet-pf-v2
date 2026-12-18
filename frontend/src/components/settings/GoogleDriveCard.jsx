@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -130,7 +131,27 @@ export function GoogleDriveCard() {
           <p className="text-xs text-[var(--text-secondary)]">
             {driveStatus?.connected
               ? `Connected Google account: ${driveStatus.email}`
-              : 'Connect your own Google account using narrow drive.file access. Your recordings stay private in your personal Google Drive.'}
+              : 'Connect your own Google account using narrow drive.file access. Your recordings stay private in your personal Google Drive.'}{' '}
+            <Link
+              to="/privacy-policy#google-drive-distinction"
+              className="text-[var(--accent-primary)] hover:underline"
+            >
+              Privacy details
+            </Link>{' '}
+            ·{' '}
+            <Link
+              to="/recording-policy"
+              className="text-[var(--accent-primary)] hover:underline"
+            >
+              Recording policy
+            </Link>{' '}
+            ·{' '}
+            <Link
+              to="/data-deletion"
+              className="text-[var(--accent-primary)] hover:underline"
+            >
+              Data deletion
+            </Link>
           </p>
           {driveStatus?.lastValidatedAt && driveStatus?.connected && (
             <p className="text-[11px] text-[var(--text-muted)]">

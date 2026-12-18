@@ -52,6 +52,8 @@ describe('Phase 4: Notification Center, Enriched History, Scheduling ICS & Recov
       name: 'Alice Host',
       email: 'alice.notif@meridian.local',
       password: 'Password123!',
+      acceptedTerms: true,
+      acknowledgedPrivacy: true,
     });
     assert.equal(hostReg.status, 201);
     hostUser = hostReg.body.data.user;
@@ -61,6 +63,8 @@ describe('Phase 4: Notification Center, Enriched History, Scheduling ICS & Recov
       name: 'Bob Guest',
       email: 'bob.notif@meridian.local',
       password: 'Password123!',
+      acceptedTerms: true,
+      acknowledgedPrivacy: true,
     });
     assert.equal(memberReg.status, 201);
     memberUser = memberReg.body.data.user;

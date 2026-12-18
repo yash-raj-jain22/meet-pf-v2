@@ -124,6 +124,8 @@ describe('Phase 2: Google Drive OAuth, Encrypted Tokens & Recording Uploads', ()
       name: 'Drive Host',
       email: 'drivehost@meridian.local',
       password: 'Password123!',
+      acceptedTerms: true,
+      acknowledgedPrivacy: true,
     });
     assert.equal(hReg.status, 201);
     hostId = hReg.body.data.user.id;
@@ -132,6 +134,8 @@ describe('Phase 2: Google Drive OAuth, Encrypted Tokens & Recording Uploads', ()
       name: 'Other User',
       email: 'other@meridian.local',
       password: 'Password123!',
+      acceptedTerms: true,
+      acknowledgedPrivacy: true,
     });
 
     // Generate OAuth URL and hit callback
@@ -341,11 +345,15 @@ describe('Phase 2: Google Drive OAuth, Encrypted Tokens & Recording Uploads', ()
       name: 'User Alpha',
       email: 'alpha@meridian.local',
       password: 'Password123!',
+      acceptedTerms: true,
+      acknowledgedPrivacy: true,
     });
     const regB = await userBAgent.post('/api/v1/auth/register').send({
       name: 'User Beta',
       email: 'beta@meridian.local',
       password: 'Password123!',
+      acceptedTerms: true,
+      acknowledgedPrivacy: true,
     });
     const userAId = regA.body.data.user.id;
     const userBId = regB.body.data.user.id;
@@ -596,6 +604,8 @@ describe('Phase 2: Google Drive OAuth, Encrypted Tokens & Recording Uploads', ()
       name: 'Drive Err User',
       email: 'driveerr@meridian.local',
       password: 'Password123!',
+      acceptedTerms: true,
+      acknowledgedPrivacy: true,
     });
 
     let folderMode = 'ok';

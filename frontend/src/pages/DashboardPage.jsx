@@ -28,6 +28,7 @@ import { toast } from 'sonner';
 import { meetingsApi, recordingsApi, schedulingApi, templatesApi, usersApi } from '@/api/endpoints';
 import { getApiErrorMessage } from '@/api/client';
 import { AppHeader } from '@/components/layout/AppHeader';
+import { LegalFooter } from '@/components/legal/LegalFooter';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge, Card, Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/surfaces';
@@ -167,10 +168,10 @@ export function DashboardPage() {
   }, [rawHistory, overviewSearch, dateFilter]);
 
   return (
-    <div className="min-h-screen bg-[var(--bg-canvas)]">
+    <div className="flex min-h-screen flex-col bg-[var(--bg-canvas)]">
       <AppHeader />
 
-      <main className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:py-16">
+      <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-10 sm:px-6 lg:py-16">
         <div className="grid grid-cols-1 gap-10 lg:grid-cols-12 lg:items-start">
           {/* Left Column: Simple, Google Meet-inspired Hero Actions */}
           <motion.section
@@ -662,6 +663,8 @@ export function DashboardPage() {
           </motion.section>
         </div>
       </main>
+
+      <LegalFooter />
     </div>
   );
 }

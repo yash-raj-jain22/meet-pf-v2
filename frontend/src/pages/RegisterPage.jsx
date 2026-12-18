@@ -1,13 +1,15 @@
 import React, { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useDispatch } from 'react-redux';
+import { useQuery } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
 import { UserPlus } from 'lucide-react';
 import { toast } from 'sonner';
-import { authApi } from '@/api/endpoints';
+import { authApi, legalApi } from '@/api/endpoints';
 import { getApiErrorMessage, setStoredAuthTokens } from '@/api/client';
 import { setUser } from '@/store/authSlice';
 import { MeridianLogo } from '@/components/brand/MeridianLogo';
+import { LegalFooter } from '@/components/legal/LegalFooter';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card } from '@/components/ui/surfaces';
@@ -16,6 +18,9 @@ export function RegisterPage() {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  // Explicitly unchecked by default — never preselect legal consent checkboxes
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
+  const [acknowledgedPrivacy, setAcknowledgedPrivacy] = useState(false);
   const [loading, setLoading] = useState(false);
 
   const dispatch = useDispatch();
@@ -23,11 +28,31 @@ export function RegisterPage() {
   const [searchParams] = useSearchParams();
   const redirectTo = searchParams.get('redirect') || '/';
 
+  const { data: legalOverview } = useQuery({
+    queryKey: ['legal-overview'],
+    queryFn: legalApi.overview,
+  });
+
+  const termsVersion = legalOverview?.requiredVersions?.terms || '1.0.0';
+  const privacyVersion = legalOverview?.requiredVersions?.privacy || '1.0.0';
+
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (!acceptedTerms || !acknowledgedPrivacy) {
+      toast.error('Please accept the Terms and Conditions and acknowledge the Privacy Policy.');
+      return;
+    }
     setLoading(true);
     try {
-      const res = await authApi.register({ name, email, password });
+      const res = await authApi.register({
+        name,
+        email,
+        password,
+        acceptedTerms: true,
+        acknowledgedPrivacy: true,
+        acceptedTermsVersion: termsVersion,
+        acknowledgedPrivacyVersion: privacyVersion,
+      });
       setStoredAuthTokens({ accessToken: res.accessToken, refreshToken: res.refreshToken });
       dispatch(setUser(res.user));
       toast.success('Your Meridian workspace is ready');
@@ -105,6 +130,70 @@ export function RegisterPage() {
               />
             </div>
 
+            <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/50 p-3.5 text-xs text-[var(--text-secondary)]">
+              <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                <input
+                  id="reg-accept-terms"
+                  type="checkbox"
+                  checked={acceptedTerms}
+                  onChange={(e) => setAcceptedTerms(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-[var(--border-strong)] accent-[var(--accent-primary)] cursor-pointer"
+                />
+                <span className="leading-relaxed">
+                  I accept the{' '}
+                  <Link
+                    to="/terms"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-medium text-[var(--accent-primary)] hover:underline"
+                  >
+                    Terms and Conditions
+                  </Link>{' '}
+                  (v{termsVersion}) and{' '}
+                  <Link
+                    to="/acceptable-use"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-medium text-[var(--accent-primary)] hover:underline"
+                  >
+                    Acceptable Use Policy
+                  </Link>
+                  .
+                </span>
+              </label>
+
+              <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                <input
+                  id="reg-ack-privacy"
+                  type="checkbox"
+                  checked={acknowledgedPrivacy}
+                  onChange={(e) => setAcknowledgedPrivacy(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-[var(--border-strong)] accent-[var(--accent-primary)] cursor-pointer"
+                />
+                <span className="leading-relaxed">
+                  I acknowledge the{' '}
+                  <Link
+                    to="/privacy-policy"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-medium text-[var(--accent-primary)] hover:underline"
+                  >
+                    Privacy Policy
+                  </Link>{' '}
+                  (v{privacyVersion}) and{' '}
+                  <Link
+                    to="/recording-policy"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-medium text-[var(--accent-primary)] hover:underline"
+                  >
+                    Recording &amp; Consent Policy
+                  </Link>
+                  .
+                </span>
+              </label>
+            </div>
+
             <Button type="submit" className="w-full" size="lg" loading={loading}>
               <UserPlus className="h-4 w-4" />
               Create account
@@ -118,6 +207,8 @@ export function RegisterPage() {
             </p>
           </form>
         </Card>
+
+        <LegalFooter compact />
       </motion.div>
     </div>
   );

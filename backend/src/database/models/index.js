@@ -19,3 +19,6 @@ export { AdminAuditLog } from './AdminAuditLog.js';
 export { MeetingTemplate } from './MeetingTemplate.js';
 export { MeetingNote } from './MeetingNote.js';
 export { UserGoogleDriveConnection } from './UserGoogleDriveConnection.js';
+export { LegalSettings } from './LegalSettings.js';
+export { LegalDocument } from './LegalDocument.js';
+export { PolicyAcceptance } from './PolicyAcceptance.js';

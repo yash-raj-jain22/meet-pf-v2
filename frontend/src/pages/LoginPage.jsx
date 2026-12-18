@@ -9,6 +9,7 @@ import { getApiErrorMessage, setStoredAuthTokens } from '@/api/client';
 import { setUser } from '@/store/authSlice';
 import { setThemePreference } from '@/store/themeSlice';
 import { MeridianLogo } from '@/components/brand/MeridianLogo';
+import { LegalFooter } from '@/components/legal/LegalFooter';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card } from '@/components/ui/surfaces';
@@ -143,6 +144,18 @@ export function LoginPage() {
                   Create private account
                 </Link>
               </p>
+
+              <p className="text-center text-[11px] text-[var(--text-muted)]">
+                Review our{' '}
+                <Link to="/privacy-policy" className="text-[var(--accent-primary)] hover:underline">
+                  Privacy Policy
+                </Link>{' '}
+                and{' '}
+                <Link to="/terms" className="text-[var(--accent-primary)] hover:underline">
+                  Terms and Conditions
+                </Link>
+                .
+              </p>
             </form>
           ) : (
             <form onSubmit={handleVerify2fa} className="space-y-4">
@@ -185,6 +198,8 @@ export function LoginPage() {
             </form>
           )}
         </Card>
+
+        <LegalFooter compact />
       </motion.div>
     </div>
   );

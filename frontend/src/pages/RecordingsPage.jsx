@@ -19,6 +19,7 @@ import { recordingsApi } from '@/api/endpoints';
 import { getApiErrorMessage } from '@/api/client';
 import { formatBytes, formatDuration } from '@/lib/utils';
 import { AppHeader } from '@/components/layout/AppHeader';
+import { LegalFooter } from '@/components/legal/LegalFooter';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge, Card } from '@/components/ui/surfaces';
@@ -138,10 +139,10 @@ export function RecordingsPage() {
   const recordings = data?.recordings || [];
 
   return (
-    <div className="min-h-screen bg-[var(--bg-canvas)]">
+    <div className="flex min-h-screen flex-col bg-[var(--bg-canvas)]">
       <AppHeader />
 
-      <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6 space-y-6">
+      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <h1 className="text-2xl font-semibold">Recordings</h1>
@@ -437,6 +438,8 @@ export function RecordingsPage() {
           </div>
         </DialogContent>
       </Dialog>
+
+      <LegalFooter />
     </div>
   );
 }

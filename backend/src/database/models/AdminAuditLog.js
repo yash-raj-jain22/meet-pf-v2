@@ -23,7 +23,7 @@ const adminAuditLogSchema = new mongoose.Schema(
     },
     targetType: {
       type: String,
-      enum: ['user', 'meeting', 'recording', 'file', 'system'],
+      enum: ['user', 'meeting', 'recording', 'file', 'legal', 'system'],
       required: true,
     },
     targetId: {

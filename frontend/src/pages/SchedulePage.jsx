@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { schedulingApi, templatesApi } from '@/api/endpoints';
 import { getApiErrorMessage } from '@/api/client';
 import { AppHeader } from '@/components/layout/AppHeader';
+import { LegalFooter } from '@/components/legal/LegalFooter';
 import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
@@ -188,10 +189,10 @@ export function SchedulePage() {
   };
 
   return (
-    <div className="min-h-screen bg-[var(--bg-canvas)]">
+    <div className="flex min-h-screen flex-col bg-[var(--bg-canvas)]">
       <AppHeader />
 
-      <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
+      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6">
         <div className="mb-6">
           <h1 className="text-2xl font-semibold">Schedule a meeting</h1>
           <p className="text-sm text-[var(--text-secondary)]">
@@ -620,6 +621,8 @@ export function SchedulePage() {
           </div>
         </div>
       </main>
+
+      <LegalFooter />
     </div>
   );
 }

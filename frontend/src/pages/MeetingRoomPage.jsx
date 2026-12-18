@@ -868,7 +868,17 @@ export function MeetingRoomPage() {
         <div className="flex flex-wrap items-center justify-between gap-2 bg-[var(--danger-soft)] px-4 py-2 text-xs border-b border-[var(--danger)]/20">
           <span className="flex items-center gap-2 font-medium text-[var(--danger)]">
             <Disc className="h-3.5 w-3.5 animate-pulse" />
-            This meeting is being recorded. By staying in the call, you consent to recording.
+            <span>
+              This meeting is being recorded. By staying in the call, you consent to recording.{' '}
+              <a
+                href="/recording-policy"
+                target="_blank"
+                rel="noreferrer"
+                className="underline font-normal"
+              >
+                Recording Policy
+              </a>
+            </span>
           </span>
           <Button
             size="sm"

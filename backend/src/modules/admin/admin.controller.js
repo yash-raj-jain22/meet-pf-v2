@@ -1,4 +1,5 @@
 import { asyncHandler } from '../../utils/asyncHandler.js';
+import * as legalService from '../../services/legalService.js';
 import * as adminService from './admin.service.js';
 
 export const overview = asyncHandler(async (_req, res) => {
@@ -82,5 +83,64 @@ export const deleteFile = asyncHandler(async (req, res) => {
 
 export const systemHealth = asyncHandler(async (_req, res) => {
   const data = await adminService.getAdminSystemHealth();
+  res.json({ ok: true, data });
+});
+
+export const legalOverview = asyncHandler(async (_req, res) => {
+  const data = await legalService.getAdminLegalOverview();
+  res.json({ ok: true, data });
+});
+
+export const updateLegalSettings = asyncHandler(async (req, res) => {
+  const data = await legalService.updateLegalSettings(req.user, req.body, req.ip);
+  res.json({ ok: true, data });
+});
+
+export const createLegalRevision = asyncHandler(async (req, res) => {
+  const revision = await legalService.createLegalRevision(
+    req.user,
+    req.params.slug,
+    req.body,
+    req.ip
+  );
+  res.status(201).json({ ok: true, data: { revision } });
+});
+
+export const updateLegalRevision = asyncHandler(async (req, res) => {
+  const revision = await legalService.updateLegalRevision(
+    req.user,
+    req.params.id,
+    req.body,
+    req.ip
+  );
+  res.json({ ok: true, data: { revision } });
+});
+
+export const publishLegalRevision = asyncHandler(async (req, res) => {
+  const revision = await legalService.setLegalRevisionPublishState(
+    req.user,
+    req.params.id,
+    true,
+    req.ip
+  );
+  res.json({ ok: true, data: { revision } });
+});
+
+export const unpublishLegalRevision = asyncHandler(async (req, res) => {
+  const revision = await legalService.setLegalRevisionPublishState(
+    req.user,
+    req.params.id,
+    false,
+    req.ip
+  );
+  res.json({ ok: true, data: { revision } });
+});
+
+export const listLegalAcceptances = asyncHandler(async (req, res) => {
+  const data = await legalService.listAdminPolicyAcceptances({
+    q: String(req.query.q || ''),
+    version: String(req.query.version || ''),
+    limit: req.query.limit,
+  });
   res.json({ ok: true, data });
 });

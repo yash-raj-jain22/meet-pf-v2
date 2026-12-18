@@ -9,6 +9,7 @@ import { generateMeetingCode } from '../../utils/meetingCode.js';
 import { buildOtpAuthUri, generateBase32Secret, verifyTotpCode } from '../../utils/totp.js';
 import { buildPasswordResetEmail, buildSecurityAlertEmail } from '../../services/emailService.js';
 import { enqueueJob } from '../../services/jobQueueService.js';
+import { getActiveRequiredVersions, recordPolicyAcceptance } from '../../services/legalService.js';
 import {
   signAccessToken,
   signTwoFactorPendingToken,
@@ -69,7 +70,10 @@ export async function createAuthSession(user, meta = {}) {
   return { user, accessToken, refreshToken, sessionId: session._id };
 }
 
-export async function registerUser({ name, email, password }, meta = {}) {
+export async function registerUser(
+  { name, email, password, acceptedTermsVersion, acknowledgedPrivacyVersion },
+  meta = {}
+) {
   const userCount = await User.countDocuments();
   if (userCount > 0 && !env.allowRegistration) {
     throw ApiError.forbidden(
@@ -83,9 +87,14 @@ export async function registerUser({ name, email, password }, meta = {}) {
     throw ApiError.conflict('An account with this email already exists', 'EMAIL_IN_USE');
   }
 
+  const activeVersions = await getActiveRequiredVersions();
+  const termsVersion = acceptedTermsVersion || activeVersions.terms;
+  const privacyVersion = acknowledgedPrivacyVersion || activeVersions.privacy;
+
   const passwordHash = await bcrypt.hash(password, 12);
   const personalMeetingCode = await generateUniquePersonalCode();
   const avatarColor = AVATAR_PALETTE[userCount % AVATAR_PALETTE.length];
+  const acceptedAt = new Date();
 
   const user = await User.create({
     name,
@@ -94,6 +103,22 @@ export async function registerUser({ name, email, password }, meta = {}) {
     personalMeetingCode,
     avatarColor,
     role: userCount === 0 ? 'owner' : 'member',
+    legalAcceptance: {
+      termsVersion,
+      privacyVersion,
+      acceptedAt,
+    },
+  });
+
+  await recordPolicyAcceptance({
+    user,
+    documentSlug: 'registration_bundle',
+    termsVersion,
+    privacyVersion,
+    recordingPolicyVersion: activeVersions.recording,
+    source: 'register',
+    ipAddress: meta.ipAddress || '',
+    userAgent: meta.userAgent || '',
   });
 
   return createAuthSession(user, meta);

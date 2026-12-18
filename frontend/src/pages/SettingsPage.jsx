@@ -10,6 +10,7 @@ import {
   KeyRound,
   Monitor,
   Palette,
+  Scale,
   Sliders,
   Trash2,
   UserCircle,
@@ -28,9 +29,11 @@ import {
   playSpeakerTestTone,
 } from '@/services/mediaEngine';
 import { AppHeader } from '@/components/layout/AppHeader';
+import { LegalFooter } from '@/components/legal/LegalFooter';
 import { CAPTION_LANGUAGES } from '@/components/meeting/LiveCaptionsBar';
 import { DiagnosticsPanel } from '@/components/meeting/DiagnosticsPanel';
 import { GoogleDriveCard } from '@/components/settings/GoogleDriveCard';
+import { LegalPrivacySection } from '@/components/settings/LegalPrivacySection';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
@@ -42,8 +45,9 @@ function normalizeSettingsTab(rawTab) {
   if (!rawTab) return 'account';
   if (rawTab === 'audio' || rawTab === 'video' || rawTab === 'diagnostics') return 'audio_video';
   if (rawTab === 'security') return 'account';
+  if (rawTab === 'privacy' || rawTab === 'legal') return 'legal';
   if (rawTab === 'storage' || rawTab === 'recording') return 'recording';
-  if (['account', 'audio_video', 'meeting', 'recording', 'notifications', 'appearance'].includes(rawTab)) {
+  if (['account', 'audio_video', 'meeting', 'recording', 'notifications', 'appearance', 'legal'].includes(rawTab)) {
     return rawTab;
   }
   return 'account';
@@ -154,10 +158,10 @@ export function SettingsPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[var(--bg-canvas)]">
+    <div className="flex min-h-screen flex-col bg-[var(--bg-canvas)]">
       <AppHeader />
 
-      <main className="mx-auto max-w-4xl px-4 py-8 sm:px-6 space-y-6">
+      <main className="mx-auto w-full max-w-4xl flex-1 px-4 py-8 sm:px-6 space-y-6">
         <div>
           <h1 className="text-2xl font-semibold">Personal Settings</h1>
           <p className="text-sm text-[var(--text-secondary)]">
@@ -197,6 +201,10 @@ export function SettingsPage() {
             <TabsTrigger value="appearance">
               <Palette className="h-3.5 w-3.5" />
               Appearance
+            </TabsTrigger>
+            <TabsTrigger value="legal">
+              <Scale className="h-3.5 w-3.5" />
+              Legal &amp; Privacy
             </TabsTrigger>
           </TabsList>
 
@@ -908,8 +916,21 @@ export function SettingsPage() {
               </div>
             </Card>
           </TabsContent>
+
+          {/* 7. LEGAL & PRIVACY */}
+          <TabsContent value="legal">
+            <LegalPrivacySection
+              driveStatus={driveStatus}
+              onNavigateSettingsTab={(nextTab) => {
+                setActiveTab(nextTab);
+                setSearchParams({ tab: nextTab }, { replace: true });
+              }}
+            />
+          </TabsContent>
         </Tabs>
       </main>
+
+      <LegalFooter />
     </div>
   );
 }

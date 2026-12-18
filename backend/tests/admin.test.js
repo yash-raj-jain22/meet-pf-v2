@@ -45,6 +45,8 @@ describe('Phase 3: Owner-Only Admin Panel & Security', () => {
       name: 'App Owner',
       email: 'owner@meridian.local',
       password: 'Password123!',
+      acceptedTerms: true,
+      acknowledgedPrivacy: true,
     });
     assert.equal(ownerReg.status, 201);
     assert.equal(ownerReg.body.data.user.role, 'owner');
@@ -53,6 +55,8 @@ describe('Phase 3: Owner-Only Admin Panel & Security', () => {
       name: 'Regular Member',
       email: 'member@meridian.local',
       password: 'Password123!',
+      acceptedTerms: true,
+      acknowledgedPrivacy: true,
     });
     assert.equal(memberReg.status, 201);
     assert.equal(memberReg.body.data.user.role, 'member');

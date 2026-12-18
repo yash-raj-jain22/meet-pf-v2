@@ -31,7 +31,8 @@ export const usersApi = {
     api.delete(`/users/notifications/${id}`).then((r) => r.data.data),
   clearNotifications: (all = false) =>
     api.delete('/users/notifications', { params: all ? { all: 1 } : {} }).then((r) => r.data.data),
-  deleteAccount: () => api.delete('/users/account').then((r) => r.data.data),
+  deleteAccount: (payload) =>
+    api.delete('/users/account', { data: payload }).then((r) => r.data.data),
 };
 
 export const meetingsApi = {
@@ -265,4 +266,24 @@ export const adminApi = {
   deleteRecording: (id) => api.delete(`/admin/recordings/${id}`).then((r) => r.data.data),
   files: () => api.get('/admin/files').then((r) => r.data.data),
   deleteFile: (id) => api.delete(`/admin/files/${id}`).then((r) => r.data.data),
+  legalOverview: () => api.get('/admin/legal/overview').then((r) => r.data.data),
+  updateLegalSettings: (payload) =>
+    api.patch('/admin/legal/settings', payload).then((r) => r.data.data),
+  createLegalRevision: (slug, payload) =>
+    api.post(`/admin/legal/documents/${encodeURIComponent(slug)}/revisions`, payload).then((r) => r.data.data),
+  updateLegalRevision: (id, payload) =>
+    api.patch(`/admin/legal/revisions/${id}`, payload).then((r) => r.data.data),
+  publishLegalRevision: (id) =>
+    api.post(`/admin/legal/revisions/${id}/publish`).then((r) => r.data.data),
+  unpublishLegalRevision: (id) =>
+    api.post(`/admin/legal/revisions/${id}/unpublish`).then((r) => r.data.data),
+  legalAcceptances: (params = {}) =>
+    api.get('/admin/legal/acceptances', { params }).then((r) => r.data.data),
+};
+
+export const legalApi = {
+  overview: () => api.get('/legal/overview').then((r) => r.data.data),
+  document: (slug) => api.get(`/legal/documents/${encodeURIComponent(slug)}`).then((r) => r.data.data),
+  myAcceptances: () => api.get('/legal/my-acceptances').then((r) => r.data.data),
+  accept: (payload) => api.post('/legal/accept', payload).then((r) => r.data.data),
 };

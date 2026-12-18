@@ -39,6 +39,8 @@ describe('Phase 4: Templates, Private Meeting Notes, Archive/Delete & Preference
       name: 'Template Host',
       email: 'tplhost@example.com',
       password: 'Password123!',
+      acceptedTerms: true,
+      acknowledgedPrivacy: true,
     });
     const hostToken = regHost.body.data.accessToken;
 
@@ -103,6 +105,8 @@ describe('Phase 4: Templates, Private Meeting Notes, Archive/Delete & Preference
       name: 'Note Host',
       email: 'notehost@example.com',
       password: 'Password123!',
+      acceptedTerms: true,
+      acknowledgedPrivacy: true,
     });
     const hostToken = regHost.body.data.accessToken;
 
@@ -110,6 +114,8 @@ describe('Phase 4: Templates, Private Meeting Notes, Archive/Delete & Preference
       name: 'Note Guest',
       email: 'noteguest@example.com',
       password: 'Password123!',
+      acceptedTerms: true,
+      acknowledgedPrivacy: true,
     });
     const guestToken = regGuest.body.data.accessToken;
 
@@ -117,6 +123,8 @@ describe('Phase 4: Templates, Private Meeting Notes, Archive/Delete & Preference
       name: 'Outsider User',
       email: 'outsider@example.com',
       password: 'Password123!',
+      acceptedTerms: true,
+      acknowledgedPrivacy: true,
     });
     const outsiderToken = regOutsider.body.data.accessToken;
 
@@ -221,6 +229,8 @@ describe('Phase 4: Templates, Private Meeting Notes, Archive/Delete & Preference
       name: 'Prefs User',
       email: 'prefsuser@example.com',
       password: 'Password123!',
+      acceptedTerms: true,
+      acknowledgedPrivacy: true,
     });
     const token = reg.body.data.accessToken;
     const userId = reg.body.data.user.id;

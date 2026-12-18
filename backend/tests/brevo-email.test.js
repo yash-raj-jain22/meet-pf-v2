@@ -64,6 +64,8 @@ describe('Phase 2: Brevo Email Service & Password Reset', () => {
       name: 'Email Host',
       email: 'emailhost@example.com',
       password: 'Password123!',
+      acceptedTerms: true,
+      acknowledgedPrivacy: true,
     });
 
     const schedRes = await agent.post('/api/v1/scheduling').send({

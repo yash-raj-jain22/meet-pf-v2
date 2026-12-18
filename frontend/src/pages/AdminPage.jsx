@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
@@ -15,6 +16,7 @@ import {
   Mail,
   Play,
   RefreshCw,
+  Scale,
   Search,
   Shield,
   Trash2,
@@ -27,6 +29,8 @@ import { toast } from 'sonner';
 import { adminApi } from '@/api/endpoints';
 import { getApiErrorMessage } from '@/api/client';
 import { AppHeader } from '@/components/layout/AppHeader';
+import { AdminLegalSection } from '@/components/admin/AdminLegalSection';
+import { LegalFooter } from '@/components/legal/LegalFooter';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge, Card } from '@/components/ui/surfaces';
@@ -44,12 +48,24 @@ const NAV_ITEMS = [
   { id: 'users', label: 'Users', icon: Users },
   { id: 'meetings', label: 'Meetings', icon: Video },
   { id: 'storage', label: 'Recordings & Storage', icon: HardDrive },
+  { id: 'legal', label: 'Legal & Compliance', icon: Scale },
   { id: 'health', label: 'System Health & Audit', icon: Activity },
 ];
 
 export function AdminPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
-  const [section, setSection] = useState('overview');
+  const [section, setSection] = useState(() => {
+    const initial = searchParams.get('section');
+    return NAV_ITEMS.some((i) => i.id === initial) ? initial : 'overview';
+  });
+
+  useEffect(() => {
+    const qSec = searchParams.get('section');
+    if (qSec && NAV_ITEMS.some((i) => i.id === qSec)) {
+      setSection(qSec);
+    }
+  }, [searchParams]);
 
   // Filters
   const [userQuery, setUserQuery] = useState('');
@@ -165,10 +181,10 @@ export function AdminPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[var(--bg-canvas)]">
+    <div className="flex min-h-screen flex-col bg-[var(--bg-canvas)]">
       <AppHeader />
 
-      <div className="mx-auto flex max-w-7xl flex-col lg:flex-row gap-6 px-4 py-6 sm:px-6">
+      <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col lg:flex-row gap-6 px-4 py-6 sm:px-6">
         {/* Sidebar Navigation */}
         <aside className="lg:w-60 shrink-0">
           <Card className="p-3 space-y-1">
@@ -186,7 +202,10 @@ export function AdminPage() {
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => setSection(item.id)}
+                    onClick={() => {
+                      setSection(item.id);
+                      setSearchParams({ section: item.id }, { replace: true });
+                    }}
                     className={`flex items-center gap-2.5 whitespace-nowrap rounded-xl px-3 py-2.5 text-sm font-medium transition-colors cursor-pointer ${
                       active
                         ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
@@ -807,6 +826,9 @@ export function AdminPage() {
             </>
           )}
 
+          {/* LEGAL & COMPLIANCE */}
+          {section === 'legal' && <AdminLegalSection />}
+
           {/* SYSTEM HEALTH & AUDIT */}
           {section === 'health' && (
             <>
@@ -1046,7 +1068,7 @@ export function AdminPage() {
             <Button variant="outline" onClick={() => setConfirmAction(null)}>
               Cancel
             </Button>
-            <Button
+              <Button
               variant={confirmAction?.destructive ? 'destructive' : 'default'}
               loading={actionMutation.isPending}
               onClick={() => actionMutation.mutate(confirmAction)}
@@ -1056,6 +1078,8 @@ export function AdminPage() {
           </div>
         </DialogContent>
       </Dialog>
+
+      <LegalFooter />
     </div>
   );
 }

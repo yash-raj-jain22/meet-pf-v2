@@ -63,6 +63,8 @@ describe('Meridian Backend API & Real-Time Flow', () => {
       name: 'Alice Owner',
       email: 'alice@example.com',
       password: 'Password123!',
+      acceptedTerms: true,
+      acknowledgedPrivacy: true,
     });
     assert.equal(res1.status, 201);
     assert.equal(res1.body.data.user.role, 'owner');
@@ -72,6 +74,8 @@ describe('Meridian Backend API & Real-Time Flow', () => {
       name: 'Bob Member',
       email: 'bob@example.com',
       password: 'Password123!',
+      acceptedTerms: true,
+      acknowledgedPrivacy: true,
     });
     assert.equal(res2.status, 201);
     assert.equal(res2.body.data.user.role, 'member');

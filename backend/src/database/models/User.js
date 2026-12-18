@@ -140,6 +140,15 @@ const userSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    legalAcceptance: {
+      termsVersion: { type: String, default: '' },
+      privacyVersion: { type: String, default: '' },
+      acceptedAt: { type: Date, default: null },
+    },
+    deletedAt: {
+      type: Date,
+      default: null,
+    },
   },
   {
     timestamps: true,

@@ -15,6 +15,7 @@ import { toast } from 'sonner';
 import { usersApi } from '@/api/endpoints';
 import { getApiErrorMessage } from '@/api/client';
 import { AppHeader } from '@/components/layout/AppHeader';
+import { LegalFooter } from '@/components/legal/LegalFooter';
 import { Button } from '@/components/ui/button';
 import { Badge, Card } from '@/components/ui/surfaces';
 
@@ -114,10 +115,10 @@ export function NotificationsPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[var(--bg-canvas)]">
+    <div className="flex min-h-screen flex-col bg-[var(--bg-canvas)]">
       <AppHeader />
 
-      <main className="mx-auto max-w-4xl px-4 py-8 sm:px-6 space-y-6">
+      <main className="mx-auto w-full max-w-4xl flex-1 px-4 py-8 sm:px-6 space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <div className="flex items-center gap-2.5">
@@ -274,6 +275,8 @@ export function NotificationsPage() {
           </div>
         )}
       </main>
+
+      <LegalFooter />
     </div>
   );
 }

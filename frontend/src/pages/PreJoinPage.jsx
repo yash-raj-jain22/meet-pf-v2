@@ -25,6 +25,7 @@ import { meetingsApi } from '@/api/endpoints';
 import { getApiErrorMessage, setStoredMeetingToken } from '@/api/client';
 import { updateMediaPrefs } from '@/store/mediaPrefsSlice';
 import { AppHeader } from '@/components/layout/AppHeader';
+import { LegalFooter } from '@/components/legal/LegalFooter';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge, Card } from '@/components/ui/surfaces';
@@ -306,10 +307,10 @@ export function PreJoinPage() {
   const authBlocked = authInitialized && meeting?.accessPolicy === 'authenticated_only' && !user;
 
   return (
-    <div className="min-h-screen bg-[var(--bg-canvas)]">
+    <div className="flex min-h-screen flex-col bg-[var(--bg-canvas)]">
       <AppHeader />
 
-      <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:py-12">
+      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 lg:py-12">
         {loadingLookup ? (
           <div className="py-24 text-center text-sm text-[var(--text-secondary)]">
             Checking meeting details...
@@ -727,6 +728,8 @@ export function PreJoinPage() {
           </motion.div>
         )}
       </main>
+
+      <LegalFooter />
     </div>
   );
 }

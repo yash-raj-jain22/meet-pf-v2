@@ -3,7 +3,12 @@ import { requireOwner } from '../../middleware/auth.js';
 import { adminRateLimiter } from '../../middleware/rateLimit.js';
 import { validate } from '../../middleware/validate.js';
 import * as ctrl from './admin.controller.js';
-import { updateUserStatusSchema } from './admin.validator.js';
+import {
+  createLegalRevisionSchema,
+  legalSettingsSchema,
+  updateLegalRevisionSchema,
+  updateUserStatusSchema,
+} from './admin.validator.js';
 
 const router = Router();
 
@@ -28,5 +33,17 @@ router.delete('/recordings/:id', ctrl.deleteRecording);
 
 router.get('/files', ctrl.listFiles);
 router.delete('/files/:id', ctrl.deleteFile);
+
+router.get('/legal/overview', ctrl.legalOverview);
+router.patch('/legal/settings', validate(legalSettingsSchema), ctrl.updateLegalSettings);
+router.post(
+  '/legal/documents/:slug/revisions',
+  validate(createLegalRevisionSchema),
+  ctrl.createLegalRevision
+);
+router.patch('/legal/revisions/:id', validate(updateLegalRevisionSchema), ctrl.updateLegalRevision);
+router.post('/legal/revisions/:id/publish', ctrl.publishLegalRevision);
+router.post('/legal/revisions/:id/unpublish', ctrl.unpublishLegalRevision);
+router.get('/legal/acceptances', ctrl.listLegalAcceptances);
 
 export default router;

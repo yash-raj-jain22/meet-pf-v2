@@ -7,6 +7,14 @@ export const registerSchema = z.object({
     .string()
     .min(8, 'Password must be at least 8 characters')
     .max(128),
+  acceptedTerms: z.literal(true, {
+    errorMap: () => ({ message: 'You must accept the Terms and Conditions to create an account' }),
+  }),
+  acknowledgedPrivacy: z.literal(true, {
+    errorMap: () => ({ message: 'You must acknowledge the Privacy Policy to create an account' }),
+  }),
+  acceptedTermsVersion: z.string().trim().max(40).optional(),
+  acknowledgedPrivacyVersion: z.string().trim().max(40).optional(),
 });
 
 export const loginSchema = z.object({

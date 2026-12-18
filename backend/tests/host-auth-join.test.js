@@ -44,6 +44,8 @@ describe('Phase 1: Host Auth, Token Refresh, Reconnect & Guest Boundaries', () =
       name: 'Host One',
       email: 'host1@example.com',
       password: 'Password123!',
+      acceptedTerms: true,
+      acknowledgedPrivacy: true,
     });
     assert.equal(regRes.status, 201);
     const accessToken = regRes.body.data.accessToken;
@@ -94,6 +96,8 @@ describe('Phase 1: Host Auth, Token Refresh, Reconnect & Guest Boundaries', () =
       name: 'Host Two',
       email: 'host2@example.com',
       password: 'Password123!',
+      acceptedTerms: true,
+      acknowledgedPrivacy: true,
     });
     const hostId = reg.body.data.user.id;
     const expiredToken = jwt.sign(

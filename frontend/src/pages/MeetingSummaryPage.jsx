@@ -16,6 +16,7 @@ import { toast } from 'sonner';
 import { meetingsApi, recordingsApi, transcriptsApi } from '@/api/endpoints';
 import { getApiErrorMessage } from '@/api/client';
 import { AppHeader } from '@/components/layout/AppHeader';
+import { LegalFooter } from '@/components/legal/LegalFooter';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge, Card } from '@/components/ui/surfaces';
@@ -93,10 +94,10 @@ export function MeetingSummaryPage() {
   );
 
   return (
-    <div className="min-h-screen bg-[var(--bg-canvas)]">
+    <div className="flex min-h-screen flex-col bg-[var(--bg-canvas)]">
       <AppHeader />
 
-      <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6 space-y-6">
+      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 space-y-6">
         {isLoading ? (
           <div className="py-20 text-center text-sm text-[var(--text-muted)]">
             Loading meeting summary...
@@ -403,6 +404,8 @@ export function MeetingSummaryPage() {
           </>
         )}
       </main>
+
+      <LegalFooter />
     </div>
   );
 }

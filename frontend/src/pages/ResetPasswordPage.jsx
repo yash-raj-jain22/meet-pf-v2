@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { authApi } from '@/api/endpoints';
 import { getApiErrorMessage } from '@/api/client';
 import { MeridianLogo } from '@/components/brand/MeridianLogo';
+import { LegalFooter } from '@/components/legal/LegalFooter';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card } from '@/components/ui/surfaces';
@@ -91,6 +92,8 @@ export function ResetPasswordPage() {
             </form>
           )}
         </Card>
+
+        <LegalFooter compact />
       </motion.div>
     </div>
   );

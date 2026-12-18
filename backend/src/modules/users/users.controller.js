@@ -1,5 +1,19 @@
 import mongoose from 'mongoose';
-import { Notification, Session, User } from '../../database/models/index.js';
+import bcrypt from 'bcryptjs';
+import {
+  MeetingNote,
+  MeetingTemplate,
+  Notification,
+  Recording,
+  ScheduledMeeting,
+  Session,
+  UploadedFile,
+  User,
+  UserGoogleDriveConnection,
+} from '../../database/models/index.js';
+import { deleteCloudinaryAsset } from '../../services/cloudinaryService.js';
+import { disconnectGoogleDrive } from '../../services/googleDriveService.js';
+import { clearAuthCookies } from '../../services/tokenService.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { ApiError } from '../../utils/ApiError.js';
 
@@ -79,9 +93,96 @@ export const clearNotifications = asyncHandler(async (req, res) => {
 });
 
 export const deleteAccount = asyncHandler(async (req, res) => {
-  await Session.deleteMany({ userId: req.user._id });
-  await User.findByIdAndUpdate(req.user._id, {
-    $set: { isActive: false, email: `deleted_${req.user._id}@deleted.local` },
+  const userDoc = await User.findById(req.user._id).select('+passwordHash');
+  if (!userDoc || !userDoc.isActive) {
+    throw ApiError.unauthorized('Account not found or inactive');
+  }
+
+  const passwordValid = await bcrypt.compare(req.body.password, userDoc.passwordHash);
+  if (!passwordValid) {
+    throw ApiError.unauthorized('Incorrect password', 'INVALID_PASSWORD');
+  }
+
+  const userId = userDoc._id;
+
+  // 1. Revoke Google Drive OAuth & delete stored Drive connection tokens
+  let googleDriveDisconnected = false;
+  const existingDrive = await UserGoogleDriveConnection.exists({ userId });
+  if (existingDrive) {
+    await disconnectGoogleDrive(userId).catch(() => {});
+    await UserGoogleDriveConnection.deleteMany({ userId });
+    googleDriveDisconnected = true;
+  }
+
+  // 2. Delete user-owned app-storage recordings (+ Cloudinary assets) and Drive metadata rows
+  // NOTE: Personal Google Drive video files themselves remain inside the user's Google Drive.
+  const ownedRecordings = await Recording.find({
+    $or: [{ ownerId: userId }, { startedByUserId: userId }],
   });
-  res.json({ ok: true, data: { deleted: true } });
+  let purgedAppStorageCount = 0;
+  for (const rec of ownedRecordings) {
+    if (rec.cloudinaryPublicId) {
+      await deleteCloudinaryAsset({
+        publicId: rec.cloudinaryPublicId,
+        resourceType: rec.resourceType || 'video',
+        deliveryType: rec.deliveryType || 'authenticated',
+      }).catch(() => {});
+      purgedAppStorageCount += 1;
+    }
+    await rec.deleteOne();
+  }
+
+  // 3. Delete uploaded files owned by this user
+  const ownedFiles = await UploadedFile.find({ ownerUserId: userId });
+  for (const file of ownedFiles) {
+    if (file.cloudinaryPublicId) {
+      await deleteCloudinaryAsset({
+        publicId: file.cloudinaryPublicId,
+        resourceType: file.resourceType || 'raw',
+        deliveryType: file.deliveryType || 'authenticated',
+      }).catch(() => {});
+    }
+    await file.deleteOne();
+  }
+
+  // 4. Delete sessions, notifications, personal notes, templates, and cancel future hosted schedules
+  await Promise.all([
+    Session.deleteMany({ userId }),
+    Notification.deleteMany({ userId }),
+    MeetingNote.deleteMany({ userId }),
+    MeetingTemplate.deleteMany({ userId }),
+    ScheduledMeeting.updateMany(
+      { hostId: userId, status: 'upcoming' },
+      { $set: { status: 'cancelled' } }
+    ),
+  ]);
+
+  // 5. Scrub user identity/PII while preserving referential integrity & audit compliance logs
+  await User.findByIdAndUpdate(userId, {
+    $set: {
+      isActive: false,
+      name: 'Deleted User',
+      email: `deleted_${userId}@deleted.local`,
+      avatarUrl: '',
+      deletedAt: new Date(),
+      'twoFactor.enabled': false,
+      'twoFactor.secretEncrypted': '',
+      'twoFactor.pendingSecretEncrypted': '',
+      'twoFactor.backupCodesHash': [],
+      'passwordReset.tokenHash': '',
+      'passwordReset.expiresAt': null,
+    },
+  });
+
+  clearAuthCookies(res, req);
+  res.json({
+    ok: true,
+    data: {
+      deleted: true,
+      googleDriveDisconnected,
+      removedRecordingMetadataCount: ownedRecordings.length,
+      purgedAppStorageCount,
+      removedUploadedFilesCount: ownedFiles.length,
+    },
+  });
 });
