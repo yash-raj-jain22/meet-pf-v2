@@ -42,6 +42,7 @@ function normalizeSettingsTab(rawTab) {
   if (!rawTab) return 'account';
   if (rawTab === 'audio' || rawTab === 'video' || rawTab === 'diagnostics') return 'audio_video';
   if (rawTab === 'security') return 'account';
+  if (rawTab === 'storage' || rawTab === 'recording') return 'recording';
   if (['account', 'audio_video', 'meeting', 'recording', 'notifications', 'appearance'].includes(rawTab)) {
     return rawTab;
   }
@@ -187,7 +188,7 @@ export function SettingsPage() {
             </TabsTrigger>
             <TabsTrigger value="recording">
               <Disc className="h-3.5 w-3.5" />
-              Recording
+              Storage & Recordings
             </TabsTrigger>
             <TabsTrigger value="notifications">
               <Bell className="h-3.5 w-3.5" />

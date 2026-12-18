@@ -6,11 +6,13 @@ import {
   FolderPlus,
   HardDrive,
   RefreshCw,
+  ShieldCheck,
   Unplug,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { integrationsApi } from '@/api/endpoints';
 import { getApiErrorMessage } from '@/api/client';
+import { formatBytes } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge, Card } from '@/components/ui/surfaces';
@@ -18,6 +20,8 @@ import { Badge, Card } from '@/components/ui/surfaces';
 export function GoogleDriveCard() {
   const queryClient = useQueryClient();
   const [connecting, setConnecting] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState(null);
   const [newFolderName, setNewFolderName] = useState('');
   const [creatingFolder, setCreatingFolder] = useState(false);
 
@@ -44,6 +48,7 @@ export function GoogleDriveCard() {
   const disconnectMutation = useMutation({
     mutationFn: integrationsApi.disconnectGoogleDrive,
     onSuccess: () => {
+      setTestResult(null);
       toast.success('Google Drive disconnected');
       queryClient.invalidateQueries({ queryKey: ['google-drive-status'] });
       queryClient.invalidateQueries({ queryKey: ['google-drive-folders'] });
@@ -59,6 +64,24 @@ export function GoogleDriveCard() {
     } catch (err) {
       setConnecting(false);
       toast.error(getApiErrorMessage(err, 'Unable to start Google Drive authorization'));
+    }
+  };
+
+  const handleTestConnection = async () => {
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const res = await integrationsApi.testGoogleDrive();
+      setTestResult({ ok: true, ...res });
+      queryClient.invalidateQueries({ queryKey: ['google-drive-status'] });
+      toast.success(`Google Drive verified (${res.email})`);
+    } catch (err) {
+      const msg = getApiErrorMessage(err, 'Google Drive connection check failed');
+      setTestResult({ ok: false, error: msg });
+      queryClient.invalidateQueries({ queryKey: ['google-drive-status'] });
+      toast.error(msg);
+    } finally {
+      setTesting(false);
     }
   };
 
@@ -90,7 +113,7 @@ export function GoogleDriveCard() {
     <Card className="p-6 space-y-4 text-sm">
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
         <div className="space-y-1">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <HardDrive className="h-4 w-4 text-[var(--accent-primary)]" />
             <h2 className="text-base font-semibold">Google Drive recording destination</h2>
             {driveStatus?.connected ? (
@@ -107,21 +130,38 @@ export function GoogleDriveCard() {
           <p className="text-xs text-[var(--text-secondary)]">
             {driveStatus?.connected
               ? `Connected Google account: ${driveStatus.email}`
-              : 'Connect your personal Google account using the narrow drive.file scope to store meeting recordings privately in your Google Drive.'}
+              : 'Connect your own Google account using narrow drive.file access. Your recordings stay private in your personal Google Drive.'}
           </p>
+          {driveStatus?.lastValidatedAt && driveStatus?.connected && (
+            <p className="text-[11px] text-[var(--text-muted)]">
+              Last validated: {new Date(driveStatus.lastValidatedAt).toLocaleString()}
+            </p>
+          )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           {driveStatus?.connected ? (
-            <Button
-              variant="outline"
-              size="sm"
-              loading={disconnectMutation.isPending}
-              onClick={() => disconnectMutation.mutate()}
-            >
-              <Unplug className="h-3.5 w-3.5" />
-              Disconnect
-            </Button>
+            <>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                loading={testing}
+                onClick={handleTestConnection}
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                Test connection
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                loading={disconnectMutation.isPending}
+                onClick={() => disconnectMutation.mutate()}
+              >
+                <Unplug className="h-3.5 w-3.5" />
+                Disconnect
+              </Button>
+            </>
           ) : (
             <Button
               size="sm"
@@ -129,11 +169,44 @@ export function GoogleDriveCard() {
               disabled={isLoading || !driveStatus?.configured}
               onClick={handleConnect}
             >
-              {driveStatus?.status === 'revoked' ? 'Reconnect Google Drive' : 'Connect Google Drive'}
+              {driveStatus?.status === 'revoked' || driveStatus?.status === 'expired'
+                ? 'Reconnect Google Drive'
+                : 'Connect Google Drive'}
             </Button>
           )}
         </div>
       </div>
+
+      {testResult && (
+        <div
+          className={`flex items-start gap-2 rounded-xl px-3.5 py-2.5 text-xs ${
+            testResult.ok
+              ? 'bg-[var(--success-soft)] text-[var(--success)]'
+              : 'bg-[var(--danger-soft)] text-[var(--danger)]'
+          }`}
+        >
+          {testResult.ok ? (
+            <>
+              <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>
+                Drive connection verified for <strong>{testResult.email}</strong> (folder:{' '}
+                <strong>{testResult.folderName}</strong>
+                {testResult.quotaLimitBytes > 0
+                  ? ` · ${formatBytes(testResult.quotaUsedBytes || 0)} used of ${formatBytes(
+                      testResult.quotaLimitBytes
+                    )}`
+                  : ''}
+                ).
+              </span>
+            </>
+          ) : (
+            <>
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>{testResult.error}</span>
+            </>
+          )}
+        </div>
+      )}
 
       {!isLoading && !driveStatus?.configured && (
         <div className="flex items-start gap-2 rounded-xl bg-[var(--warning-soft)] px-3.5 py-2.5 text-xs text-[var(--warning)]">
@@ -145,7 +218,7 @@ export function GoogleDriveCard() {
         </div>
       )}
 
-      {driveStatus?.lastError && (
+      {driveStatus?.lastError && !testResult && (
         <div className="flex items-start gap-2 rounded-xl bg-[var(--danger-soft)] px-3.5 py-2.5 text-xs text-[var(--danger)]">
           <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
           <span>{driveStatus.lastError}</span>
@@ -168,7 +241,9 @@ export function GoogleDriveCard() {
             <option value="google_drive" disabled={!driveStatus?.connected}>
               My Google Drive {driveStatus?.connected ? `(${driveStatus.email})` : '(Connect first)'}
             </option>
-            <option value="app_storage">Application storage (Cloudinary)</option>
+            {driveStatus?.appStorageAvailable && (
+              <option value="app_storage">Application storage (Cloudinary)</option>
+            )}
           </select>
         </div>
 

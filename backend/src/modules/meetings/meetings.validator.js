@@ -70,4 +70,9 @@ export const updateControlsSchema = z.object({
       whiteboardAllowParticipants: z.boolean().optional(),
     })
     .optional(),
+  recordingPolicy: z
+    .object({
+      mode: z.enum(['host_only', 'host_and_cohosts']).optional(),
+    })
+    .optional(),
 });

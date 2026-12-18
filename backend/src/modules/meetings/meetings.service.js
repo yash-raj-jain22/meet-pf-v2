@@ -110,6 +110,7 @@ export function serializeMeetingFull(meeting) {
     screenSharePolicy: meeting.screenSharePolicy,
     chatPolicy: meeting.chatPolicy,
     activitiesPolicy: meeting.activitiesPolicy,
+    recordingPolicy: meeting.recordingPolicy || { mode: 'host_only' },
     recordingState: meeting.recordingState,
     activeRecordingId: meeting.activeRecordingId,
     startedAt: meeting.startedAt,
@@ -713,6 +714,10 @@ export async function updateMeetingControls(meeting, actorIdentity, actorName, u
   if (updates.activitiesPolicy) {
     Object.assign(meeting.activitiesPolicy, updates.activitiesPolicy);
   }
+  if (updates.recordingPolicy) {
+    meeting.recordingPolicy = meeting.recordingPolicy || {};
+    Object.assign(meeting.recordingPolicy, updates.recordingPolicy);
+  }
 
   await meeting.save();
 
@@ -774,6 +779,33 @@ export async function updateMeetingControls(meeting, actorIdentity, actorName, u
   });
 
   return serialized;
+}
+
+function filterVisibleRecordingsForUser(recordings = [], viewerUserId = null) {
+  const viewerStr = viewerUserId ? String(viewerUserId) : '';
+  return recordings
+    .filter((rec) => {
+      const ownerStr = String(rec.ownerId || rec.startedByUserId || '');
+      if (viewerStr && ownerStr === viewerStr) return true;
+      return rec.accessPolicy !== 'host_only' && Boolean(viewerStr);
+    })
+    .map((rec) => {
+      const obj = typeof rec.toObject === 'function' ? rec.toObject() : { ...rec };
+      const ownerStr = String(obj.ownerId || obj.startedByUserId || '');
+      if (!viewerStr || ownerStr !== viewerStr) {
+        delete obj.driveAccountEmail;
+        delete obj.destinationFolderName;
+        delete obj.destinationFolderId;
+        delete obj.googleDriveFolderId;
+        delete obj.googleDriveConnectionId;
+        delete obj.driveFileId;
+        delete obj.googleDriveFileId;
+        delete obj.driveWebViewLink;
+        delete obj.uploadError;
+        delete obj.errorDetails;
+      }
+      return obj;
+    });
 }
 
 export async function getAuthoritativeMeetingState(meeting, participant, isModerator) {
@@ -842,7 +874,7 @@ export async function getAuthoritativeMeetingState(meeting, participant, isModer
     questions,
     breakoutRooms: breakouts,
     whiteboard: meeting.whiteboard,
-    recordings,
+    recordings: filterVisibleRecordingsForUser(recordings, participant?.userId),
     transcriptSegments: (transcript?.segments || []).slice(-100),
   };
 }
@@ -1037,7 +1069,7 @@ export async function getMeetingSummaryData(rawCode, userId) {
     meeting: serializeMeetingFull(meeting),
     isHost,
     participants,
-    recordings,
+    recordings: filterVisibleRecordingsForUser(recordings, userId),
     transcript,
     polls,
     questions,

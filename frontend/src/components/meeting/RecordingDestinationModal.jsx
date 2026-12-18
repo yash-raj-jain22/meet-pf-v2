@@ -187,8 +187,8 @@ export function RecordingDestinationModal({
         <DialogHeader>
           <DialogTitle>Choose where to save this recording</DialogTitle>
           <DialogDescription>
-            Select your storage destination before recording begins. Participants will see a visible
-            recording notice.
+            Select where this recording will be saved before capture begins. Participants see an
+            active recording indicator.
           </DialogDescription>
         </DialogHeader>
 
@@ -196,8 +196,43 @@ export function RecordingDestinationModal({
           <div className="py-6 text-center text-sm text-[var(--text-muted)]">
             Checking storage options...
           </div>
+        ) : capData?.capabilities?.canStartRecording === false ? (
+          <div className="space-y-4 py-2 text-sm">
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-4 text-xs text-[var(--text-secondary)]">
+              {capData?.capabilities?.recordingOwnerEmail
+                ? 'Only the primary meeting host is allowed to start recording under the current meeting policy.'
+                : 'Sign in with a personal account and receive recording permission to start a recording.'}
+            </div>
+            <div className="flex justify-end">
+              <Button variant="outline" onClick={() => onOpenChange(false)}>
+                Close
+              </Button>
+            </div>
+          </div>
         ) : (
           <div className="space-y-3 text-sm">
+            {capData?.capabilities?.recordingOwnerEmail && (
+              <div className="flex items-center justify-between rounded-xl bg-[var(--bg-surface-subtle)]/70 px-3 py-2 text-xs text-[var(--text-secondary)]">
+                <span>
+                  Recording owner:{' '}
+                  <strong className="text-[var(--text-primary)]">
+                    {capData.capabilities.recordingOwnerName}
+                  </strong>{' '}
+                  ({capData.capabilities.recordingOwnerEmail})
+                </span>
+                <Badge variant="default">Private owner credentials</Badge>
+              </div>
+            )}
+
+            {!driveConnected && !appStorageAvailable && (
+              <div className="flex items-start gap-2 rounded-xl bg-[var(--warning-soft)] px-3.5 py-2.5 text-xs text-[var(--warning)]">
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>
+                  Connect your personal Google Drive account below to save recordings. Recordings are
+                  never saved to another user’s or the platform owner’s Google Drive.
+                </span>
+              </div>
+            )}
             {/* Option A: Google Drive */}
             <div
               onClick={() => setDestination('google_drive')}
@@ -324,50 +359,47 @@ export function RecordingDestinationModal({
               )}
             </div>
 
-            {/* Option B: Application Storage */}
-            <div
-              onClick={() => appStorageAvailable && setDestination('app_storage')}
-              role="button"
-              tabIndex={0}
-              onKeyDown={(e) => {
-                if ((e.key === 'Enter' || e.key === ' ') && appStorageAvailable) {
-                  setDestination('app_storage');
-                }
-              }}
-              className={`rounded-xl border p-3.5 transition-colors ${
-                !appStorageAvailable ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
-              } ${
-                destination === 'app_storage'
-                  ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)]/35'
-                  : 'border-[var(--border-subtle)] hover:bg-[var(--bg-surface-subtle)]/50'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex items-start gap-2.5">
-                  <Cloud className="h-4 w-4 text-[var(--text-secondary)] mt-0.5 shrink-0" />
-                  <div>
-                    <div className="font-semibold text-sm flex items-center gap-2">
-                      Save to application storage
-                      {!appStorageAvailable && <Badge variant="default">Unavailable</Badge>}
+            {/* Option B: Application Storage (rendered only when configured) */}
+            {appStorageAvailable && (
+              <div
+                onClick={() => setDestination('app_storage')}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    setDestination('app_storage');
+                  }
+                }}
+                className={`rounded-xl border p-3.5 transition-colors cursor-pointer ${
+                  destination === 'app_storage'
+                    ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)]/35'
+                    : 'border-[var(--border-subtle)] hover:bg-[var(--bg-surface-subtle)]/50'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2.5">
+                    <Cloud className="h-4 w-4 text-[var(--text-secondary)] mt-0.5 shrink-0" />
+                    <div>
+                      <div className="font-semibold text-sm flex items-center gap-2">
+                        Save to application storage
+                      </div>
+                      <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                        Owned by you and stored privately on application Cloudinary storage with
+                        access limited by your chosen visibility policy.
+                      </p>
                     </div>
-                    <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                      {appStorageAvailable
-                        ? 'Stored privately in Meridian Cloudinary storage with authenticated access limited by your chosen policy.'
-                        : 'Application recording storage is not configured on this server.'}
-                    </p>
                   </div>
+                  <input
+                    type="radio"
+                    name="rec-destination"
+                    checked={destination === 'app_storage'}
+                    onChange={() => setDestination('app_storage')}
+                  />
                 </div>
-                <input
-                  type="radio"
-                  name="rec-destination"
-                  disabled={!appStorageAvailable}
-                  checked={destination === 'app_storage'}
-                  onChange={() => setDestination('app_storage')}
-                />
               </div>
-            </div>
+            )}
 
-            {/* Option C: Do not save */}
+            {/* Option C: Don't record */}
             <div
               onClick={() => setDestination('none')}
               role="button"
@@ -385,9 +417,9 @@ export function RecordingDestinationModal({
                 <div className="flex items-center gap-2.5">
                   <XCircle className="h-4 w-4 text-[var(--text-muted)] shrink-0" />
                   <div>
-                    <div className="font-medium text-sm">Do not save a recording</div>
+                    <div className="font-medium text-sm">Don&apos;t record</div>
                     <div className="text-xs text-[var(--text-muted)]">
-                      Continue the meeting without recording.
+                      Continue the meeting without starting a recording.
                     </div>
                   </div>
                 </div>

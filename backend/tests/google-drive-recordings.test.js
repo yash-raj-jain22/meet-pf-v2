@@ -9,7 +9,13 @@ process.env.NODE_ENV = 'test';
 
 const { connectDatabase, disconnectDatabase } = await import('../src/database/connect.js');
 const { createApp } = await import('../src/app.js');
-const { User, Recording, Meeting, Notification } = await import('../src/database/models/index.js');
+const {
+  User,
+  UserGoogleDriveConnection,
+  Recording,
+  Meeting,
+  Notification,
+} = await import('../src/database/models/index.js');
 const { setGoogleDriveTestHandlers } = await import('../src/services/googleDriveService.js');
 const { setEmailTransportOverride } = await import('../src/services/emailService.js');
 const { processSingleJob } = await import('../src/workers/jobRunner.js');
@@ -66,6 +72,11 @@ describe('Phase 2: Google Drive OAuth, Encrypted Tokens & Recording Uploads', ()
         googleSub: 'g-1001',
       }),
       getAccessToken: async () => 'fresh-access-token',
+      testConnection: async (_uid, conn) => ({
+        email: conn.googleAccountEmail,
+        quotaUsedBytes: 1024 * 1024,
+        quotaLimitBytes: 15 * 1024 * 1024 * 1024,
+      }),
       listFolders: async () => [{ id: 'root', name: 'My Drive (Root)' }, ...foldersDb],
       createFolder: async (_uid, name) => {
         const created = { id: `folder-${foldersDb.length + 1}`, name };
@@ -137,20 +148,25 @@ describe('Phase 2: Google Drive OAuth, Encrypted Tokens & Recording Uploads', ()
     assert.equal(cbRes.status, 302);
     assert.ok(cbRes.headers.location.includes('drive=connected'));
 
-    // Encrypted at rest in MongoDB & never exposed in JSON status
-    const rawDbUser = await User.findById(hostId).select(
-      '+integrations.googleDrive.refreshTokenEncrypted +integrations.googleDrive.accessTokenEncrypted'
+    // Encrypted at rest in dedicated UserGoogleDriveConnection & never exposed in JSON status or User
+    const rawConn = await UserGoogleDriveConnection.findOne({ userId: hostId }).select(
+      '+encryptedRefreshToken +encryptedAccessToken'
     );
-    assert.ok(rawDbUser.integrations.googleDrive.refreshTokenEncrypted);
-    assert.ok(
-      !rawDbUser.integrations.googleDrive.refreshTokenEncrypted.includes('super-secret-refresh-token-123')
-    );
+    assert.ok(rawConn.encryptedRefreshToken);
+    assert.ok(!rawConn.encryptedRefreshToken.includes('super-secret-refresh-token-123'));
+    assert.equal(rawConn.connectionStatus, 'connected');
 
     const statusRes = await hostAgent.get('/api/v1/integrations/google-drive/status');
     assert.equal(statusRes.status, 200);
     assert.equal(statusRes.body.data.connected, true);
     assert.equal(statusRes.body.data.email, 'owner.drive@gmail.com');
     assert.equal(JSON.stringify(statusRes.body).includes('super-secret-refresh-token-123'), false);
+
+    // Test connection endpoint validates and updates lastValidatedAt
+    const testRes = await hostAgent.post('/api/v1/integrations/google-drive/test');
+    assert.equal(testRes.status, 200);
+    assert.equal(testRes.body.data.valid, true);
+    assert.equal(testRes.body.data.email, 'owner.drive@gmail.com');
 
     // Other user stays disconnected and cannot access host folders
     const otherStatus = await otherAgent.get('/api/v1/integrations/google-drive/status');
@@ -315,5 +331,256 @@ describe('Phase 2: Google Drive OAuth, Encrypted Tokens & Recording Uploads', ()
 
     const flagged = await Recording.findById(pendingRec._id);
     assert.equal(flagged.uploadStatus, 'action_required');
+  });
+
+  it('isolates two separate Google accounts (User A & User B), prevents cross-user/owner fallback, enforces co-host ownership, and supports independent token refresh & retries', async () => {
+    const userAAgent = request.agent(baseUrl);
+    const userBAgent = request.agent(baseUrl);
+
+    const regA = await userAAgent.post('/api/v1/auth/register').send({
+      name: 'User Alpha',
+      email: 'alpha@meridian.local',
+      password: 'Password123!',
+    });
+    const regB = await userBAgent.post('/api/v1/auth/register').send({
+      name: 'User Beta',
+      email: 'beta@meridian.local',
+      password: 'Password123!',
+    });
+    const userAId = regA.body.data.user.id;
+    const userBId = regB.body.data.user.id;
+
+    // Track per-user simulated Google Drive buckets, folders, and OAuth token calls cleanly
+    const perUserDriveFiles = {
+      [userAId]: [],
+      [userBId]: [],
+    };
+    const perUserTokens = {
+      [userAId]: 'token-alpha-1',
+      [userBId]: 'token-beta-1',
+    };
+    let shouldFailNextUploadForB = false;
+
+    setGoogleDriveTestHandlers({
+      buildAuthUrl: ({ state }) =>
+        `https://accounts.google.com/o/oauth2/v2/auth?state=${encodeURIComponent(state)}`,
+      exchangeCode: async (code) => {
+        if (code === 'code-alpha') {
+          return {
+            tokens: {
+              access_token: 'acc-alpha',
+              refresh_token: 'ref-alpha-secret',
+              expiry_date: Date.now() + 3600_000,
+              scope: 'https://www.googleapis.com/auth/drive.file',
+            },
+            email: 'drive.alpha@gmail.com',
+            googleSub: 'sub-alpha',
+          };
+        }
+        return {
+          tokens: {
+            access_token: 'acc-beta',
+            refresh_token: 'ref-beta-secret',
+            expiry_date: Date.now() + 3600_000,
+            scope: 'https://www.googleapis.com/auth/drive.file',
+          },
+          email: 'drive.beta@gmail.com',
+          googleSub: 'sub-beta',
+        };
+      },
+      getAccessToken: async (uid, conn) => {
+        assert.notEqual(String(uid), String(hostId), 'Must NEVER use platform owner credentials');
+        assert.equal(String(conn.userId), String(uid));
+        return perUserTokens[String(uid)];
+      },
+      createFolder: async (uid, name) => ({ id: `fld-${uid}-${name}`, name }),
+      createResumableSession: async ({ userId: uid, folderId }) => ({
+        uploadUrl: `https://drive.test/upload/${uid}/${folderId}`,
+        folderId,
+      }),
+      verifyFile: async (uid, fileId) => {
+        const entry = {
+          id: fileId,
+          name: `clip-${fileId}.webm`,
+          sizeBytes: 300000,
+          mimeType: 'video/webm',
+          webViewLink: `https://drive.google.com/file/d/${fileId}/view`,
+        };
+        perUserDriveFiles[String(uid)].push(entry);
+        return entry;
+      },
+      uploadFromUrl: async ({ userId: uid, fileName }) => {
+        if (String(uid) === String(userBId) && shouldFailNextUploadForB) {
+          shouldFailNextUploadForB = false;
+          throw new Error('Temporary network interruption on Drive B');
+        }
+        const entry = {
+          id: `egress-${uid}-${perUserDriveFiles[String(uid)].length + 1}`,
+          name: fileName,
+          sizeBytes: 450000,
+          webViewLink: `https://drive.google.com/file/d/egress-${uid}/view`,
+          email: String(uid) === String(userAId) ? 'drive.alpha@gmail.com' : 'drive.beta@gmail.com',
+        };
+        perUserDriveFiles[String(uid)].push(entry);
+        return entry;
+      },
+      testConnection: async (uid, conn) => ({
+        email: conn.googleAccountEmail,
+        quotaUsedBytes: perUserDriveFiles[String(uid)].length * 300000,
+        quotaLimitBytes: 15_000_000_000,
+      }),
+      downloadStream: async () => ({
+        status: 200,
+        contentType: 'video/webm',
+        contentLength: '6',
+        contentRange: '',
+        bodyStream: Readable.from(['stream']),
+      }),
+      renameFile: async () => {},
+      deleteFile: async () => {},
+    });
+
+    // Connect User A -> drive.alpha@gmail.com, User B -> drive.beta@gmail.com (platform owner disconnected!)
+    for (const [agent, code] of [
+      [userAAgent, 'code-alpha'],
+      [userBAgent, 'code-beta'],
+    ]) {
+      const urlRes = await agent.post('/api/v1/integrations/google-drive/connect-url').send({});
+      const state = new URL(urlRes.body.data.authUrl).searchParams.get('state');
+      const cb = await request(baseUrl).get(
+        `/api/v1/integrations/google-drive/callback?code=${code}&state=${encodeURIComponent(state)}`
+      );
+      assert.equal(cb.status, 302);
+    }
+
+    // Platform owner remains disconnected
+    const ownerStatus = await hostAgent.get('/api/v1/integrations/google-drive/status');
+    assert.equal(ownerStatus.body.data.connected, false);
+
+    // User A creates meeting & records to Drive A
+    const meetARes = await userAAgent.post('/api/v1/meetings').send({ title: 'Alpha Board Call' });
+    const codeA = meetARes.body.data.meeting.meetingCode;
+    const startARes = await userAAgent
+      .post(`/api/v1/meetings/${codeA}/recordings/start`)
+      .send({ mode: 'video', destination: 'google_drive', preferClientCapture: true });
+    assert.equal(startARes.status, 201);
+    const recAId = startARes.body.data.recording._id;
+    assert.equal(startARes.body.data.recording.ownerId, userAId);
+    assert.equal(startARes.body.data.recording.driveAccountEmail, 'drive.alpha@gmail.com');
+
+    await userAAgent
+      .post(`/api/v1/meetings/${codeA}/recordings/client-complete`)
+      .send({ recordingId: recAId, driveFileId: 'drive-file-A', sizeBytes: 300000, durationSec: 25 });
+
+    // User B creates meeting & records to Drive B
+    const meetBRes = await userBAgent.post('/api/v1/meetings').send({ title: 'Beta Design Call' });
+    const codeB = meetBRes.body.data.meeting.meetingCode;
+    const startBRes = await userBAgent
+      .post(`/api/v1/meetings/${codeB}/recordings/start`)
+      .send({ mode: 'video', destination: 'google_drive', preferClientCapture: true });
+    assert.equal(startBRes.status, 201);
+    const recBId = startBRes.body.data.recording._id;
+    assert.equal(startBRes.body.data.recording.ownerId, userBId);
+    assert.equal(startBRes.body.data.recording.driveAccountEmail, 'drive.beta@gmail.com');
+
+    await userBAgent
+      .post(`/api/v1/meetings/${codeB}/recordings/client-complete`)
+      .send({ recordingId: recBId, driveFileId: 'drive-file-B', sizeBytes: 300000, durationSec: 30 });
+
+    // Assert Drive buckets and REST APIs are completely isolated
+    assert.equal(perUserDriveFiles[userAId].some((f) => f.id === 'drive-file-A'), true);
+    assert.equal(perUserDriveFiles[userAId].some((f) => f.id === 'drive-file-B'), false);
+    assert.equal(perUserDriveFiles[userBId].some((f) => f.id === 'drive-file-B'), true);
+    assert.equal(perUserDriveFiles[userBId].some((f) => f.id === 'drive-file-A'), false);
+
+    const listA = await userAAgent.get('/api/v1/recordings');
+    const listB = await userBAgent.get('/api/v1/recordings');
+    assert.deepEqual(listA.body.data.recordings.map((r) => r._id), [recAId]);
+    assert.deepEqual(listB.body.data.recordings.map((r) => r._id), [recBId]);
+
+    // Cross-user metadata, playback, rename, and delete strictly forbidden
+    assert.equal((await userAAgent.get(`/api/v1/recordings/${recBId}/download`)).status, 403);
+    assert.equal(
+      (await userBAgent.patch(`/api/v1/recordings/${recAId}`).send({ title: 'Stolen' })).status,
+      403
+    );
+    assert.equal((await userBAgent.delete(`/api/v1/recordings/${recAId}`)).status, 403);
+
+    // Co-host recording ownership: User B joins User A's Meeting A & becomes co-host
+    await userAAgent.post(`/api/v1/meetings/${codeA}/join`).send({});
+    const joinBRes = await userBAgent.post(`/api/v1/meetings/${codeA}/join`).send({});
+    const bIdentity = joinBRes.body.data.participant.participantIdentity;
+    await userAAgent
+      .post(`/api/v1/meetings/${codeA}/participants/${encodeURIComponent(bIdentity)}/role`)
+      .send({ role: 'cohost' });
+
+    // By default (host_only), co-host User B cannot start recording & cannot hijack User A's Drive
+    const blockedCohostRec = await userBAgent
+      .post(`/api/v1/meetings/${codeA}/recordings/start`)
+      .send({ mode: 'video', destination: 'google_drive', preferClientCapture: true });
+    assert.equal(blockedCohostRec.status, 403);
+    assert.equal(blockedCohostRec.body.error.code, 'HOST_RECORDING_ONLY');
+
+    // When Host A enables host_and_cohosts, Co-host B saves to Co-host B's OWN Drive (never Host A's!)
+    await userAAgent
+      .patch(`/api/v1/meetings/${codeA}/controls`)
+      .send({ recordingPolicy: { mode: 'host_and_cohosts' } });
+    const cohostRecRes = await userBAgent
+      .post(`/api/v1/meetings/${codeA}/recordings/start`)
+      .send({ mode: 'video', destination: 'google_drive', preferClientCapture: true });
+    assert.equal(cohostRecRes.status, 201);
+    const cohostRecId = cohostRecRes.body.data.recording._id;
+    assert.equal(cohostRecRes.body.data.recording.ownerId, userBId);
+    assert.equal(cohostRecRes.body.data.recording.driveAccountEmail, 'drive.beta@gmail.com');
+
+    // Primary host User A CANNOT rename/delete Co-host B's Drive recording
+    assert.equal(
+      (await userAAgent.patch(`/api/v1/recordings/${cohostRecId}`).send({ title: 'Override' })).status,
+      403
+    );
+
+    // Failed Egress upload for User B preserves sourceFileUrl and succeeds on retry
+    const failedBRec = await Recording.create({
+      meetingId: meetBRes.body.data.meeting.id,
+      ownerId: userBId,
+      startedByUserId: userBId,
+      createdBy: userBId,
+      title: 'Retryable Beta Egress',
+      source: 'livekit_egress',
+      destination: 'google_drive',
+      storageProvider: 'google_drive',
+      uploadStatus: 'pending',
+      sourceFileUrl: 'https://s3.example.com/beta-retry.mp4',
+      format: 'mp4',
+    });
+    shouldFailNextUploadForB = true;
+    const { enqueueJob } = await import('../src/services/jobQueueService.js');
+    await enqueueJob({
+      type: 'process_recording',
+      payload: { recordingId: String(failedBRec._id), location: 'https://s3.example.com/beta-retry.mp4' },
+      idempotencyKey: `beta-fail-${failedBRec._id}`,
+    });
+    while (await processSingleJob()) {}
+
+    const afterFail = await Recording.findById(failedBRec._id);
+    assert.equal(afterFail.uploadStatus, 'failed');
+
+    // Simulate refreshed token for B & trigger retry endpoint -> completes cleanly
+    perUserTokens[userBId] = 'token-beta-refreshed-2';
+    const retryRes = await userBAgent.post(`/api/v1/recordings/${failedBRec._id}/retry-upload`);
+    assert.equal(retryRes.status, 200);
+    while (await processSingleJob()) {}
+    const afterRetry = await Recording.findById(failedBRec._id);
+    assert.equal(afterRetry.uploadStatus, 'completed');
+    assert.ok(afterRetry.uploadedAt);
+
+    // Disconnecting User A MUST NOT affect User B's connected status or Drive playback
+    const discA = await userAAgent.post('/api/v1/integrations/google-drive/disconnect');
+    assert.equal(discA.body.data.connected, false);
+    const statusB = await userBAgent.get('/api/v1/integrations/google-drive/status');
+    assert.equal(statusB.body.data.connected, true);
+    const testB = await userBAgent.post('/api/v1/integrations/google-drive/test');
+    assert.equal(testB.body.data.valid, true);
+    assert.equal((await userBAgent.get(`/api/v1/recordings/${recBId}/download`)).status, 200);
   });
 });

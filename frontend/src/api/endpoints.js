@@ -202,6 +202,8 @@ export const recordingsApi = {
 export const integrationsApi = {
   googleDriveStatus: () =>
     api.get('/integrations/google-drive/status').then((r) => r.data.data),
+  testGoogleDrive: () =>
+    api.post('/integrations/google-drive/test').then((r) => r.data.data),
   googleDriveConnectUrl: (returnTo = '/settings?tab=recording') =>
     api.post('/integrations/google-drive/connect-url', { returnTo }).then((r) => r.data.data),
   googleDriveFolders: () =>

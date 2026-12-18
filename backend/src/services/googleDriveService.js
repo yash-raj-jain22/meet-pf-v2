@@ -2,9 +2,14 @@ import jwt from 'jsonwebtoken';
 import { Readable } from 'stream';
 import { OAuth2Client } from 'google-auth-library';
 import { drive as createDriveApi } from '@googleapis/drive';
-import { env, isGoogleDriveConfigured } from '../config/env.js';
+import {
+  env,
+  isCloudinaryConfigured,
+  isEgressS3Configured,
+  isGoogleDriveConfigured,
+} from '../config/env.js';
 import { logger } from '../config/logger.js';
-import { Recording, User } from '../database/models/index.js';
+import { Recording, User, UserGoogleDriveConnection } from '../database/models/index.js';
 import { ApiError } from '../utils/ApiError.js';
 import { decryptSecret, encryptSecret } from '../utils/crypto.js';
 import { createNotification } from './notificationService.js';
@@ -58,33 +63,73 @@ function parseDriveErrorReason(err) {
     err?.status === 401 ||
     err?.code === 401
   ) {
-    return { kind: 'revoked', message: 'Google Drive authorization expired or was revoked. Reconnect your Google account in Settings.' };
+    return {
+      kind: 'revoked',
+      message:
+        'Google Drive authorization expired or was revoked. Reconnect your Google account in Settings.',
+    };
   }
   if (
     msgLower.includes('storagequotaexceeded') ||
     msgLower.includes('quota') ||
     msgLower.includes('insufficient storage')
   ) {
-    return { kind: 'quota', message: 'Your Google Drive storage quota is full. Free up space and retry the upload.' };
+    return {
+      kind: 'quota',
+      message: 'Your Google Drive storage quota is full. Free up space and retry the upload.',
+    };
   }
   return { kind: 'error', message: msg };
 }
 
+export function getSafeDriveSummary(user, connection = null) {
+  const status = connection?.connectionStatus || 'disconnected';
+  return {
+    configured: isGoogleDriveConfigured() || Boolean(testHandlers),
+    appStorageAvailable: isCloudinaryConfigured() || isEgressS3Configured(),
+    connected: status === 'connected',
+    connectionId: connection?._id ? String(connection._id) : null,
+    email: connection?.googleAccountEmail || '',
+    selectedFolderId: connection?.selectedFolderId || 'root',
+    selectedFolderName: connection?.selectedFolderName || 'My Drive',
+    status,
+    lastError: connection?.lastError || '',
+    connectedAt: connection?.connectedAt || null,
+    lastValidatedAt: connection?.lastValidatedAt || null,
+    defaultDestination: user?.preferences?.recording?.defaultDestination || 'ask',
+  };
+}
+
+export async function getUserDriveStatus(userId) {
+  const [user, connection] = await Promise.all([
+    User.findById(userId),
+    UserGoogleDriveConnection.findOne({ userId }),
+  ]);
+  return {
+    user,
+    connection,
+    summary: getSafeDriveSummary(user, connection),
+  };
+}
+
 export async function markDriveAuthorizationError(userId, message, status = 'revoked') {
-  const user = await User.findByIdAndUpdate(
-    userId,
-    {
-      $set: {
-        'integrations.googleDrive.connected': false,
-        'integrations.googleDrive.status': status,
-        'integrations.googleDrive.lastError': message,
+  const [user, connection] = await Promise.all([
+    User.findById(userId),
+    UserGoogleDriveConnection.findOneAndUpdate(
+      { userId },
+      {
+        $set: {
+          connectionStatus: status,
+          lastError: message,
+        },
       },
-    },
-    { new: true }
-  );
+      { new: true }
+    ),
+  ]);
+
   if (user) {
     emitToUser(userId, 'integrations:google_drive_updated', {
-      googleDrive: getSafeDriveSummary(user),
+      googleDrive: getSafeDriveSummary(user, connection),
     });
     await createNotification({
       userId,
@@ -95,21 +140,6 @@ export async function markDriveAuthorizationError(userId, message, status = 'rev
       dedupeKey: `drive-revoked:${userId}:${status}`,
     }).catch(() => {});
   }
-}
-
-export function getSafeDriveSummary(user) {
-  const gd = user?.integrations?.googleDrive || {};
-  return {
-    configured: isGoogleDriveConfigured() || Boolean(testHandlers),
-    connected: Boolean(gd.connected) && gd.status === 'connected',
-    email: gd.email || '',
-    selectedFolderId: gd.selectedFolderId || 'root',
-    selectedFolderName: gd.selectedFolderName || 'My Drive',
-    status: gd.status || 'disconnected',
-    lastError: gd.lastError || '',
-    connectedAt: gd.connectedAt || null,
-    defaultDestination: user?.preferences?.recording?.defaultDestination || 'ask',
-  };
 }
 
 export function buildGoogleDriveAuthUrl({ userId, returnTo = '/settings?tab=recording' }) {
@@ -150,9 +180,7 @@ export async function handleGoogleDriveCallback({ code, state, error }) {
     throw ApiError.badRequest('Invalid OAuth state payload', 'INVALID_OAUTH_STATE');
   }
 
-  const user = await User.findById(statePayload.sub).select(
-    '+integrations.googleDrive.refreshTokenEncrypted'
-  );
+  const user = await User.findById(statePayload.sub);
   if (!user || !user.isActive) {
     throw ApiError.unauthorized('Account not found or inactive');
   }
@@ -170,7 +198,7 @@ export async function handleGoogleDriveCallback({ code, state, error }) {
   let googleSub = '';
 
   if (testHandlers?.exchangeCode) {
-    const mocked = await testHandlers.exchangeCode(code);
+    const mocked = await testHandlers.exchangeCode(code, { userId: String(user._id) });
     tokens = mocked.tokens;
     email = mocked.email;
     googleSub = mocked.googleSub || '';
@@ -187,7 +215,10 @@ export async function handleGoogleDriveCallback({ code, state, error }) {
     googleSub = userInfoRes?.data?.id || '';
   }
 
-  const existingRefresh = user.integrations?.googleDrive?.refreshTokenEncrypted || '';
+  const existingConn = await UserGoogleDriveConnection.findOne({ userId: user._id }).select(
+    '+encryptedRefreshToken'
+  );
+  const existingRefresh = existingConn?.encryptedRefreshToken || '';
   const refreshEncrypted = tokens.refresh_token
     ? encryptSecret(tokens.refresh_token, getEncryptionKey())
     : existingRefresh;
@@ -202,46 +233,60 @@ export async function handleGoogleDriveCallback({ code, state, error }) {
   const accessEncrypted = tokens.access_token
     ? encryptSecret(tokens.access_token, getEncryptionKey())
     : '';
-  const expiresAt = tokens.expiry_date ? new Date(tokens.expiry_date) : new Date(Date.now() + 3500 * 1000);
+  const expiresAt = tokens.expiry_date
+    ? new Date(tokens.expiry_date)
+    : new Date(Date.now() + 3500 * 1000);
 
-  user.integrations = user.integrations || {};
-  user.integrations.googleDrive = {
-    connected: true,
-    email,
-    googleSub,
-    scope: tokens.scope || GOOGLE_DRIVE_SCOPES.join(' '),
-    refreshTokenEncrypted: refreshEncrypted,
-    accessTokenEncrypted: accessEncrypted,
-    tokenExpiresAt: expiresAt,
-    selectedFolderId: user.integrations?.googleDrive?.selectedFolderId || 'root',
-    selectedFolderName: user.integrations?.googleDrive?.selectedFolderName || 'My Drive',
-    status: 'connected',
-    lastError: '',
-    connectedAt: new Date(),
-  };
+  let connection = await UserGoogleDriveConnection.findOneAndUpdate(
+    { userId: user._id },
+    {
+      $set: {
+        googleAccountEmail: String(email || '').toLowerCase(),
+        googleSub,
+        scope: tokens.scope || GOOGLE_DRIVE_SCOPES.join(' '),
+        encryptedRefreshToken: refreshEncrypted,
+        encryptedAccessToken: accessEncrypted,
+        tokenExpiry: expiresAt,
+        selectedFolderId: existingConn?.selectedFolderId || 'root',
+        selectedFolderName: existingConn?.selectedFolderName || 'My Drive',
+        connectionStatus: 'connected',
+        lastError: '',
+        connectedAt: new Date(),
+        lastValidatedAt: new Date(),
+      },
+    },
+    { upsert: true, new: true, setDefaultsOnInsert: true }
+  );
 
   if (
     !user.preferences?.recording?.defaultDestination ||
     user.preferences.recording.defaultDestination === 'ask'
   ) {
     user.preferences.recording.defaultDestination = 'google_drive';
+    await user.save();
   }
-  await user.save();
 
-  // Auto-provision a clean default folder if still on root and none selected yet
-  if (user.integrations.googleDrive.selectedFolderId === 'root') {
+  // Auto-provision a clean default folder if still on root
+  if (connection.selectedFolderId === 'root') {
     try {
       const folder = await createDriveFolder(user._id, 'Meridian Recordings');
-      user.integrations.googleDrive.selectedFolderId = folder.id;
-      user.integrations.googleDrive.selectedFolderName = folder.name;
-      await user.save();
+      connection = await UserGoogleDriveConnection.findOneAndUpdate(
+        { _id: connection._id },
+        {
+          $set: {
+            selectedFolderId: folder.id,
+            selectedFolderName: folder.name,
+          },
+        },
+        { new: true }
+      );
     } catch (err) {
       logger.debug({ err }, 'Could not auto-create default Meridian Recordings Drive folder');
     }
   }
 
   emitToUser(user._id, 'integrations:google_drive_updated', {
-    googleDrive: getSafeDriveSummary(user),
+    googleDrive: getSafeDriveSummary(user, connection),
   });
 
   await createNotification({
@@ -260,11 +305,19 @@ export async function handleGoogleDriveCallback({ code, state, error }) {
 }
 
 export async function getAuthorizedDriveContext(userId) {
-  const user = await User.findById(userId).select(
-    '+integrations.googleDrive.refreshTokenEncrypted +integrations.googleDrive.accessTokenEncrypted +integrations.googleDrive.tokenExpiresAt'
-  );
-  const gd = user?.integrations?.googleDrive;
-  if (!user || !gd?.connected || gd.status !== 'connected' || !gd.refreshTokenEncrypted) {
+  const [user, connection] = await Promise.all([
+    User.findById(userId),
+    UserGoogleDriveConnection.findOne({ userId }).select(
+      '+encryptedRefreshToken +encryptedAccessToken +tokenExpiry'
+    ),
+  ]);
+
+  if (
+    !user ||
+    !connection ||
+    connection.connectionStatus !== 'connected' ||
+    !connection.encryptedRefreshToken
+  ) {
     throw ApiError.badRequest(
       'Google Drive is not connected for this account.',
       'GOOGLE_DRIVE_NOT_CONNECTED'
@@ -272,14 +325,31 @@ export async function getAuthorizedDriveContext(userId) {
   }
 
   if (testHandlers?.getAccessToken) {
-    const accessToken = await testHandlers.getAccessToken(userId, gd);
-    return { user, accessToken, drive: testHandlers.createDriveClient?.(userId, accessToken) };
+    try {
+      const accessToken = await testHandlers.getAccessToken(userId, connection);
+      return {
+        user,
+        connection,
+        accessToken,
+        drive: testHandlers.createDriveClient?.(userId, accessToken),
+      };
+    } catch (err) {
+      const parsed = parseDriveErrorReason(err);
+      if (parsed.kind === 'revoked') {
+        await markDriveAuthorizationError(userId, parsed.message, 'revoked');
+        throw ApiError.unauthorized(parsed.message, 'GOOGLE_DRIVE_REVOKED');
+      }
+      throw err;
+    }
   }
 
   const key = getEncryptionKey();
-  const refreshToken = decryptSecret(gd.refreshTokenEncrypted, key);
-  let accessToken = gd.accessTokenEncrypted ? decryptSecret(gd.accessTokenEncrypted, key) : '';
-  const expired = !gd.tokenExpiresAt || new Date(gd.tokenExpiresAt).getTime() <= Date.now() + 60_000;
+  const refreshToken = decryptSecret(connection.encryptedRefreshToken, key);
+  let accessToken = connection.encryptedAccessToken
+    ? decryptSecret(connection.encryptedAccessToken, key)
+    : '';
+  const expired =
+    !connection.tokenExpiry || new Date(connection.tokenExpiry).getTime() <= Date.now() + 60_000;
 
   const oauth2 = createOAuthClient();
   oauth2.setCredentials({
@@ -293,18 +363,17 @@ export async function getAuthorizedDriveContext(userId) {
       accessToken = refreshed?.token || '';
       if (!accessToken) throw new Error('Empty access token from Google OAuth refresh');
       const creds = oauth2.credentials || {};
-      await User.updateOne(
-        { _id: user._id },
+      await UserGoogleDriveConnection.updateOne(
+        { _id: connection._id },
         {
           $set: {
-            'integrations.googleDrive.accessTokenEncrypted': encryptSecret(accessToken, key),
-            'integrations.googleDrive.tokenExpiresAt': new Date(
-              creds.expiry_date || Date.now() + 3500 * 1000
-            ),
+            encryptedAccessToken: encryptSecret(accessToken, key),
+            tokenExpiry: new Date(creds.expiry_date || Date.now() + 3500 * 1000),
             ...(creds.refresh_token
-              ? { 'integrations.googleDrive.refreshTokenEncrypted': encryptSecret(creds.refresh_token, key) }
+              ? { encryptedRefreshToken: encryptSecret(creds.refresh_token, key) }
               : {}),
-            'integrations.googleDrive.lastError': '',
+            lastError: '',
+            lastValidatedAt: new Date(),
           },
         }
       );
@@ -318,7 +387,75 @@ export async function getAuthorizedDriveContext(userId) {
   }
 
   const drive = createDriveApi({ version: 'v3', auth: oauth2 });
-  return { user, accessToken, drive };
+  return { user, connection, accessToken, drive };
+}
+
+export async function testGoogleDriveConnection(userId) {
+  const { user, connection, drive } = await getAuthorizedDriveContext(userId);
+  try {
+    let aboutData = null;
+    if (testHandlers?.testConnection) {
+      aboutData = await testHandlers.testConnection(userId, connection);
+    } else {
+      const aboutRes = await drive.about.get({
+        fields: 'user(emailAddress,displayName),storageQuota(limit,usage)',
+      });
+      aboutData = {
+        email: aboutRes.data?.user?.emailAddress || connection.googleAccountEmail,
+        quotaUsedBytes: Number(aboutRes.data?.storageQuota?.usage || 0),
+        quotaLimitBytes: Number(aboutRes.data?.storageQuota?.limit || 0),
+      };
+
+      if (connection.selectedFolderId && connection.selectedFolderId !== 'root') {
+        const folderRes = await drive.files.get({
+          fileId: connection.selectedFolderId,
+          fields: 'id, name, trashed',
+        });
+        if (!folderRes.data?.id || folderRes.data.trashed) {
+          throw new Error(
+            `Selected folder "${connection.selectedFolderName}" was moved or deleted in Google Drive.`
+          );
+        }
+      }
+    }
+
+    const updatedConn = await UserGoogleDriveConnection.findOneAndUpdate(
+      { _id: connection._id },
+      {
+        $set: {
+          lastValidatedAt: new Date(),
+          lastError: '',
+          ...(aboutData?.email ? { googleAccountEmail: String(aboutData.email).toLowerCase() } : {}),
+        },
+      },
+      { new: true }
+    );
+
+    emitToUser(userId, 'integrations:google_drive_updated', {
+      googleDrive: getSafeDriveSummary(user, updatedConn),
+    });
+
+    return {
+      valid: true,
+      email: updatedConn.googleAccountEmail,
+      folderId: updatedConn.selectedFolderId,
+      folderName: updatedConn.selectedFolderName,
+      lastValidatedAt: updatedConn.lastValidatedAt,
+      quotaUsedBytes: aboutData?.quotaUsedBytes ?? null,
+      quotaLimitBytes: aboutData?.quotaLimitBytes ?? null,
+    };
+  } catch (err) {
+    const parsed = parseDriveErrorReason(err);
+    if (parsed.kind === 'revoked') {
+      await markDriveAuthorizationError(userId, parsed.message, 'revoked');
+      throw ApiError.unauthorized(parsed.message, 'GOOGLE_DRIVE_REVOKED');
+    }
+    await UserGoogleDriveConnection.updateOne(
+      { _id: connection._id },
+      { $set: { lastError: parsed.message } }
+    );
+    throw ApiError.badGateway(parsed.message, 'GOOGLE_DRIVE_TEST_FAILED');
+  }
 }
 
 export async function listDriveFolders(userId) {
@@ -376,47 +513,104 @@ export async function createDriveFolder(userId, folderName) {
   }
 }
 
+export async function selectDriveFolderForUser(userId, folder) {
+  const [user, connection] = await Promise.all([
+    User.findById(userId),
+    UserGoogleDriveConnection.findOneAndUpdate(
+      { userId },
+      {
+        $set: {
+          selectedFolderId: folder.id,
+          selectedFolderName: folder.name,
+        },
+      },
+      { new: true }
+    ),
+  ]);
+  const summary = getSafeDriveSummary(user, connection);
+  emitToUser(userId, 'integrations:google_drive_updated', { googleDrive: summary });
+  return summary;
+}
+
+export async function updateDrivePreferencesForUser(
+  userId,
+  { selectedFolderId, selectedFolderName, defaultDestination }
+) {
+  const connUpdates = {};
+  if (selectedFolderId !== undefined) connUpdates.selectedFolderId = selectedFolderId;
+  if (selectedFolderName !== undefined) connUpdates.selectedFolderName = selectedFolderName;
+
+  const [user, connection] = await Promise.all([
+    defaultDestination !== undefined
+      ? User.findByIdAndUpdate(
+          userId,
+          { $set: { 'preferences.recording.defaultDestination': defaultDestination } },
+          { new: true }
+        )
+      : User.findById(userId),
+    Object.keys(connUpdates).length > 0
+      ? UserGoogleDriveConnection.findOneAndUpdate(
+          { userId },
+          { $set: connUpdates },
+          { new: true, upsert: true, setDefaultsOnInsert: true }
+        )
+      : UserGoogleDriveConnection.findOne({ userId }),
+  ]);
+
+  const summary = getSafeDriveSummary(user, connection);
+  emitToUser(userId, 'integrations:google_drive_updated', { googleDrive: summary });
+  return summary;
+}
+
 export async function disconnectGoogleDrive(userId) {
-  const user = await User.findById(userId).select(
-    '+integrations.googleDrive.refreshTokenEncrypted +integrations.googleDrive.accessTokenEncrypted'
-  );
+  const [user, conn] = await Promise.all([
+    User.findById(userId),
+    UserGoogleDriveConnection.findOne({ userId }).select(
+      '+encryptedRefreshToken +encryptedAccessToken'
+    ),
+  ]);
   if (!user) throw ApiError.notFound('User not found');
 
-  const gd = user.integrations?.googleDrive;
-  if (gd?.refreshTokenEncrypted && !testHandlers) {
+  if (conn?.encryptedRefreshToken && !testHandlers) {
     try {
       const oauth2 = createOAuthClient();
-      const refresh = decryptSecret(gd.refreshTokenEncrypted, getEncryptionKey());
+      const refresh = decryptSecret(conn.encryptedRefreshToken, getEncryptionKey());
       await oauth2.revokeToken(refresh);
     } catch {
-      // Best-effort remote revocation; still wipe local encrypted credentials cleanly
+      // Best-effort remote revocation; always wipe local encrypted credentials cleanly
     }
   }
 
-  user.integrations = user.integrations || {};
-  user.integrations.googleDrive = {
-    connected: false,
-    email: '',
-    googleSub: '',
-    scope: '',
-    refreshTokenEncrypted: '',
-    accessTokenEncrypted: '',
-    tokenExpiresAt: null,
-    selectedFolderId: 'root',
-    selectedFolderName: 'My Drive',
-    status: 'disconnected',
-    lastError: '',
-    connectedAt: null,
-  };
+  const updatedConn = await UserGoogleDriveConnection.findOneAndUpdate(
+    { userId: user._id },
+    {
+      $set: {
+        connectionStatus: 'disconnected',
+        googleAccountEmail: '',
+        googleSub: '',
+        scope: '',
+        encryptedRefreshToken: '',
+        encryptedAccessToken: '',
+        tokenExpiry: null,
+        selectedFolderId: 'root',
+        selectedFolderName: 'My Drive',
+        lastError: '',
+        connectedAt: null,
+        lastValidatedAt: null,
+      },
+    },
+    { upsert: true, new: true, setDefaultsOnInsert: true }
+  );
+
   if (user.preferences?.recording?.defaultDestination === 'google_drive') {
     user.preferences.recording.defaultDestination = 'ask';
+    await user.save();
   }
-  await user.save();
 
-  // Safely pause/flag any pending Drive uploads owned by this user instead of failing silently
+  // Flag pending Drive uploads owned ONLY by this user so temporary recordings are preserved for reconnect & retry
   await Recording.updateMany(
     {
-      startedByUserId: user._id,
+      $or: [{ ownerId: user._id }, { startedByUserId: user._id }],
       destination: 'google_drive',
       uploadStatus: { $in: ['pending', 'uploading'] },
     },
@@ -425,13 +619,14 @@ export async function disconnectGoogleDrive(userId) {
         uploadStatus: 'action_required',
         uploadError:
           'Google Drive was disconnected before upload completed. Reconnect Google Drive and retry.',
+        errorDetails:
+          'Google Drive was disconnected before upload completed. Reconnect Google Drive and retry.',
       },
     }
   );
 
-  emitToUser(user._id, 'integrations:google_drive_updated', {
-    googleDrive: getSafeDriveSummary(user),
-  });
+  const summary = getSafeDriveSummary(user, updatedConn);
+  emitToUser(user._id, 'integrations:google_drive_updated', { googleDrive: summary });
 
   await createNotification({
     userId: user._id,
@@ -441,7 +636,7 @@ export async function disconnectGoogleDrive(userId) {
     link: '/recordings',
   }).catch(() => {});
 
-  return getSafeDriveSummary(user);
+  return summary;
 }
 
 export async function createDriveResumableSession({
@@ -451,12 +646,13 @@ export async function createDriveResumableSession({
   folderId = '',
   origin = '',
 }) {
-  const { user, accessToken } = await getAuthorizedDriveContext(userId);
-  const targetFolderId = folderId || user.integrations?.googleDrive?.selectedFolderId || 'root';
+  const { connection, accessToken } = await getAuthorizedDriveContext(userId);
+  const targetFolderId = folderId || connection.selectedFolderId || 'root';
 
   if (testHandlers?.createResumableSession) {
     return testHandlers.createResumableSession({
       userId,
+      connection,
       fileName,
       mimeType,
       folderId: targetFolderId,
@@ -469,9 +665,8 @@ export async function createDriveResumableSession({
     ...(targetFolderId && targetFolderId !== 'root' ? { parents: [targetFolderId] } : {}),
   };
 
-  const allowedOrigin = origin && (env.corsOrigins.includes(origin) || !env.isProduction)
-    ? origin
-    : env.frontendUrl;
+  const allowedOrigin =
+    origin && (env.corsOrigins.includes(origin) || !env.isProduction) ? origin : env.frontendUrl;
 
   const initRes = await fetch(
     'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,size,mimeType,webViewLink',
@@ -542,12 +737,13 @@ export async function streamRemoteUrlToGoogleDrive({
   mimeType = 'video/mp4',
   folderId = '',
 }) {
-  const { user, drive } = await getAuthorizedDriveContext(userId);
-  const targetFolderId = folderId || user.integrations?.googleDrive?.selectedFolderId || 'root';
+  const { connection, drive } = await getAuthorizedDriveContext(userId);
+  const targetFolderId = folderId || connection.selectedFolderId || 'root';
 
   if (testHandlers?.uploadFromUrl) {
     return testHandlers.uploadFromUrl({
       userId,
+      connection,
       sourceUrl,
       fileName,
       mimeType,
@@ -579,7 +775,7 @@ export async function streamRemoteUrlToGoogleDrive({
       name: res.data.name,
       sizeBytes: Number(res.data.size || 0),
       webViewLink: res.data.webViewLink || `https://drive.google.com/file/d/${res.data.id}/view`,
-      email: user.integrations?.googleDrive?.email || '',
+      email: connection.googleAccountEmail || '',
     };
   } catch (err) {
     const parsed = parseDriveErrorReason(err);
@@ -614,7 +810,10 @@ export async function openDriveFileDownloadStream({ userId, fileId, rangeHeader 
       throw ApiError.unauthorized(parsed.message, 'GOOGLE_DRIVE_REVOKED');
     }
     if (driveRes.status === 404) {
-      throw ApiError.notFound('Recording file no longer exists in Google Drive', 'DRIVE_FILE_MISSING');
+      throw ApiError.notFound(
+        'Recording file no longer exists in Google Drive',
+        'DRIVE_FILE_MISSING'
+      );
     }
     throw ApiError.badGateway(parsed.message, 'GOOGLE_DRIVE_STREAM_ERROR');
   }

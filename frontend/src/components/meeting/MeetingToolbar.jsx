@@ -392,7 +392,8 @@ export function MeetingToolbar({
                 </DropdownMenuItem>
               )}
 
-              {isModerator && (
+              {isModerator &&
+                (isPrimaryHost || meeting?.recordingPolicy?.mode === 'host_and_cohosts') && (
                 <>
                   <DropdownMenuSeparator />
                   {meeting?.recordingState === 'idle' ? (

@@ -41,7 +41,9 @@ export const SCREEN_SHARE_POLICY = {
 };
 
 export const RECORDING_STATUS = {
+  REQUESTED: 'requested',
   RECORDING: 'recording',
+  IN_PROGRESS: 'in_progress',
   PAUSED: 'paused',
   PROCESSING: 'processing',
   READY: 'ready',

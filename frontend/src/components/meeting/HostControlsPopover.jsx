@@ -499,18 +499,24 @@ export function HostControlsPopover({
                 </Badge>
               </div>
               {meeting?.recordingState === 'idle' ? (
-                <Button
-                  size="sm"
-                  variant="destructive"
-                  className="w-full"
-                  onClick={() => {
-                    onClose?.();
-                    recordingControls?.openStartDialog?.();
-                  }}
-                >
-                  <Disc className="h-3.5 w-3.5" />
-                  Choose destination & record
-                </Button>
+                isPrimaryHost || meeting?.recordingPolicy?.mode === 'host_and_cohosts' ? (
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    className="w-full"
+                    onClick={() => {
+                      onClose?.();
+                      recordingControls?.openStartDialog?.();
+                    }}
+                  >
+                    <Disc className="h-3.5 w-3.5" />
+                    Choose destination & record
+                  </Button>
+                ) : (
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    Recording is currently restricted to the primary meeting host.
+                  </div>
+                )
               ) : (
                 <div className="flex gap-2">
                   {meeting?.recordingState === 'recording' && (
@@ -544,6 +550,30 @@ export function HostControlsPopover({
                     <Square className="h-3.5 w-3.5" />
                     Stop recording
                   </Button>
+                </div>
+              )}
+
+              {isPrimaryHost && (
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)] text-[11px]">
+                  <div>
+                    <div className="font-medium text-[var(--text-primary)]">
+                      Allow co-hosts to start recording
+                    </div>
+                    <div className="text-[var(--text-muted)]">
+                      Co-hosts save to their own Google Drive account when enabled
+                    </div>
+                  </div>
+                  <Switch
+                    checked={meeting?.recordingPolicy?.mode === 'host_and_cohosts'}
+                    onCheckedChange={(v) =>
+                      patchControls(
+                        { recordingPolicy: { mode: v ? 'host_and_cohosts' : 'host_only' } },
+                        v
+                          ? 'Co-hosts may record to their own Drive'
+                          : 'Restricted recording to primary host'
+                      )
+                    }
+                  />
                 </div>
               )}
             </div>

@@ -101,6 +101,7 @@ describe('Phase 3: Owner-Only Admin Panel & Security', () => {
     assert.equal(overviewRes.body.data.stats.totalUsers, 2);
     assert.equal(overviewRes.body.data.stats.totalMeetings, 1);
     assert.equal(overviewRes.body.data.stats.failedRecordingUploads, 1);
+    assert.equal(overviewRes.body.data.stats.driveStats.failedUploadsCount, 1);
     assert.ok(overviewRes.body.data.recentErrors.length >= 1);
 
     const usersRes = await ownerAgent.get('/api/v1/admin/users?q=member');
@@ -118,11 +119,12 @@ describe('Phase 3: Owner-Only Admin Panel & Security', () => {
     assert.equal(meetingsRes.status, 200);
     assert.equal(meetingsRes.body.data.meetings.length, 1);
 
-    // Admin recordings overview shows Drive upload failure but MUST NOT leak Drive IDs, URLs, or emails
+    // Admin recordings overview shows Drive upload failure but MUST NOT leak Drive IDs, URLs, emails, or delete user Drive files
     const recsRes = await ownerAgent.get('/api/v1/admin/recordings');
     assert.equal(recsRes.status, 200);
     const listedRec = recsRes.body.data.recordings.find((r) => r.id === String(driveRec._id));
     assert.equal(listedRec.destination, 'google_drive');
+    assert.equal(listedRec.canAdminDelete, false);
     assert.equal(listedRec.uploadStatus, 'failed');
     assert.equal(listedRec.driveFileId, undefined);
     assert.equal(listedRec.driveWebViewLink, undefined);
@@ -130,6 +132,10 @@ describe('Phase 3: Owner-Only Admin Panel & Security', () => {
 
     const drivePlayAttempt = await ownerAgent.get(`/api/v1/admin/recordings/${driveRec._id}/download`);
     assert.equal(drivePlayAttempt.status, 403);
+
+    const driveDeleteAttempt = await ownerAgent.delete(`/api/v1/admin/recordings/${driveRec._id}`);
+    assert.equal(driveDeleteAttempt.status, 403);
+    assert.equal(driveDeleteAttempt.body.error.code, 'ADMIN_DRIVE_FORBIDDEN');
 
     const healthRes = await ownerAgent.get('/api/v1/admin/health');
     assert.equal(healthRes.status, 200);

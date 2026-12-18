@@ -15,6 +15,7 @@ import {
   Session,
   UploadedFile,
   User,
+  UserGoogleDriveConnection,
 } from '../../database/models/index.js';
 import { deleteCloudinaryAsset, getSignedAuthenticatedUrl } from '../../services/cloudinaryService.js';
 import { verifyBrevoConnection } from '../../services/emailService.js';
@@ -55,6 +56,10 @@ export async function getAdminOverview() {
     jobStatsAgg,
     recentFailedJobs,
     recentFailedRecordings,
+    driveConnectedUsersCount,
+    driveUploadsCompletedCount,
+    driveUploadsFailedCount,
+    driveUploadsPendingCount,
   ] = await Promise.all([
     User.countDocuments(),
     User.countDocuments({ isActive: true }),
@@ -82,6 +87,16 @@ export async function getAdminOverview() {
       .select('title destination uploadStatus uploadError updatedAt')
       .sort({ updatedAt: -1 })
       .limit(8),
+    UserGoogleDriveConnection.countDocuments({ connectionStatus: 'connected' }),
+    Recording.countDocuments({ destination: 'google_drive', uploadStatus: 'completed' }),
+    Recording.countDocuments({
+      destination: 'google_drive',
+      uploadStatus: { $in: ['failed', 'action_required'] },
+    }),
+    Recording.countDocuments({
+      destination: 'google_drive',
+      uploadStatus: { $in: ['pending', 'uploading'] },
+    }),
   ]);
 
   const recordingBytes = recordingStorageAgg[0]?.total || 0;
@@ -122,6 +137,13 @@ export async function getAdminOverview() {
         recordings: recordingBytes,
         files: fileBytes,
         total: recordingBytes + fileBytes,
+      },
+      driveStats: {
+        connectedUsersCount: driveConnectedUsersCount,
+        successfulUploadsCount: driveUploadsCompletedCount,
+        failedUploadsCount: driveUploadsFailedCount,
+        pendingUploadsCount: driveUploadsPendingCount,
+        integrationConfigured: isGoogleDriveConfigured(),
       },
     },
     recentErrors,
@@ -180,11 +202,11 @@ export async function listAdminUsers({ q = '', status = 'all' }) {
 
 export async function getAdminUserDetails(userId) {
   const user = await User.findById(userId).select(
-    'name email role isActive avatarColor personalMeetingCode twoFactor.enabled integrations.googleDrive.connected createdAt lastLoginAt lastActiveAt'
+    'name email role isActive avatarColor personalMeetingCode twoFactor.enabled createdAt lastLoginAt lastActiveAt'
   );
   if (!user) throw ApiError.notFound('User not found');
 
-  const [sessions, hostedMeetings, participations, recStorageAgg, fileStorageAgg] =
+  const [sessions, hostedMeetings, participations, recStorageAgg, fileStorageAgg, hasDriveConn] =
     await Promise.all([
       Session.find({ userId: user._id, revokedAt: null, expiresAt: { $gt: new Date() } })
         .select('deviceLabel ipAddress lastUsedAt createdAt expiresAt')
@@ -198,20 +220,18 @@ export async function getAdminUserDetails(userId) {
         .sort({ createdAt: -1 })
         .limit(20),
       Recording.aggregate([
-        { $match: { startedByUserId: user._id } },
+        { $match: { $or: [{ ownerId: user._id }, { startedByUserId: user._id }] } },
         { $group: { _id: null, count: { $sum: 1 }, bytes: { $sum: '$sizeBytes' } } },
       ]),
       UploadedFile.aggregate([
         { $match: { ownerUserId: user._id } },
         { $group: { _id: null, count: { $sum: 1 }, bytes: { $sum: '$sizeBytes' } } },
       ]),
+      UserGoogleDriveConnection.exists({ userId: user._id, connectionStatus: 'connected' }),
     ]);
 
-  const safeUser = user.toJSON();
-  delete safeUser.integrations;
-
   return {
-    user: safeUser,
+    user: user.toJSON(),
     sessions,
     hostedMeetings,
     participations,
@@ -220,7 +240,7 @@ export async function getAdminUserDetails(userId) {
       recordingsBytes: recStorageAgg[0]?.bytes || 0,
       filesCount: fileStorageAgg[0]?.count || 0,
       filesBytes: fileStorageAgg[0]?.bytes || 0,
-      googleDriveConnected: Boolean(user.integrations?.googleDrive?.connected),
+      googleDriveConnected: Boolean(hasDriveConn),
     },
   };
 }
@@ -394,6 +414,7 @@ export async function listAdminRecordings() {
     uploadError: r.uploadError ? String(r.uploadError).slice(0, 240) : '',
     hasPlayableAppMedia:
       r.destination !== 'google_drive' && r.status === 'ready' && Boolean(r.cloudinaryPublicId),
+    canAdminDelete: r.destination !== 'google_drive',
     format: r.format,
     durationSec: r.durationSec,
     sizeBytes: r.sizeBytes,
@@ -431,6 +452,13 @@ export async function getAdminRecordingSignedUrl(recordingId, download = false) 
 export async function deleteAdminRecording(actor, recordingId, ipAddress) {
   const rec = await Recording.findById(recordingId);
   if (!rec) throw ApiError.notFound('Recording not found');
+
+  if (rec.destination === 'google_drive') {
+    throw ApiError.forbidden(
+      'Admins cannot delete recordings stored in a user’s personal Google Drive',
+      'ADMIN_DRIVE_FORBIDDEN'
+    );
+  }
 
   if (rec.cloudinaryPublicId) {
     await deleteCloudinaryAsset({
@@ -525,7 +553,7 @@ export async function getAdminSystemHealth() {
       .select('title destination uploadStatus uploadError updatedAt')
       .sort({ updatedAt: -1 })
       .limit(15),
-    User.countDocuments({ 'integrations.googleDrive.connected': true }),
+    UserGoogleDriveConnection.countDocuments({ connectionStatus: 'connected' }),
     AdminAuditLog.find().sort({ createdAt: -1 }).limit(30),
     MeetingAuditEvent.find({
       action: {

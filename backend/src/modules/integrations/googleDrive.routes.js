@@ -1,18 +1,19 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { env } from '../../config/env.js';
-import { User } from '../../database/models/index.js';
 import { requireAuth } from '../../middleware/auth.js';
 import { validate } from '../../middleware/validate.js';
 import {
   buildGoogleDriveAuthUrl,
   createDriveFolder,
   disconnectGoogleDrive,
-  getSafeDriveSummary,
+  getUserDriveStatus,
   handleGoogleDriveCallback,
   listDriveFolders,
+  selectDriveFolderForUser,
+  testGoogleDriveConnection,
+  updateDrivePreferencesForUser,
 } from '../../services/googleDriveService.js';
-import { emitToUser } from '../../socket/emitter.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 
 const router = Router();
@@ -36,7 +37,17 @@ router.get(
   '/status',
   requireAuth,
   asyncHandler(async (req, res) => {
-    res.json({ ok: true, data: getSafeDriveSummary(req.user) });
+    const { summary } = await getUserDriveStatus(req.user._id);
+    res.json({ ok: true, data: summary });
+  })
+);
+
+router.post(
+  '/test',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const result = await testGoogleDriveConnection(req.user._id);
+    res.json({ ok: true, data: result });
   })
 );
 
@@ -97,21 +108,7 @@ router.post(
   asyncHandler(async (req, res) => {
     const folder = await createDriveFolder(req.user._id, req.body.name);
     if (req.body.select) {
-      const updated = await User.findByIdAndUpdate(
-        req.user._id,
-        {
-          $set: {
-            'integrations.googleDrive.selectedFolderId': folder.id,
-            'integrations.googleDrive.selectedFolderName': folder.name,
-          },
-        },
-        { new: true }
-      );
-      if (updated) {
-        emitToUser(req.user._id, 'integrations:google_drive_updated', {
-          googleDrive: getSafeDriveSummary(updated),
-        });
-      }
+      await selectDriveFolderForUser(req.user._id, folder);
     }
     res.status(201).json({ ok: true, data: { folder } });
   })
@@ -122,28 +119,8 @@ router.patch(
   requireAuth,
   validate(prefsSchema),
   asyncHandler(async (req, res) => {
-    const updates = {};
-    if (req.body.selectedFolderId !== undefined) {
-      updates['integrations.googleDrive.selectedFolderId'] = req.body.selectedFolderId;
-    }
-    if (req.body.selectedFolderName !== undefined) {
-      updates['integrations.googleDrive.selectedFolderName'] = req.body.selectedFolderName;
-    }
-    if (req.body.defaultDestination !== undefined) {
-      updates['preferences.recording.defaultDestination'] = req.body.defaultDestination;
-    }
-
-    const updated = await User.findByIdAndUpdate(
-      req.user._id,
-      { $set: updates },
-      { new: true }
-    );
-
-    emitToUser(req.user._id, 'integrations:google_drive_updated', {
-      googleDrive: getSafeDriveSummary(updated),
-    });
-
-    res.json({ ok: true, data: getSafeDriveSummary(updated) });
+    const summary = await updateDrivePreferencesForUser(req.user._id, req.body);
+    res.json({ ok: true, data: summary });
   })
 );
 

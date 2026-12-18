@@ -151,6 +151,13 @@ const meetingSchema = new mongoose.Schema(
       enum: ['idle', 'recording', 'paused', 'processing'],
       default: 'idle',
     },
+    recordingPolicy: {
+      mode: {
+        type: String,
+        enum: ['host_only', 'host_and_cohosts'],
+        default: 'host_only',
+      },
+    },
     activeRecordingId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Recording',

@@ -33,17 +33,37 @@ import {
 function uploadStatusBadge(rec) {
   switch (rec.uploadStatus) {
     case 'completed':
-      return <Badge variant="success">Uploaded</Badge>;
+      return <Badge variant="success">Upload completed</Badge>;
     case 'uploading':
       return <Badge variant="accent">Uploading {rec.uploadProgress ? `${rec.uploadProgress}%` : '...'}</Badge>;
     case 'pending':
-      return <Badge variant="default">Queued</Badge>;
+      return <Badge variant="default">Upload pending</Badge>;
     case 'action_required':
       return <Badge variant="warning">Reconnect Drive</Badge>;
     case 'failed':
       return <Badge variant="danger">Upload failed</Badge>;
     default:
       return <Badge variant="default">{rec.uploadStatus || rec.status}</Badge>;
+  }
+}
+
+function captureStatusLabel(status) {
+  switch (status) {
+    case 'requested':
+      return 'Recording requested';
+    case 'recording':
+    case 'in_progress':
+      return 'Recording in progress';
+    case 'paused':
+      return 'Paused';
+    case 'processing':
+      return 'Recording processing';
+    case 'ready':
+      return 'Finalized';
+    case 'failed':
+      return 'Capture failed';
+    default:
+      return status || 'Processing';
   }
 }
 
@@ -208,7 +228,7 @@ export function RecordingsPage() {
                       </Badge>
                       {uploadStatusBadge(rec)}
                       <Badge variant="default">
-                        Capture: {rec.processingStatus || rec.status}
+                        {captureStatusLabel(rec.processingStatus || rec.status)}
                       </Badge>
                     </div>
 
@@ -228,8 +248,12 @@ export function RecordingsPage() {
                       <span>{formatDuration(rec.durationSec)}</span>
                       <span>·</span>
                       <span>{formatBytes(rec.sizeBytes)}</span>
-                      <span>·</span>
-                      <span>Owner: {rec.ownerName}</span>
+                      {rec.destination === 'google_drive' && rec.driveAccountEmail && (
+                        <>
+                          <span>·</span>
+                          <span>Account: {rec.driveAccountEmail}</span>
+                        </>
+                      )}
                       {rec.destination === 'google_drive' && rec.destinationFolderName && (
                         <>
                           <span>·</span>

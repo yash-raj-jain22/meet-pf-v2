@@ -238,6 +238,11 @@ export function AdminPage() {
                         sub: 'Upcoming',
                       },
                       {
+                        label: 'Drive Connections',
+                        value: overviewData?.stats?.driveStats?.connectedUsersCount ?? 0,
+                        sub: `${overviewData?.stats?.driveStats?.successfulUploadsCount ?? 0} uploaded · ${overviewData?.stats?.driveStats?.pendingUploadsCount ?? 0} pending`,
+                      },
+                      {
                         label: 'Recordings',
                         value: overviewData?.stats.totalRecordings ?? 0,
                         sub: `${overviewData?.stats.failedRecordingUploads ?? 0} failed upload(s)`,
@@ -722,23 +727,30 @@ export function AdminPage() {
                               </Button>
                             </>
                           )}
-                          <Button
-                            size="icon-sm"
-                            variant="ghost"
-                            onClick={() =>
-                              setConfirmAction({
-                                type: 'deleteRecording',
-                                id: r.id,
-                                title: `Delete recording "${r.title || r.id}"?`,
-                                description:
-                                  'Removes recording metadata (and app-managed asset if applicable).',
-                                destructive: true,
-                                successMessage: 'Recording deleted',
-                              })
-                            }
-                          >
-                            <Trash2 className="h-3.5 w-3.5 text-[var(--danger)]" />
-                          </Button>
+                          {r.canAdminDelete !== false ? (
+                            <Button
+                              size="icon-sm"
+                              variant="ghost"
+                              title="Delete app storage recording"
+                              onClick={() =>
+                                setConfirmAction({
+                                  type: 'deleteRecording',
+                                  id: r.id,
+                                  title: `Delete recording "${r.title || r.id}"?`,
+                                  description:
+                                    'Removes recording metadata and its app-managed storage asset.',
+                                  destructive: true,
+                                  successMessage: 'Recording deleted',
+                                })
+                              }
+                            >
+                              <Trash2 className="h-3.5 w-3.5 text-[var(--danger)]" />
+                            </Button>
+                          ) : (
+                            <Badge variant="default" title="Personal Google Drive recordings cannot be deleted by admin">
+                              Owner Drive
+                            </Badge>
+                          )}
                         </div>
                       </div>
                     ))}

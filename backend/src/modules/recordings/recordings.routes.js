@@ -24,11 +24,14 @@ import {
   deleteCloudinaryAsset,
   getSignedAuthenticatedUrl,
 } from '../../services/cloudinaryService.js';
-import { buildRecordingReadyEmail } from '../../services/emailService.js';
+import {
+  buildRecordingReadyEmail,
+} from '../../services/emailService.js';
 import {
   createDriveResumableSession,
   deleteDriveFile,
   getSafeDriveSummary,
+  getUserDriveStatus,
   openDriveFileDownloadStream,
   renameDriveFile,
   verifyDriveUploadedFile,
@@ -102,18 +105,20 @@ async function authorizeRecordingAccess(rec, userId, { ownerOnly = false } = {})
   const user = await User.findById(userId);
   if (!user || !user.isActive) throw ApiError.unauthorized('Account inactive');
 
-  const isOwner = String(rec.startedByUserId) === String(userId);
+  const recOwnerId = rec.ownerId || rec.startedByUserId;
+  const isOwner = String(recOwnerId) === String(userId);
   const isHost =
     String(meeting.hostId) === String(userId) ||
     meeting.coHostIds.some((id) => String(id) === String(userId));
 
-  if (ownerOnly && !isOwner && !isHost) {
-    throw ApiError.forbidden('Only the recording owner or meeting host can perform this action');
+  // Strict Section 3 rule: Only the recording owner can manage (rename, delete, retry upload) their Drive/recording asset
+  if (ownerOnly && !isOwner) {
+    throw ApiError.forbidden('Only the recording owner can perform this action');
   }
 
-  if (!isOwner && !isHost) {
+  if (!isOwner) {
     if (rec.accessPolicy === 'host_only') {
-      throw ApiError.forbidden('This recording is restricted to the meeting host');
+      throw ApiError.forbidden('This recording is private to its owner');
     }
     if (rec.accessPolicy === 'participants') {
       const participated = await MeetingParticipant.exists({
@@ -136,6 +141,22 @@ async function authorizeRecordingAccess(rec, userId, { ownerOnly = false } = {})
   }
 
   return { meeting, user, isOwner, isHost };
+}
+
+function sanitizeRecordingForCaller(rec, callerUserId) {
+  const obj = typeof rec.toObject === 'function' ? rec.toObject() : { ...rec };
+  const ownerId = String(obj.ownerId || obj.startedByUserId || '');
+  const isOwner = Boolean(callerUserId) && ownerId === String(callerUserId);
+  if (!isOwner) {
+    delete obj.driveAccountEmail;
+    delete obj.destinationFolderName;
+    delete obj.destinationFolderId;
+    delete obj.googleDriveFolderId;
+    delete obj.googleDriveConnectionId;
+    delete obj.uploadError;
+    delete obj.errorDetails;
+  }
+  return obj;
 }
 
 function buildApiAbsoluteBase(req) {
@@ -183,10 +204,20 @@ router.get(
   optionalAuth,
   requireMeetingAccess(),
   asyncHandler(async (req, res) => {
-    const recordings = await Recording.find({ meetingId: req.meeting._id }).sort({ createdAt: -1 });
-    const driveUser = req.user || (await User.findById(req.meeting.hostId));
-    const driveSummary = getSafeDriveSummary(driveUser);
+    const rawRecordings = await Recording.find({ meetingId: req.meeting._id }).sort({ createdAt: -1 });
+    const recordings = rawRecordings.map((r) => sanitizeRecordingForCaller(r, req.user?._id));
+
+    // Never fall back to meeting.hostId for another caller's Google Drive status
+    const driveSummary = req.user
+      ? (await getUserDriveStatus(req.user._id)).summary
+      : getSafeDriveSummary(null, null);
     const appStorageAvailable = isCloudinaryConfigured() || isEgressS3Configured();
+    const isPrimaryHost =
+      Boolean(req.user) && String(req.meeting.hostId) === String(req.user._id);
+    const allowCohostRecording = req.meeting.recordingPolicy?.mode === 'host_and_cohosts';
+    const canStartRecording = Boolean(
+      req.user && (isPrimaryHost || (req.isModerator && allowCohostRecording))
+    );
 
     res.json({
       ok: true,
@@ -204,6 +235,11 @@ router.get(
           appStorageAvailable,
           serverEgressAvailable: isEgressS3Configured(),
           cloudinaryConfigured: isCloudinaryConfigured(),
+          isPrimaryHost,
+          recordingPolicyMode: req.meeting.recordingPolicy?.mode || 'host_only',
+          canStartRecording,
+          recordingOwnerName: req.user?.name || '',
+          recordingOwnerEmail: req.user?.email || '',
         },
       },
     });
@@ -216,6 +252,21 @@ router.post(
   requireMeetingAccess({ hostOnly: true }),
   validate(startRecordingSchema),
   asyncHandler(async (req, res) => {
+    if (!req.user) {
+      throw ApiError.unauthorized(
+        'Sign in with your personal account to authorize and start a recording.',
+        'AUTH_REQUIRED'
+      );
+    }
+
+    const isPrimaryHost = String(req.meeting.hostId) === String(req.user._id);
+    if (!isPrimaryHost && req.meeting.recordingPolicy?.mode !== 'host_and_cohosts') {
+      throw ApiError.forbidden(
+        'Only the primary meeting host can start recording under the current meeting policy.',
+        'HOST_RECORDING_ONLY'
+      );
+    }
+
     if (req.meeting.recordingState === 'recording' || req.meeting.recordingState === 'paused') {
       throw ApiError.conflict('A recording is already active in this meeting');
     }
@@ -230,10 +281,9 @@ router.post(
       preferClientCapture,
     } = req.body;
 
-    const ownerUser = req.user || (await User.findById(req.meeting.hostId));
-    if (!ownerUser) throw ApiError.unauthorized('Host account required to start recording');
-
-    const driveSummary = getSafeDriveSummary(ownerUser);
+    // Strict per-user ownership: always use the authenticated starter's own Drive connection
+    const ownerUser = req.user;
+    const { connection: driveConn, summary: driveSummary } = await getUserDriveStatus(ownerUser._id);
     const appStorageAvailable = isCloudinaryConfigured() || isEgressS3Configured();
 
     let resolvedFolderId = '';
@@ -250,8 +300,8 @@ router.post(
       if (!driveSummary.connected) {
         throw ApiError.badRequest(
           driveSummary.status === 'revoked'
-            ? 'Google Drive authorization expired or was revoked. Reconnect Google Drive or pick another destination.'
-            : 'Google Drive is not connected. Connect your Google account or pick another destination.',
+            ? 'Your Google Drive authorization expired or was revoked. Reconnect your Google account or pick another destination.'
+            : 'Google Drive is not connected for your account. Connect your Google account first.',
           'GOOGLE_DRIVE_NOT_CONNECTED'
         );
       }
@@ -261,7 +311,7 @@ router.post(
     } else if (destination === 'app_storage') {
       if (!appStorageAvailable) {
         throw ApiError.serviceUnavailable(
-          'Application recording storage is not configured on this server. Connect Google Drive instead.',
+          'Application recording storage is not configured on this server. Connect your Google Drive instead.',
           'APP_STORAGE_UNAVAILABLE'
         );
       }
@@ -272,20 +322,26 @@ router.post(
 
     const rec = await Recording.create({
       meetingId: req.meeting._id,
+      ownerId: ownerUser._id,
       startedByUserId: ownerUser._id,
+      createdBy: ownerUser._id,
       title: `${req.meeting.title} (${new Date().toISOString().slice(0, 10)})`,
       mode,
       source: useServerEgress ? 'livekit_egress' : 'client_capture',
-      status: RECORDING_STATUS.RECORDING,
-      processingStatus: RECORDING_STATUS.RECORDING,
+      status: RECORDING_STATUS.REQUESTED,
+      processingStatus: RECORDING_STATUS.REQUESTED,
       destination,
+      storageProvider: destination,
+      googleDriveConnectionId: destination === 'google_drive' ? driveConn?._id || null : null,
       destinationFolderId: resolvedFolderId,
+      googleDriveFolderId: resolvedFolderId,
       destinationFolderName: resolvedFolderName,
       driveAccountEmail,
       uploadStatus: 'pending',
       uploadProgress: 0,
       accessPolicy,
       retentionDays,
+      requestedAt: new Date(),
       expiresAt,
       consentAcknowledgedIdentities: req.participant
         ? [req.participant.participantIdentity]
@@ -304,17 +360,22 @@ router.post(
         rec.s3Bucket = egress.s3Bucket;
         rec.s3Key = egress.s3Key;
         rec.format = egress.format;
-        await rec.save();
       } catch (err) {
         rec.status = RECORDING_STATUS.FAILED;
         rec.processingStatus = RECORDING_STATUS.FAILED;
         rec.uploadStatus = 'failed';
         rec.errorMessage = err.message;
         rec.uploadError = err.message;
+        rec.errorDetails = err.message;
         await rec.save();
         throw err;
       }
     }
+
+    rec.status = RECORDING_STATUS.RECORDING;
+    rec.processingStatus = RECORDING_STATUS.RECORDING;
+    rec.startedAt = new Date();
+    await rec.save();
 
     req.meeting.recordingState = 'recording';
     req.meeting.activeRecordingId = rec._id;
@@ -322,7 +383,7 @@ router.post(
 
     emitToMeeting(req.meeting.meetingCode, 'recording:status_changed', {
       recordingState: 'recording',
-      recording: rec,
+      recording: sanitizeRecordingForCaller(rec, null),
       startedBy: req.participant?.displayName || ownerUser.name || 'Host',
     });
 
@@ -349,6 +410,13 @@ router.post(
       meetingId: req.meeting._id,
     });
     if (!rec) throw ApiError.notFound('Recording not found');
+
+    const recOwnerId = String(rec.ownerId || rec.startedByUserId);
+    if (!req.user || recOwnerId !== String(req.user._id)) {
+      throw ApiError.forbidden(
+        'Only the recording owner can authorize a Google Drive upload session'
+      );
+    }
     if (rec.destination !== 'google_drive') {
       throw ApiError.badRequest('Recording destination is not Google Drive');
     }
@@ -356,10 +424,11 @@ router.post(
     rec.uploadStatus = 'uploading';
     rec.uploadAttempts = (rec.uploadAttempts || 0) + 1;
     rec.uploadError = '';
+    rec.errorDetails = '';
     await rec.save();
 
     const session = await createDriveResumableSession({
-      userId: rec.startedByUserId,
+      userId: recOwnerId,
       fileName: req.body.fileName,
       mimeType: req.body.mimeType,
       folderId: rec.destinationFolderId,
@@ -469,15 +538,21 @@ router.post(
     const rec = await Recording.findOne({ _id: recordingId, meetingId: req.meeting._id });
     if (!rec) throw ApiError.notFound('Recording not found');
 
+    const recOwnerId = String(rec.ownerId || rec.startedByUserId);
+    if (!req.user || recOwnerId !== String(req.user._id)) {
+      throw ApiError.forbidden('Only the recording owner can finalize this upload');
+    }
+
     if (rec.destination === 'google_drive') {
       if (!driveFileId) {
         throw ApiError.badRequest('Google Drive file ID is required to complete Drive upload');
       }
       const verified = await verifyDriveUploadedFile({
-        userId: rec.startedByUserId,
+        userId: recOwnerId,
         fileId: driveFileId,
       });
       rec.driveFileId = verified.id;
+      rec.googleDriveFileId = verified.id;
       rec.driveWebViewLink = verified.webViewLink;
       rec.sizeBytes = verified.sizeBytes || sizeBytes;
     } else {
@@ -496,6 +571,8 @@ router.post(
     rec.uploadStatus = 'completed';
     rec.uploadProgress = 100;
     rec.uploadError = '';
+    rec.errorDetails = '';
+    rec.uploadedAt = new Date();
     rec.status = RECORDING_STATUS.READY;
     await rec.save();
 
@@ -505,13 +582,13 @@ router.post(
 
     emitToMeeting(req.meeting.meetingCode, 'recording:status_changed', {
       recordingState: 'idle',
-      recording: rec,
+      recording: sanitizeRecordingForCaller(rec, null),
     });
 
     await notifyRecordingReady({
       rec,
       meeting: req.meeting,
-      userId: rec.startedByUserId,
+      userId: recOwnerId,
     });
 
     res.json({ ok: true, data: { recording: rec } });
@@ -528,9 +605,15 @@ router.post(
     const rec = await Recording.findOne({ _id: recordingId, meetingId: req.meeting._id });
     if (!rec) throw ApiError.notFound('Recording not found');
 
+    const recOwnerId = String(rec.ownerId || rec.startedByUserId);
+    if (!req.user || recOwnerId !== String(req.user._id)) {
+      throw ApiError.forbidden('Only the recording owner can update upload failure state');
+    }
+
     rec.processingStatus = RECORDING_STATUS.READY;
     rec.uploadStatus = actionRequired ? 'action_required' : 'failed';
     rec.uploadError = errorMessage;
+    rec.errorDetails = errorMessage;
     rec.status = RECORDING_STATUS.FAILED;
     await rec.save();
 
@@ -540,11 +623,11 @@ router.post(
 
     emitToMeeting(req.meeting.meetingCode, 'recording:status_changed', {
       recordingState: 'idle',
-      recording: rec,
+      recording: sanitizeRecordingForCaller(rec, null),
     });
 
     await createNotification({
-      userId: rec.startedByUserId,
+      userId: recOwnerId,
       type: 'upload_failed',
       title: 'Recording upload failed',
       body: errorMessage,
@@ -581,25 +664,9 @@ recordingDownloadRouter.get(
     const q = String(req.query.q || '').trim().toLowerCase();
     const destination = String(req.query.destination || 'all');
 
-    const [hostedMeetings, participantRecords, invitedMeetings] = await Promise.all([
-      Meeting.find({
-        $or: [{ hostId: req.user._id }, { coHostIds: req.user._id }],
-      }).select('_id'),
-      MeetingParticipant.find({ userId: req.user._id }).select('meetingId'),
-      MeetingInvitation.find({ email: req.user.email }).select('meetingId'),
-    ]);
-
-    const hostedSet = new Set(hostedMeetings.map((m) => String(m._id)));
-    const participantMeetingIds = participantRecords.map((p) => p.meetingId);
-    const invitedMeetingIds = invitedMeetings.map((i) => i.meetingId);
-
+    // Strict ownership isolation: Recording dashboard exposes ONLY recordings owned by req.user
     const filter = {
-      $or: [
-        { startedByUserId: req.user._id },
-        { meetingId: { $in: [...hostedSet] } },
-        { meetingId: { $in: participantMeetingIds }, accessPolicy: 'participants' },
-        { meetingId: { $in: invitedMeetingIds }, accessPolicy: 'invited' },
-      ],
+      $or: [{ ownerId: req.user._id }, { startedByUserId: req.user._id }],
       ...(destination === 'google_drive' || destination === 'app_storage'
         ? { destination }
         : {}),
@@ -624,11 +691,9 @@ recordingDownloadRouter.get(
           meetingTitle: r.meetingId?.title || 'Meeting',
           meetingCode: r.meetingId?.meetingCode || '',
           meetingDate: r.meetingId?.startedAt || r.startedAt || r.createdAt,
-          ownerName: r.startedByUserId?.name || 'Host',
-          ownerEmail: r.startedByUserId?.email || '',
-          canManage:
-            String(r.startedByUserId?._id || r.startedByUserId) === String(req.user._id) ||
-            hostedSet.has(String(r.meetingId?._id || r.meetingId)),
+          ownerName: r.startedByUserId?.name || req.user.name || 'Owner',
+          ownerEmail: r.startedByUserId?.email || req.user.email || '',
+          canManage: true,
         };
       });
 
@@ -643,12 +708,14 @@ recordingDownloadRouter.get(
     const rec = await Recording.findById(req.params.id);
     if (!rec) throw ApiError.notFound('Recording not found');
 
-    await authorizeRecordingAccess(rec, req.user._id);
+    const { isOwner } = await authorizeRecordingAccess(rec, req.user._id);
 
     if (rec.destination === 'google_drive') {
       if (!rec.driveFileId || rec.uploadStatus !== 'completed') {
         throw ApiError.badRequest(
-          rec.uploadError || 'Google Drive upload is not completed yet'
+          isOwner
+            ? rec.uploadError || 'Google Drive upload is not completed yet'
+            : 'Recording upload is not completed yet'
         );
       }
       const playToken = signRecordingPlayToken(req.user._id, rec._id);
@@ -663,7 +730,7 @@ recordingDownloadRouter.get(
         data: {
           url: streamUrl,
           streamUrl,
-          driveWebViewLink: rec.driveWebViewLink,
+          ...(isOwner ? { driveWebViewLink: rec.driveWebViewLink } : {}),
           destination: 'google_drive',
           expiresInSec: 900,
         },
@@ -719,7 +786,7 @@ recordingDownloadRouter.get(
         throw ApiError.badRequest('Recording has not been uploaded to Google Drive');
       }
       const streamInfo = await openDriveFileDownloadStream({
-        userId: rec.startedByUserId,
+        userId: rec.ownerId || rec.startedByUserId,
         fileId: rec.driveFileId,
         rangeHeader: req.headers.range || '',
       });
@@ -768,13 +835,14 @@ recordingDownloadRouter.patch(
     await authorizeRecordingAccess(rec, req.user._id, { ownerOnly: true });
 
     rec.title = req.body.title;
+    rec.fileName = `${req.body.title}.${rec.format || 'mp4'}`;
     await rec.save();
 
     if (rec.destination === 'google_drive' && rec.driveFileId) {
       await renameDriveFile({
-        userId: rec.startedByUserId,
+        userId: rec.ownerId || rec.startedByUserId,
         fileId: rec.driveFileId,
-        newName: `${req.body.title}.${rec.format || 'mp4'}`,
+        newName: rec.fileName,
       }).catch(() => {});
     }
 
@@ -795,14 +863,18 @@ recordingDownloadRouter.post(
       return res.json({ ok: true, data: { recording: rec, message: 'Already uploaded' } });
     }
 
+    const recOwnerId = rec.ownerId || rec.startedByUserId;
     if (rec.destination === 'google_drive') {
-      const owner = await User.findById(rec.startedByUserId);
-      const summary = getSafeDriveSummary(owner);
+      const { summary } = await getUserDriveStatus(recOwnerId);
       if (!summary.connected) {
         throw ApiError.badRequest(
-          'Google Drive is disconnected or revoked. Reconnect Google Drive in Settings first.',
+          'Your Google Drive is disconnected or revoked. Reconnect Google Drive in Settings first.',
           'GOOGLE_DRIVE_NOT_CONNECTED'
         );
+      }
+      if (summary.connectionId) {
+        rec.googleDriveConnectionId = summary.connectionId;
+        rec.driveAccountEmail = summary.email;
       }
     }
 
@@ -815,6 +887,7 @@ recordingDownloadRouter.post(
 
     rec.uploadStatus = 'pending';
     rec.uploadError = '';
+    rec.errorDetails = '';
     rec.status = RECORDING_STATUS.PROCESSING;
     await rec.save();
 
@@ -839,7 +912,7 @@ recordingDownloadRouter.delete(
 
     if (rec.destination === 'google_drive' && rec.driveFileId) {
       await deleteDriveFile({
-        userId: rec.startedByUserId,
+        userId: rec.ownerId || rec.startedByUserId,
         fileId: rec.driveFileId,
       }).catch(() => {});
     }

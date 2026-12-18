@@ -18,7 +18,7 @@ import {
 } from '../services/emailService.js';
 import {
   deleteDriveFile,
-  getSafeDriveSummary,
+  getUserDriveStatus,
   streamRemoteUrlToGoogleDrive,
 } from '../services/googleDriveService.js';
 import { claimNextJob, completeJob, enqueueJob, failJob } from '../services/jobQueueService.js';
@@ -96,10 +96,12 @@ async function executeJob(job) {
       const rec = await Recording.findById(job.payload.recordingId).select('+sourceFileUrl');
       if (!rec) return { skipped: true };
 
-      const [meeting, hostUser] = await Promise.all([
+      const ownerUserId = rec.ownerId || rec.startedByUserId;
+      const [meeting, driveStatusRes] = await Promise.all([
         Meeting.findById(rec.meetingId),
-        User.findById(rec.startedByUserId),
+        getUserDriveStatus(ownerUserId),
       ]);
+      const hostUser = driveStatusRes.user;
       const location = job.payload.location || rec.sourceFileUrl;
 
       rec.processingStatus = RECORDING_STATUS.READY;
@@ -110,20 +112,22 @@ async function executeJob(job) {
           rec.status = RECORDING_STATUS.READY;
           rec.uploadStatus = 'completed';
           rec.uploadProgress = 100;
+          rec.uploadedAt = rec.uploadedAt || new Date();
           await rec.save();
           return { recordingId: rec._id, status: rec.status, deduplicated: true };
         }
 
-        const driveSummary = getSafeDriveSummary(hostUser);
+        const driveSummary = driveStatusRes.summary;
         if (!driveSummary.connected) {
           rec.uploadStatus = 'action_required';
           rec.uploadError =
             'Google Drive is disconnected or authorization was revoked. Reconnect Google Drive and click Retry Upload.';
+          rec.errorDetails = rec.uploadError;
           rec.status = RECORDING_STATUS.FAILED;
           await rec.save();
 
           await createNotification({
-            userId: rec.startedByUserId,
+            userId: ownerUserId,
             type: 'drive_alert',
             title: 'Action required: Reconnect Google Drive',
             body: rec.uploadError,
@@ -144,7 +148,7 @@ async function executeJob(job) {
 
         try {
           const uploaded = await streamRemoteUrlToGoogleDrive({
-            userId: rec.startedByUserId,
+            userId: ownerUserId,
             sourceUrl: location,
             fileName: `${rec.title || meeting?.title || 'Recording'}.${rec.format || 'mp4'}`,
             mimeType: rec.mode === 'audio_only' ? 'audio/ogg' : 'video/mp4',
@@ -152,22 +156,30 @@ async function executeJob(job) {
           });
 
           rec.driveFileId = uploaded.id;
+          rec.googleDriveFileId = uploaded.id;
           rec.driveWebViewLink = uploaded.webViewLink;
+          rec.driveAccountEmail = uploaded.email || driveSummary.email || rec.driveAccountEmail;
+          if (driveSummary.connectionId) {
+            rec.googleDriveConnectionId = driveSummary.connectionId;
+          }
           if (uploaded.sizeBytes > 0) rec.sizeBytes = uploaded.sizeBytes;
           rec.uploadStatus = 'completed';
           rec.uploadProgress = 100;
           rec.uploadError = '';
+          rec.errorDetails = '';
+          rec.uploadedAt = new Date();
           rec.status = RECORDING_STATUS.READY;
           await rec.save();
         } catch (err) {
           rec.uploadStatus = 'failed';
           rec.uploadError = err.message;
+          rec.errorDetails = err.message;
           rec.status = RECORDING_STATUS.FAILED;
           await rec.save();
 
           if (job.attempts >= job.maxAttempts) {
             await createNotification({
-              userId: rec.startedByUserId,
+              userId: ownerUserId,
               type: 'upload_failed',
               title: 'Google Drive upload failed',
               body: err.message,
@@ -209,12 +221,13 @@ async function executeJob(job) {
         }
         rec.uploadStatus = 'completed';
         rec.uploadProgress = 100;
+        rec.uploadedAt = new Date();
         rec.status = RECORDING_STATUS.READY;
         await rec.save();
       }
 
       await createNotification({
-        userId: rec.startedByUserId,
+        userId: ownerUserId,
         type: 'recording_ready',
         title: 'Meeting recording is ready',
         body:
