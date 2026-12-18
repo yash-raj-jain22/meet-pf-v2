@@ -674,9 +674,11 @@ export async function disconnectGoogleDrive(userId) {
 
 export async function createDriveResumableSession({
   userId,
+  recordingId = '',
   fileName,
   mimeType = 'video/webm',
   folderId = '',
+  sizeBytes = 0,
   origin = '',
 }) {
   const { connection, accessToken } = await getAuthorizedDriveContext(userId);
@@ -685,16 +687,19 @@ export async function createDriveResumableSession({
   if (testHandlers?.createResumableSession) {
     return testHandlers.createResumableSession({
       userId,
+      recordingId,
       connection,
       fileName,
       mimeType,
       folderId: targetFolderId,
+      sizeBytes,
     });
   }
 
   const metadata = {
     name: fileName,
     mimeType,
+    ...(recordingId ? { appProperties: { meridianRecordingId: String(recordingId) } } : {}),
     ...(targetFolderId && targetFolderId !== 'root' ? { parents: [targetFolderId] } : {}),
   };
 
@@ -709,6 +714,7 @@ export async function createDriveResumableSession({
         Authorization: `Bearer ${accessToken}`,
         'Content-Type': 'application/json; charset=UTF-8',
         'X-Upload-Content-Type': mimeType,
+        ...(sizeBytes > 0 ? { 'X-Upload-Content-Length': String(sizeBytes) } : {}),
         ...(allowedOrigin ? { Origin: allowedOrigin } : {}),
       },
       body: JSON.stringify(metadata),
@@ -751,6 +757,44 @@ export async function verifyDriveUploadedFile({ userId, fileId }) {
       sizeBytes: Number(res.data.size || 0),
       mimeType: res.data.mimeType,
       webViewLink: res.data.webViewLink || `https://drive.google.com/file/d/${res.data.id}/view`,
+    };
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    const parsed = parseDriveErrorReason(err);
+    if (parsed.kind === 'revoked') {
+      await markDriveAuthorizationError(userId, parsed.message, 'revoked');
+      throw ApiError.unauthorized(parsed.message, 'GOOGLE_DRIVE_REVOKED');
+    }
+    throw ApiError.badGateway(parsed.message, 'GOOGLE_DRIVE_VERIFY_FAILED');
+  }
+}
+
+export async function findDriveFileByRecordingId({ userId, recordingId }) {
+  const { drive } = await getAuthorizedDriveContext(userId);
+  if (testHandlers?.findFileByRecordingId) {
+    return testHandlers.findFileByRecordingId(userId, recordingId);
+  }
+  try {
+    const safeRecId = String(recordingId || '').replace(/'/g, '');
+    const res = await drive.files.list({
+      q: `appProperties has { key='meridianRecordingId' and value='${safeRecId}' } and trashed = false`,
+      fields: 'files(id, name, size, mimeType, webViewLink, createdTime)',
+      orderBy: 'createdTime desc',
+      pageSize: 1,
+    });
+    const file = res.data?.files?.[0];
+    if (!file?.id) {
+      throw ApiError.badRequest(
+        'Uploaded recording file could not be verified in Google Drive.',
+        'GOOGLE_DRIVE_FILE_NOT_FOUND'
+      );
+    }
+    return {
+      id: file.id,
+      name: file.name,
+      sizeBytes: Number(file.size || 0),
+      mimeType: file.mimeType,
+      webViewLink: file.webViewLink || `https://drive.google.com/file/d/${file.id}/view`,
     };
   } catch (err) {
     if (err instanceof ApiError) throw err;

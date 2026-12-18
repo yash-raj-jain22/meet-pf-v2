@@ -678,5 +678,64 @@ describe('Phase 2: Google Drive OAuth, Encrypted Tokens & Recording Uploads', ()
       .send({ name: 'New Folder', select: true });
     assert.equal(scopeRes.status, 401);
     assert.equal(scopeRes.body.error.code, 'GOOGLE_DRIVE_REVOKED');
+
+    // 3. Reconnect Drive, then verify client-complete resolves uploaded file by meridianRecordingId via uploadedViaSession
+    let capturedSessionArgs = null;
+    setGoogleDriveTestHandlers({
+      buildAuthUrl: ({ state }) =>
+        `https://accounts.google.com/o/oauth2/v2/auth?state=${encodeURIComponent(state)}`,
+      exchangeCode: async () => ({
+        tokens: {
+          access_token: 'acc-err-2',
+          refresh_token: 'ref-err-secret-2',
+          expiry_date: Date.now() + 3600_000,
+          scope: 'https://www.googleapis.com/auth/drive.file',
+        },
+        email: 'drive.err@gmail.com',
+        googleSub: 'sub-err',
+      }),
+      getAccessToken: async () => 'token-err',
+      createFolder: async (_uid, name) => ({ id: `fld-${name}`, name }),
+      createResumableSession: async (args) => {
+        capturedSessionArgs = args;
+        return { uploadUrl: 'https://www.googleapis.com/upload/drive/v3/files?upload_id=mock1', folderId: args.folderId };
+      },
+      findFileByRecordingId: async (_uid, rId) => ({
+        id: `recovered-drive-${rId}`,
+        name: 'Recovered.webm',
+        sizeBytes: 65536,
+        mimeType: 'video/webm',
+        webViewLink: `https://drive.google.com/file/d/recovered-drive-${rId}/view`,
+      }),
+    });
+
+    const reconnectUrlRes = await errUserAgent
+      .post('/api/v1/integrations/google-drive/connect-url')
+      .send({});
+    const reconnectState = new URL(reconnectUrlRes.body.data.authUrl).searchParams.get('state');
+    await request(baseUrl).get(
+      `/api/v1/integrations/google-drive/callback?code=c2&state=${encodeURIComponent(reconnectState)}`
+    );
+
+    const mRes = await errUserAgent.post('/api/v1/meetings').send({ title: 'Session Fallback Call' });
+    const mCode = mRes.body.data.meeting.meetingCode;
+    const startFallback = await errUserAgent
+      .post(`/api/v1/meetings/${mCode}/recordings/start`)
+      .send({ mode: 'video', destination: 'google_drive', preferClientCapture: true });
+    assert.equal(startFallback.status, 201);
+    const recFallbackId = startFallback.body.data.recording._id;
+
+    const sessRes = await errUserAgent
+      .post(`/api/v1/meetings/${mCode}/recordings/${recFallbackId}/drive-upload-session`)
+      .send({ fileName: 'Fallback.webm', mimeType: 'video/webm', sizeBytes: 65536 });
+    assert.equal(sessRes.status, 200);
+    assert.equal(capturedSessionArgs.recordingId, String(recFallbackId));
+    assert.equal(capturedSessionArgs.sizeBytes, 65536);
+
+    const compRes = await errUserAgent
+      .post(`/api/v1/meetings/${mCode}/recordings/client-complete`)
+      .send({ recordingId: recFallbackId, uploadedViaSession: true, sizeBytes: 65536, durationSec: 12 });
+    assert.equal(compRes.status, 200);
+    assert.equal(compRes.body.data.recording.driveFileId, `recovered-drive-${recFallbackId}`);
   });
 });

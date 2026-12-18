@@ -660,16 +660,26 @@ export function MeetingRoomPage() {
           folderName,
         });
         if (res.recording.source === 'client_capture') {
-          const recorder = new ClientMeetingRecorder({
-            meetingCode: code,
-            recordingId: res.recording._id,
-            mode,
-            destination: res.recording.destination || destination,
-            recordingTitle: res.recording.title || meetingState.meeting?.title || 'Meeting Recording',
-            room: roomRef.current,
-          });
-          recorder.start();
-          clientRecorderRef.current = recorder;
+          try {
+            const recorder = new ClientMeetingRecorder({
+              meetingCode: code,
+              recordingId: res.recording._id,
+              mode,
+              destination: res.recording.destination || destination,
+              recordingTitle: res.recording.title || meetingState.meeting?.title || 'Meeting Recording',
+              room: roomRef.current,
+            });
+            recorder.start();
+            clientRecorderRef.current = recorder;
+          } catch (recErr) {
+            await recordingsApi
+              .clientUploadFailed(code, {
+                recordingId: res.recording._id,
+                errorMessage: recErr?.message || 'Browser capture failed to initialize',
+              })
+              .catch(() => {});
+            throw recErr;
+          }
         }
         toast.success(
           destination === 'google_drive'
@@ -698,16 +708,17 @@ export function MeetingRoomPage() {
       }
     },
     stop: async () => {
+      const activeRecorder = clientRecorderRef.current;
+      clientRecorderRef.current = null;
       try {
         await recordingsApi.stop(code);
-        if (clientRecorderRef.current) {
+        if (activeRecorder) {
           toast.info(
-            clientRecorderRef.current.destination === 'google_drive'
+            activeRecorder.destination === 'google_drive'
               ? 'Uploading recording to your Google Drive...'
               : 'Uploading recording securely...'
           );
-          await clientRecorderRef.current.stopAndUpload();
-          clientRecorderRef.current = null;
+          await activeRecorder.stopAndUpload();
           toast.success('Recording uploaded and ready');
         }
       } catch (err) {

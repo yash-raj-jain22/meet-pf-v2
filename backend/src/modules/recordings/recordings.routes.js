@@ -30,6 +30,7 @@ import {
 import {
   createDriveResumableSession,
   deleteDriveFile,
+  findDriveFileByRecordingId,
   getSafeDriveSummary,
   getUserDriveStatus,
   openDriveFileDownloadStream,
@@ -61,12 +62,14 @@ const startRecordingSchema = z.object({
 const driveUploadSessionSchema = z.object({
   fileName: z.string().trim().min(1).max(200),
   mimeType: z.string().trim().min(3).max(120).default('video/webm'),
+  sizeBytes: z.number().int().nonnegative().optional().default(0),
 });
 
 const clientCompleteSchema = z.object({
   recordingId: z.string().min(1),
   cloudinaryPublicId: z.string().optional().default(''),
   driveFileId: z.string().optional().default(''),
+  uploadedViaSession: z.boolean().optional().default(false),
   sizeBytes: z.number().int().positive(),
   durationSec: z.number().nonnegative().default(0),
   format: z.string().default('webm'),
@@ -429,9 +432,11 @@ router.post(
 
     const session = await createDriveResumableSession({
       userId: recOwnerId,
+      recordingId: String(rec._id),
       fileName: req.body.fileName,
       mimeType: req.body.mimeType,
       folderId: rec.destinationFolderId,
+      sizeBytes: req.body.sizeBytes,
       origin: req.headers.origin || '',
     });
 
@@ -534,7 +539,15 @@ router.post(
   requireMeetingAccess({ hostOnly: true }),
   validate(clientCompleteSchema),
   asyncHandler(async (req, res) => {
-    const { recordingId, cloudinaryPublicId, driveFileId, sizeBytes, durationSec, format } = req.body;
+    const {
+      recordingId,
+      cloudinaryPublicId,
+      driveFileId,
+      uploadedViaSession,
+      sizeBytes,
+      durationSec,
+      format,
+    } = req.body;
     const rec = await Recording.findOne({ _id: recordingId, meetingId: req.meeting._id });
     if (!rec) throw ApiError.notFound('Recording not found');
 
@@ -544,13 +557,18 @@ router.post(
     }
 
     if (rec.destination === 'google_drive') {
-      if (!driveFileId) {
+      if (!driveFileId && !uploadedViaSession) {
         throw ApiError.badRequest('Google Drive file ID is required to complete Drive upload');
       }
-      const verified = await verifyDriveUploadedFile({
-        userId: recOwnerId,
-        fileId: driveFileId,
-      });
+      const verified = driveFileId
+        ? await verifyDriveUploadedFile({
+            userId: recOwnerId,
+            fileId: driveFileId,
+          })
+        : await findDriveFileByRecordingId({
+            userId: recOwnerId,
+            recordingId: String(rec._id),
+          });
       rec.driveFileId = verified.id;
       rec.googleDriveFileId = verified.id;
       rec.driveWebViewLink = verified.webViewLink;
