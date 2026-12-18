@@ -1,29 +1,27 @@
 import mongoose from 'mongoose';
-import { isCloudinaryConfigured } from '../../config/env.js';
+import {
+  isCloudinaryConfigured,
+  isEgressS3Configured,
+  isGoogleDriveConfigured,
+} from '../../config/env.js';
 import {
   AdminAuditLog,
   BackgroundJob,
-  BreakoutRoom,
-  ChatMessage,
   Meeting,
   MeetingAuditEvent,
-  MeetingInvitation,
   MeetingParticipant,
-  Poll,
-  PollResponse,
-  Question,
   Recording,
   ScheduledMeeting,
   Session,
-  Transcript,
   UploadedFile,
   User,
 } from '../../database/models/index.js';
 import { deleteCloudinaryAsset, getSignedAuthenticatedUrl } from '../../services/cloudinaryService.js';
 import { verifyBrevoConnection } from '../../services/emailService.js';
-import { checkLiveKitHealth, deleteLiveKitRoom } from '../../services/livekitService.js';
+import { checkLiveKitHealth } from '../../services/livekitService.js';
 import { getSocketIO } from '../../socket/emitter.js';
 import { ApiError } from '../../utils/ApiError.js';
+import { purgeMeetingRecords } from '../meetings/meetings.service.js';
 
 async function recordAdminAudit({ actor, action, targetType, targetId = '', targetLabel = '', metadata = {}, ipAddress = '' }) {
   await AdminAuditLog.create({
@@ -45,32 +43,67 @@ export async function getAdminOverview() {
     activeUsers,
     totalMeetings,
     activeMeetings,
+    completedMeetings,
     totalScheduled,
     totalRecordings,
+    failedRecordingUploads,
     totalFiles,
     recordingStorageAgg,
     fileStorageAgg,
     recentAdminActivity,
     recentMeetingActivity,
     jobStatsAgg,
+    recentFailedJobs,
+    recentFailedRecordings,
   ] = await Promise.all([
     User.countDocuments(),
     User.countDocuments({ isActive: true }),
     Meeting.countDocuments(),
     Meeting.countDocuments({ status: 'live' }),
+    Meeting.countDocuments({ status: 'ended' }),
     ScheduledMeeting.countDocuments({ status: 'upcoming' }),
     Recording.countDocuments(),
+    Recording.countDocuments({
+      $or: [{ status: 'failed' }, { uploadStatus: { $in: ['failed', 'action_required'] } }],
+    }),
     UploadedFile.countDocuments(),
     Recording.aggregate([{ $group: { _id: null, total: { $sum: '$sizeBytes' } } }]),
     UploadedFile.aggregate([{ $group: { _id: null, total: { $sum: '$sizeBytes' } } }]),
     AdminAuditLog.find().sort({ createdAt: -1 }).limit(12),
     MeetingAuditEvent.find().sort({ createdAt: -1 }).limit(12),
     BackgroundJob.aggregate([{ $group: { _id: '$status', count: { $sum: 1 } } }]),
+    BackgroundJob.find({ status: 'failed' })
+      .select('type attempts lastError updatedAt')
+      .sort({ updatedAt: -1 })
+      .limit(8),
+    Recording.find({
+      $or: [{ status: 'failed' }, { uploadStatus: { $in: ['failed', 'action_required'] } }],
+    })
+      .select('title destination uploadStatus uploadError updatedAt')
+      .sort({ updatedAt: -1 })
+      .limit(8),
   ]);
 
   const recordingBytes = recordingStorageAgg[0]?.total || 0;
   const fileBytes = fileStorageAgg[0]?.total || 0;
   const jobCounts = Object.fromEntries(jobStatsAgg.map((j) => [j._id, j.count]));
+
+  const recentErrors = [
+    ...recentFailedJobs.map((j) => ({
+      id: `job:${j._id}`,
+      source: `job:${j.type}`,
+      message: j.lastError || 'Background job failed',
+      timestamp: j.updatedAt,
+    })),
+    ...recentFailedRecordings.map((r) => ({
+      id: `rec:${r._id}`,
+      source: `recording:${r.destination || 'storage'}`,
+      message: r.uploadError || `${r.title || 'Recording'} (${r.uploadStatus || 'failed'})`,
+      timestamp: r.updatedAt,
+    })),
+  ]
+    .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
+    .slice(0, 10);
 
   const io = getSocketIO();
 
@@ -80,8 +113,10 @@ export async function getAdminOverview() {
       activeUsers,
       totalMeetings,
       activeMeetings,
+      completedMeetings,
       totalScheduled,
       totalRecordings,
+      failedRecordingUploads,
       totalFiles,
       storageBytes: {
         recordings: recordingBytes,
@@ -89,6 +124,7 @@ export async function getAdminOverview() {
         total: recordingBytes + fileBytes,
       },
     },
+    recentErrors,
     systemHealth: {
       apiStatus: 'healthy',
       mongoConnected: mongoose.connection.readyState === 1,
@@ -144,29 +180,48 @@ export async function listAdminUsers({ q = '', status = 'all' }) {
 
 export async function getAdminUserDetails(userId) {
   const user = await User.findById(userId).select(
-    'name email role isActive avatarColor personalMeetingCode twoFactor.enabled createdAt lastLoginAt lastActiveAt'
+    'name email role isActive avatarColor personalMeetingCode twoFactor.enabled integrations.googleDrive.connected createdAt lastLoginAt lastActiveAt'
   );
   if (!user) throw ApiError.notFound('User not found');
 
-  const [sessions, hostedMeetings, participations] = await Promise.all([
-    Session.find({ userId: user._id, revokedAt: null, expiresAt: { $gt: new Date() } })
-      .select('deviceLabel ipAddress lastUsedAt createdAt expiresAt')
-      .sort({ lastUsedAt: -1 }),
-    Meeting.find({ hostId: user._id })
-      .select('meetingCode title status type createdAt startedAt endedAt')
-      .sort({ createdAt: -1 })
-      .limit(20),
-    MeetingParticipant.find({ userId: user._id })
-      .populate('meetingId', 'meetingCode title status createdAt')
-      .sort({ createdAt: -1 })
-      .limit(20),
-  ]);
+  const [sessions, hostedMeetings, participations, recStorageAgg, fileStorageAgg] =
+    await Promise.all([
+      Session.find({ userId: user._id, revokedAt: null, expiresAt: { $gt: new Date() } })
+        .select('deviceLabel ipAddress lastUsedAt createdAt expiresAt')
+        .sort({ lastUsedAt: -1 }),
+      Meeting.find({ hostId: user._id })
+        .select('meetingCode title status type createdAt startedAt endedAt')
+        .sort({ createdAt: -1 })
+        .limit(20),
+      MeetingParticipant.find({ userId: user._id })
+        .populate('meetingId', 'meetingCode title status createdAt')
+        .sort({ createdAt: -1 })
+        .limit(20),
+      Recording.aggregate([
+        { $match: { startedByUserId: user._id } },
+        { $group: { _id: null, count: { $sum: 1 }, bytes: { $sum: '$sizeBytes' } } },
+      ]),
+      UploadedFile.aggregate([
+        { $match: { ownerUserId: user._id } },
+        { $group: { _id: null, count: { $sum: 1 }, bytes: { $sum: '$sizeBytes' } } },
+      ]),
+    ]);
+
+  const safeUser = user.toJSON();
+  delete safeUser.integrations;
 
   return {
-    user: user.toJSON(),
+    user: safeUser,
     sessions,
     hostedMeetings,
     participations,
+    storageSummary: {
+      recordingsCount: recStorageAgg[0]?.count || 0,
+      recordingsBytes: recStorageAgg[0]?.bytes || 0,
+      filesCount: fileStorageAgg[0]?.count || 0,
+      filesBytes: fileStorageAgg[0]?.bytes || 0,
+      googleDriveConnected: Boolean(user.integrations?.googleDrive?.connected),
+    },
   };
 }
 
@@ -246,21 +301,28 @@ export async function listAdminMeetings({ q = '', status = 'all' }) {
   ]);
   const pMap = new Map(participantAgg.map((p) => [String(p._id), p.total]));
 
-  return meetings.map((m) => ({
-    id: m._id,
-    meetingCode: m.meetingCode,
-    title: m.title,
-    type: m.type,
-    status: m.status,
-    host: m.hostId ? { id: m.hostId._id, name: m.hostId.name, email: m.hostId.email } : null,
-    accessPolicy: m.accessPolicy,
-    isLocked: m.isLocked,
-    waitingRoomEnabled: m.waitingRoomEnabled,
-    participantCount: pMap.get(String(m._id)) || 0,
-    createdAt: m.createdAt,
-    startedAt: m.startedAt,
-    endedAt: m.endedAt,
-  }));
+  return meetings.map((m) => {
+    const durationSec =
+      m.startedAt && m.endedAt
+        ? Math.max(0, Math.round((new Date(m.endedAt).getTime() - new Date(m.startedAt).getTime()) / 1000))
+        : 0;
+    return {
+      id: m._id,
+      meetingCode: m.meetingCode,
+      title: m.title,
+      type: m.type,
+      status: m.status,
+      host: m.hostId ? { id: m.hostId._id, name: m.hostId.name, email: m.hostId.email } : null,
+      accessPolicy: m.accessPolicy,
+      isLocked: m.isLocked,
+      waitingRoomEnabled: m.waitingRoomEnabled,
+      participantCount: pMap.get(String(m._id)) || 0,
+      durationSec,
+      createdAt: m.createdAt,
+      startedAt: m.startedAt,
+      endedAt: m.endedAt,
+    };
+  });
 }
 
 export async function getAdminMeetingDetails(meetingId) {
@@ -298,22 +360,7 @@ export async function deleteAdminMeeting(actor, meetingId, ipAddress) {
   const meeting = await Meeting.findById(meetingId);
   if (!meeting) throw ApiError.notFound('Meeting not found');
 
-  if (meeting.status === 'live') {
-    await deleteLiveKitRoom(meeting.livekitRoomName);
-  }
-
-  await Promise.all([
-    MeetingParticipant.deleteMany({ meetingId: meeting._id }),
-    MeetingInvitation.deleteMany({ meetingId: meeting._id }),
-    ChatMessage.deleteMany({ meetingId: meeting._id }),
-    Poll.deleteMany({ meetingId: meeting._id }),
-    PollResponse.deleteMany({ meetingId: meeting._id }),
-    Question.deleteMany({ meetingId: meeting._id }),
-    BreakoutRoom.deleteMany({ meetingId: meeting._id }),
-    Transcript.deleteMany({ meetingId: meeting._id }),
-    MeetingAuditEvent.deleteMany({ meetingId: meeting._id }),
-    meeting.deleteOne(),
-  ]);
+  await purgeMeetingRecords(meeting);
 
   await recordAdminAudit({
     actor,
@@ -334,12 +381,19 @@ export async function listAdminRecordings() {
     .sort({ createdAt: -1 })
     .limit(100);
 
+  // Never expose private Drive file IDs, Drive links, Drive emails, or OAuth tokens to admin
   return recordings.map((r) => ({
     id: r._id,
     title: r.title,
     mode: r.mode,
     source: r.source,
+    destination: r.destination || 'app_storage',
     status: r.status,
+    processingStatus: r.processingStatus || r.status,
+    uploadStatus: r.uploadStatus || (r.status === 'ready' ? 'completed' : 'pending'),
+    uploadError: r.uploadError ? String(r.uploadError).slice(0, 240) : '',
+    hasPlayableAppMedia:
+      r.destination !== 'google_drive' && r.status === 'ready' && Boolean(r.cloudinaryPublicId),
     format: r.format,
     durationSec: r.durationSec,
     sizeBytes: r.sizeBytes,
@@ -355,6 +409,11 @@ export async function listAdminRecordings() {
 export async function getAdminRecordingSignedUrl(recordingId, download = false) {
   const rec = await Recording.findById(recordingId);
   if (!rec) throw ApiError.notFound('Recording not found');
+  if (rec.destination === 'google_drive') {
+    throw ApiError.forbidden(
+      'Recordings stored in personal Google Drive are private to the owner account'
+    );
+  }
   if (rec.status !== 'ready' || !rec.cloudinaryPublicId) {
     throw ApiError.badRequest('Recording media is not available for playback');
   }
@@ -388,7 +447,7 @@ export async function deleteAdminRecording(actor, recordingId, ipAddress) {
     targetType: 'recording',
     targetId: recordingId,
     targetLabel: rec.title || String(recordingId),
-    metadata: { sizeBytes: rec.sizeBytes },
+    metadata: { sizeBytes: rec.sizeBytes, destination: rec.destination || 'app_storage' },
     ipAddress,
   });
 
@@ -443,7 +502,16 @@ export async function deleteAdminFile(actor, fileId, ipAddress) {
 }
 
 export async function getAdminSystemHealth() {
-  const [livekit, brevo, jobCountsAgg, failedJobs, adminLogs, securityEvents] = await Promise.all([
+  const [
+    livekit,
+    brevo,
+    jobCountsAgg,
+    failedJobs,
+    failedRecordings,
+    driveConnectedUsers,
+    adminLogs,
+    securityEvents,
+  ] = await Promise.all([
     checkLiveKitHealth(),
     verifyBrevoConnection(),
     BackgroundJob.aggregate([{ $group: { _id: '$status', count: { $sum: 1 } } }]),
@@ -451,6 +519,13 @@ export async function getAdminSystemHealth() {
       .select('type attempts lastError updatedAt')
       .sort({ updatedAt: -1 })
       .limit(15),
+    Recording.find({
+      $or: [{ status: 'failed' }, { uploadStatus: { $in: ['failed', 'action_required'] } }],
+    })
+      .select('title destination uploadStatus uploadError updatedAt')
+      .sort({ updatedAt: -1 })
+      .limit(15),
+    User.countDocuments({ 'integrations.googleDrive.connected': true }),
     AdminAuditLog.find().sort({ createdAt: -1 }).limit(30),
     MeetingAuditEvent.find({
       action: {
@@ -469,33 +544,125 @@ export async function getAdminSystemHealth() {
 
   const io = getSocketIO();
   const jobCounts = Object.fromEntries(jobCountsAgg.map((j) => [j._id, j.count]));
+  const driveConfigured = isGoogleDriveConfigured();
+  const cloudinaryConfigured = isCloudinaryConfigured();
+  const egressConfigured = isEgressS3Configured();
+  const failedJobsCount = jobCounts.failed || 0;
+  const failedRecsCount = failedRecordings.length;
+
+  const services = [
+    {
+      id: 'api',
+      name: 'Backend API',
+      state: 'operational',
+      detail: `Uptime ${Math.round(process.uptime())}s · RSS ${Math.round(
+        process.memoryUsage().rss / 1024 / 1024
+      )} MB`,
+    },
+    {
+      id: 'mongodb',
+      name: 'MongoDB Atlas',
+      state: mongoose.connection.readyState === 1 ? 'operational' : 'unavailable',
+      detail: mongoose.connection.readyState === 1 ? 'Connected' : 'Disconnected',
+    },
+    {
+      id: 'socketIo',
+      name: 'Socket.IO',
+      state: io ? 'operational' : 'unavailable',
+      detail: `${io?.engine?.clientsCount || 0} connected client(s)`,
+    },
+    {
+      id: 'livekit',
+      name: 'LiveKit Cloud',
+      state: livekit.reachable ? 'operational' : livekit.configured ? 'degraded' : 'unavailable',
+      detail: livekit.reachable
+        ? `${livekit.activeRoomsCount} active SFU room(s)`
+        : livekit.error || 'Credentials not configured',
+    },
+    {
+      id: 'googleDrive',
+      name: 'Google Drive OAuth',
+      state: driveConfigured ? 'operational' : 'unavailable',
+      detail: driveConfigured
+        ? `${driveConnectedUsers} user account(s) connected`
+        : 'Set GOOGLE_CLIENT_* env vars to enable OAuth',
+    },
+    {
+      id: 'brevo',
+      name: 'Brevo Email',
+      state: brevo.reachable ? 'operational' : brevo.configured ? 'degraded' : 'unavailable',
+      detail: brevo.configured ? `${brevo.host}:${brevo.port}` : 'Set BREVO_SMTP_* env vars',
+    },
+    {
+      id: 'jobs',
+      name: 'Background Jobs',
+      state: failedJobsCount > 0 ? 'degraded' : 'operational',
+      detail: `${jobCounts.pending || 0} pending · ${jobCounts.completed || 0} completed · ${failedJobsCount} failed`,
+    },
+    {
+      id: 'recordingProcessing',
+      name: 'Recording Processing',
+      state:
+        failedRecsCount > 0
+          ? 'degraded'
+          : driveConfigured || cloudinaryConfigured || egressConfigured
+            ? 'operational'
+            : 'unavailable',
+      detail:
+        failedRecsCount > 0
+          ? `${failedRecsCount} failed/incomplete upload(s)`
+          : egressConfigured
+            ? 'Cloud Egress + client capture available'
+            : 'Client capture + Drive/Cloudinary destinations active',
+    },
+  ];
 
   return {
     api: {
       status: 'healthy',
+      state: 'operational',
       uptimeSec: Math.round(process.uptime()),
       memoryMb: Math.round(process.memoryUsage().rss / 1024 / 1024),
       nodeVersion: process.version,
     },
     mongodb: {
       status: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
+      state: mongoose.connection.readyState === 1 ? 'operational' : 'unavailable',
     },
     socketIo: {
       status: io ? 'active' : 'inactive',
+      state: io ? 'operational' : 'unavailable',
       connectedClients: io?.engine?.clientsCount || 0,
     },
     livekit,
+    googleDrive: {
+      configured: driveConfigured,
+      state: driveConfigured ? 'operational' : 'unavailable',
+      connectedAccounts: driveConnectedUsers,
+    },
     brevo,
     cloudinary: {
-      configured: isCloudinaryConfigured(),
+      configured: cloudinaryConfigured,
+      state: cloudinaryConfigured ? 'operational' : 'unavailable',
     },
     jobs: {
       pending: jobCounts.pending || 0,
       processing: jobCounts.processing || 0,
       completed: jobCounts.completed || 0,
-      failed: jobCounts.failed || 0,
+      failed: failedJobsCount,
       recentErrors: failedJobs,
     },
+    recordingProcessing: {
+      state:
+        failedRecsCount > 0
+          ? 'degraded'
+          : driveConfigured || cloudinaryConfigured || egressConfigured
+            ? 'operational'
+            : 'unavailable',
+      failedUploads: failedRecsCount,
+      recentFailures: failedRecordings,
+    },
+    services,
     adminAuditLogs: adminLogs,
     securityEvents,
   };

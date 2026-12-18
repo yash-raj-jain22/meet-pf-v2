@@ -20,6 +20,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge, Card } from '@/components/ui/surfaces';
 import { formatDuration } from '@/lib/utils';
+import { PersonalNotesPanel } from '@/components/meeting/PersonalNotesPanel';
 
 export function MeetingSummaryPage() {
   const { code } = useParams();
@@ -253,37 +254,61 @@ export function MeetingSummaryPage() {
                       {recordings.map((rec) => (
                         <div
                           key={rec._id}
-                          className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] p-3 text-sm"
+                          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] p-3 text-sm"
                         >
-                          <div>
-                            <div className="font-medium">{rec.title || 'Meeting Recording'}</div>
+                          <div className="space-y-0.5 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-medium truncate">{rec.title || 'Meeting Recording'}</span>
+                              <Badge variant={rec.destination === 'google_drive' ? 'accent' : 'default'}>
+                                {rec.destination === 'google_drive' ? 'Google Drive' : 'App Storage'}
+                              </Badge>
+                              {rec.uploadStatus && rec.uploadStatus !== 'completed' && (
+                                <Badge variant={rec.uploadStatus === 'failed' ? 'danger' : 'warning'}>
+                                  {rec.uploadStatus}
+                                </Badge>
+                              )}
+                            </div>
                             <div className="text-xs text-[var(--text-muted)]">
                               {rec.mode} · {rec.status} · {formatDuration(rec.durationSec)}
+                              {rec.destinationFolderName ? ` · Folder: ${rec.destinationFolderName}` : ''}
                             </div>
                           </div>
-                          {rec.status === 'ready' && (
-                            <div className="flex gap-1.5">
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                onClick={() => handleRecordingAccess(rec._id, false)}
-                              >
-                                <Play className="h-3.5 w-3.5" />
-                                Play
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => handleRecordingAccess(rec._id, true)}
-                              >
-                                <Download className="h-3.5 w-3.5" />
-                              </Button>
-                            </div>
-                          )}
+                          <div className="flex items-center gap-1.5">
+                            {rec.uploadStatus === 'completed' && (
+                              <>
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  onClick={() => handleRecordingAccess(rec._id, false)}
+                                >
+                                  <Play className="h-3.5 w-3.5" />
+                                  Play
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => handleRecordingAccess(rec._id, true)}
+                                >
+                                  <Download className="h-3.5 w-3.5" />
+                                </Button>
+                              </>
+                            )}
+                            {rec.driveWebViewLink && (
+                              <a href={rec.driveWebViewLink} target="_blank" rel="noreferrer">
+                                <Button size="sm" variant="outline">
+                                  Drive
+                                </Button>
+                              </a>
+                            )}
+                          </div>
                         </div>
                       ))}
                     </div>
                   )}
+                </Card>
+
+                <Card id="notes" className="p-5">
+                  <PersonalNotesPanel meetingCode={code} />
                 </Card>
               </div>
 

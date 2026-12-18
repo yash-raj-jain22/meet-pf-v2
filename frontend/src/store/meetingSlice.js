@@ -44,7 +44,18 @@ const meetingSlice = createSlice({
         return true;
       });
       state.waitingRoom = s.waitingRoom || [];
-      state.messages = s.messages || [];
+      const unsentLocal = state.messages.filter(
+        (m) => m.deliveryStatus === 'failed' || m.deliveryStatus === 'sending'
+      );
+      const merged = (s.messages || []).map((m) => ({ ...m, deliveryStatus: 'sent' }));
+      for (const localMsg of unsentLocal) {
+        if (!merged.some((m) => m.clientMessageId === localMsg.clientMessageId)) {
+          merged.push(localMsg);
+        }
+      }
+      state.messages = merged.sort(
+        (a, b) => (a.seq || Number.MAX_SAFE_INTEGER) - (b.seq || Number.MAX_SAFE_INTEGER)
+      );
       state.polls = s.polls || [];
       state.questions = s.questions || [];
       state.breakoutRooms = s.breakoutRooms || [];

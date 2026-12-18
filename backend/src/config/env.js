@@ -59,6 +59,14 @@ export const env = {
     apiKey: process.env.CLOUDINARY_API_KEY || '',
     apiSecret: process.env.CLOUDINARY_API_SECRET || '',
   },
+  googleDrive: {
+    clientId: process.env.GOOGLE_CLIENT_ID || '',
+    clientSecret: process.env.GOOGLE_CLIENT_SECRET || '',
+    redirectUri: process.env.GOOGLE_REDIRECT_URI || '',
+    tokenEncryptionKey:
+      process.env.GOOGLE_TOKEN_ENCRYPTION_KEY ||
+      resolveSecret('TOTP_ENCRYPTION_KEY', 'google-drive-aes-key'),
+  },
   brevo: {
     smtpHost: process.env.BREVO_SMTP_HOST || 'smtp-relay.brevo.com',
     smtpPort: Number(process.env.BREVO_SMTP_PORT || 587),
@@ -94,6 +102,14 @@ export function isEgressS3Configured() {
 
 export function isCloudinaryConfigured() {
   return Boolean(env.cloudinary.cloudName && env.cloudinary.apiKey && env.cloudinary.apiSecret);
+}
+
+export function isGoogleDriveConfigured() {
+  return Boolean(
+    env.googleDrive.clientId &&
+      env.googleDrive.clientSecret &&
+      env.googleDrive.redirectUri
+  );
 }
 
 export function isBrevoConfigured() {

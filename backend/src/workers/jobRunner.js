@@ -10,8 +10,18 @@ import {
 } from '../database/models/index.js';
 import { generateTranscriptSummary } from '../services/aiSummaryService.js';
 import { deleteCloudinaryAsset, uploadRemoteFileToCloudinary } from '../services/cloudinaryService.js';
-import { buildMeetingReminderEmail, sendEmail } from '../services/emailService.js';
-import { claimNextJob, completeJob, failJob } from '../services/jobQueueService.js';
+import {
+  buildMeetingReminderEmail,
+  buildRecordingReadyEmail,
+  buildRecordingUploadFailedEmail,
+  sendEmail,
+} from '../services/emailService.js';
+import {
+  deleteDriveFile,
+  getSafeDriveSummary,
+  streamRemoteUrlToGoogleDrive,
+} from '../services/googleDriveService.js';
+import { claimNextJob, completeJob, enqueueJob, failJob } from '../services/jobQueueService.js';
 import { createNotification } from '../services/notificationService.js';
 
 async function executeJob(job) {
@@ -29,66 +39,209 @@ async function executeJob(job) {
       if (!host) return { skipped: true };
 
       const joinUrl = `${env.frontendUrl}/join/${scheduled.meetingCode}`;
-      const recipients = [
-        host.email,
-        ...scheduled.invitees.map((i) => i.email),
-      ].filter(Boolean);
+      const reminderKey = `reminder:${scheduled._id}:${scheduled.startTime.getTime()}`;
+      const inviteeEmails = [...new Set(scheduled.invitees.map((i) => i.email).filter(Boolean))];
+      const inviteeUsers = inviteeEmails.length
+        ? await User.find({ email: { $in: inviteeEmails } }).select('email preferences.notifications')
+        : [];
+      const inviteeUserMap = new Map(inviteeUsers.map((u) => [u.email.toLowerCase(), u]));
 
-      const uniqueRecipients = [...new Set(recipients)];
-      for (const email of uniqueRecipients) {
-        const msg = buildMeetingReminderEmail({
-          title: scheduled.title,
-          hostName: host.name,
-          meetingCode: scheduled.meetingCode,
-          startTime: scheduled.startTime,
-          durationMinutes: scheduled.durationMinutes,
-          timezone: scheduled.timezone,
-          joinUrl,
-          description: scheduled.description,
-        });
-        await sendEmail({ to: email, ...msg });
+      let sentCount = 0;
+      const recipients = [
+        { email: host.email, user: host },
+        ...inviteeEmails
+          .filter((e) => e.toLowerCase() !== host.email.toLowerCase())
+          .map((email) => ({ email, user: inviteeUserMap.get(email.toLowerCase()) || null })),
+      ];
+
+      for (const recipient of recipients) {
+        const prefs = recipient.user?.preferences?.notifications;
+        const allowEmail =
+          prefs === undefined ||
+          (prefs.emailEnabled !== false && prefs.meetingRemindersEnabled !== false);
+        if (allowEmail) {
+          const msg = buildMeetingReminderEmail({
+            title: scheduled.title,
+            hostName: host.name,
+            meetingCode: scheduled.meetingCode,
+            startTime: scheduled.startTime,
+            durationMinutes: scheduled.durationMinutes,
+            timezone: scheduled.timezone,
+            joinUrl,
+            description: scheduled.description,
+          });
+          await sendEmail({ to: recipient.email, ...msg });
+          sentCount += 1;
+        }
+
+        if (
+          recipient.user &&
+          recipient.user.preferences?.notifications?.meetingRemindersEnabled !== false
+        ) {
+          await createNotification({
+            userId: recipient.user._id,
+            type: 'meeting_reminder',
+            title: `Upcoming meeting: ${scheduled.title}`,
+            body: `Starts soon at ${scheduled.startTime.toISOString()}`,
+            link: `/join/${scheduled.meetingCode}`,
+            dedupeKey: `${reminderKey}:${recipient.user._id}`,
+          }).catch(() => {});
+        }
       }
 
-      await createNotification({
-        userId: host._id,
-        type: 'meeting_reminder',
-        title: `Upcoming meeting: ${scheduled.title}`,
-        body: `Starts soon at ${scheduled.startTime.toISOString()}`,
-        link: `/join/${scheduled.meetingCode}`,
-      });
-
-      return { sentCount: uniqueRecipients.length };
+      return { sentCount };
     }
 
     case JOB_TYPE.PROCESS_RECORDING: {
-      const rec = await Recording.findById(job.payload.recordingId);
+      const rec = await Recording.findById(job.payload.recordingId).select('+sourceFileUrl');
       if (!rec) return { skipped: true };
-      const location = job.payload.location;
 
-      if (location && isCloudinaryConfigured() && rec.sizeBytes < 95 * 1024 * 1024) {
-        const uploaded = await uploadRemoteFileToCloudinary({
-          url: location,
-          folder: `meridian/recordings/${rec.meetingId}`,
-          publicId: String(rec._id),
-          resourceType: 'video',
-          deliveryType: 'authenticated',
-        });
-        rec.cloudinaryPublicId = uploaded.public_id;
-        rec.resourceType = 'video';
-        rec.deliveryType = 'authenticated';
+      const [meeting, hostUser] = await Promise.all([
+        Meeting.findById(rec.meetingId),
+        User.findById(rec.startedByUserId),
+      ]);
+      const location = job.payload.location || rec.sourceFileUrl;
+
+      rec.processingStatus = RECORDING_STATUS.READY;
+
+      if (rec.destination === 'google_drive') {
+        // Idempotency: do not upload a duplicate file if Drive ID was already recorded
+        if (rec.driveFileId) {
+          rec.status = RECORDING_STATUS.READY;
+          rec.uploadStatus = 'completed';
+          rec.uploadProgress = 100;
+          await rec.save();
+          return { recordingId: rec._id, status: rec.status, deduplicated: true };
+        }
+
+        const driveSummary = getSafeDriveSummary(hostUser);
+        if (!driveSummary.connected) {
+          rec.uploadStatus = 'action_required';
+          rec.uploadError =
+            'Google Drive is disconnected or authorization was revoked. Reconnect Google Drive and click Retry Upload.';
+          rec.status = RECORDING_STATUS.FAILED;
+          await rec.save();
+
+          await createNotification({
+            userId: rec.startedByUserId,
+            type: 'drive_alert',
+            title: 'Action required: Reconnect Google Drive',
+            body: rec.uploadError,
+            link: '/recordings',
+            dedupeKey: `drive-action:${rec._id}`,
+          }).catch(() => {});
+
+          return { recordingId: rec._id, uploadStatus: 'action_required' };
+        }
+
+        if (!location) {
+          throw new Error('No source recording URL available to transfer to Google Drive');
+        }
+
+        rec.uploadStatus = 'uploading';
+        rec.uploadAttempts = (rec.uploadAttempts || 0) + 1;
+        await rec.save();
+
+        try {
+          const uploaded = await streamRemoteUrlToGoogleDrive({
+            userId: rec.startedByUserId,
+            sourceUrl: location,
+            fileName: `${rec.title || meeting?.title || 'Recording'}.${rec.format || 'mp4'}`,
+            mimeType: rec.mode === 'audio_only' ? 'audio/ogg' : 'video/mp4',
+            folderId: rec.destinationFolderId || driveSummary.selectedFolderId,
+          });
+
+          rec.driveFileId = uploaded.id;
+          rec.driveWebViewLink = uploaded.webViewLink;
+          if (uploaded.sizeBytes > 0) rec.sizeBytes = uploaded.sizeBytes;
+          rec.uploadStatus = 'completed';
+          rec.uploadProgress = 100;
+          rec.uploadError = '';
+          rec.status = RECORDING_STATUS.READY;
+          await rec.save();
+        } catch (err) {
+          rec.uploadStatus = 'failed';
+          rec.uploadError = err.message;
+          rec.status = RECORDING_STATUS.FAILED;
+          await rec.save();
+
+          if (job.attempts >= job.maxAttempts) {
+            await createNotification({
+              userId: rec.startedByUserId,
+              type: 'upload_failed',
+              title: 'Google Drive upload failed',
+              body: err.message,
+              link: '/recordings',
+              dedupeKey: `drive-upload-fail:${rec._id}`,
+            }).catch(() => {});
+
+            if (hostUser?.email && hostUser.preferences?.notifications?.emailEnabled !== false) {
+              const failMsg = buildRecordingUploadFailedEmail({
+                name: hostUser.name,
+                meetingTitle: meeting?.title || 'Meeting',
+                recordingTitle: rec.title,
+                errorMessage: err.message,
+                recordingsUrl: `${env.frontendUrl}/recordings`,
+              });
+              await enqueueJob({
+                type: JOB_TYPE.SEND_EMAIL,
+                payload: { to: hostUser.email, ...failMsg },
+              }).catch(() => {});
+            }
+          }
+          throw err;
+        }
+      } else {
+        // Explicit app_storage destination only (never silent fallback for Drive!)
+        if (location && isCloudinaryConfigured() && rec.sizeBytes < 95 * 1024 * 1024) {
+          rec.uploadStatus = 'uploading';
+          await rec.save();
+          const uploaded = await uploadRemoteFileToCloudinary({
+            url: location,
+            folder: `meridian/recordings/${rec.meetingId}`,
+            publicId: String(rec._id),
+            resourceType: 'video',
+            deliveryType: 'authenticated',
+          });
+          rec.cloudinaryPublicId = uploaded.public_id;
+          rec.resourceType = 'video';
+          rec.deliveryType = 'authenticated';
+        }
+        rec.uploadStatus = 'completed';
+        rec.uploadProgress = 100;
+        rec.status = RECORDING_STATUS.READY;
+        await rec.save();
       }
-
-      rec.status = RECORDING_STATUS.READY;
-      await rec.save();
 
       await createNotification({
         userId: rec.startedByUserId,
         type: 'recording_ready',
         title: 'Meeting recording is ready',
-        body: rec.title || 'Your recording finished processing.',
-        link: `/history`,
+        body:
+          rec.destination === 'google_drive'
+            ? `${rec.title || 'Recording'} saved to Google Drive.`
+            : rec.title || 'Your recording finished processing.',
+        link: '/recordings',
+        dedupeKey: `rec-ready:${rec._id}`,
       });
-      return { recordingId: rec._id, status: rec.status };
+
+      if (hostUser?.email && hostUser.preferences?.notifications?.emailEnabled !== false) {
+        const readyMsg = buildRecordingReadyEmail({
+          name: hostUser.name,
+          meetingTitle: meeting?.title || 'Meeting',
+          recordingTitle: rec.title,
+          destination: rec.destination,
+          recordingsUrl: `${env.frontendUrl}/recordings`,
+          driveLink: rec.driveWebViewLink,
+        });
+        await enqueueJob({
+          type: JOB_TYPE.SEND_EMAIL,
+          payload: { to: hostUser.email, ...readyMsg },
+          idempotencyKey: `rec-ready-email:${rec._id}`,
+        }).catch(() => {});
+      }
+
+      return { recordingId: rec._id, status: rec.status, destination: rec.destination };
     }
 
     case JOB_TYPE.GENERATE_AI_SUMMARY: {
@@ -141,12 +294,18 @@ async function executeJob(job) {
     case JOB_TYPE.CLEANUP_EXPIRED: {
       const expired = await Recording.find({ expiresAt: { $lte: new Date() } }).limit(50);
       for (const rec of expired) {
+        if (rec.destination === 'google_drive' && rec.driveFileId) {
+          await deleteDriveFile({
+            userId: rec.startedByUserId,
+            fileId: rec.driveFileId,
+          }).catch(() => {});
+        }
         if (rec.cloudinaryPublicId) {
           await deleteCloudinaryAsset({
             publicId: rec.cloudinaryPublicId,
             resourceType: rec.resourceType || 'video',
             deliveryType: rec.deliveryType || 'authenticated',
-          });
+          }).catch(() => {});
         }
         await rec.deleteOne();
       }

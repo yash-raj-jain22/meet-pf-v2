@@ -15,7 +15,9 @@ import {
   Meeting,
   MeetingAuditEvent,
   MeetingInvitation,
+  MeetingNote,
   MeetingParticipant,
+  MeetingTemplate,
   Poll,
   PollResponse,
   Question,
@@ -24,6 +26,7 @@ import {
   Transcript,
   User,
 } from '../../database/models/index.js';
+import { deleteCloudinaryAsset } from '../../services/cloudinaryService.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { randomToken, sha256 } from '../../utils/crypto.js';
 import { generateMeetingCode, normalizeMeetingCode } from '../../utils/meetingCode.js';
@@ -138,6 +141,12 @@ export async function createMeeting(user, payload = {}) {
     }
   }
 
+  let templateSettings = {};
+  if (payload.templateId) {
+    const tpl = await MeetingTemplate.findOne({ _id: payload.templateId, userId: user._id });
+    if (tpl) templateSettings = tpl.settings || {};
+  }
+
   const meetingCode = isPersonal ? user.personalMeetingCode : await generateUniqueCode();
   const passcodeHash = payload.passcode ? await bcrypt.hash(payload.passcode, 10) : '';
 
@@ -151,20 +160,55 @@ export async function createMeeting(user, payload = {}) {
     livekitRoomName: `meridian-${meetingCode}-${randomToken(3)}`,
     hasPasscode: Boolean(payload.passcode),
     passcodeHash,
-    accessPolicy: payload.accessPolicy || ACCESS_POLICY.OPEN,
-    waitingRoomEnabled: Boolean(payload.waitingRoomEnabled),
-    joinBeforeHost: payload.joinBeforeHost !== undefined ? payload.joinBeforeHost : true,
+    accessPolicy: payload.accessPolicy || templateSettings.accessPolicy || ACCESS_POLICY.OPEN,
+    waitingRoomEnabled:
+      payload.waitingRoomEnabled !== undefined
+        ? Boolean(payload.waitingRoomEnabled)
+        : Boolean(templateSettings.waitingRoomEnabled),
+    joinBeforeHost:
+      payload.joinBeforeHost !== undefined
+        ? payload.joinBeforeHost
+        : templateSettings.joinBeforeHost !== undefined
+          ? templateSettings.joinBeforeHost
+          : true,
     audioPolicy: {
-      muteOnEntry: Boolean(payload.muteOnEntry),
+      muteOnEntry:
+        payload.muteOnEntry !== undefined
+          ? Boolean(payload.muteOnEntry)
+          : Boolean(templateSettings.muteOnEntry),
       allowSelfUnmute: true,
     },
     videoPolicy: {
       allowVideo: true,
-      defaultVideoOn: payload.defaultVideoOn !== undefined ? payload.defaultVideoOn : true,
+      defaultVideoOn:
+        payload.defaultVideoOn !== undefined
+          ? payload.defaultVideoOn
+          : templateSettings.defaultVideoOn !== undefined
+            ? templateSettings.defaultVideoOn
+            : true,
       defaultQuality: user.preferences?.video?.defaultQuality || 'auto',
     },
     screenSharePolicy: {
-      mode: payload.screenShareMode || SCREEN_SHARE_POLICY.EVERYONE,
+      mode:
+        payload.screenShareMode ||
+        templateSettings.screenShareMode ||
+        SCREEN_SHARE_POLICY.EVERYONE,
+    },
+    chatPolicy: {
+      enabled:
+        payload.chatEnabled !== undefined
+          ? payload.chatEnabled
+          : templateSettings.chatEnabled !== undefined
+            ? templateSettings.chatEnabled
+            : true,
+      allowPrivate:
+        payload.allowPrivateChat !== undefined
+          ? payload.allowPrivateChat
+          : templateSettings.allowPrivateChat !== undefined
+            ? templateSettings.allowPrivateChat
+            : true,
+      allowAttachments: true,
+      announcementsOnly: false,
     },
     expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
   });
@@ -803,7 +847,84 @@ export async function getAuthoritativeMeetingState(meeting, participant, isModer
   };
 }
 
-export async function getUserMeetingHistory(userId, search = '') {
+export async function purgeMeetingRecords(meeting) {
+  if (meeting.status === MEETING_STATUS.LIVE) {
+    await deleteLiveKitRoom(meeting.livekitRoomName).catch(() => {});
+  }
+
+  const appRecordings = await Recording.find({
+    meetingId: meeting._id,
+    cloudinaryPublicId: { $ne: '' },
+  }).select('cloudinaryPublicId resourceType deliveryType');
+
+  await Promise.all(
+    appRecordings.map((rec) =>
+      deleteCloudinaryAsset({
+        publicId: rec.cloudinaryPublicId,
+        resourceType: rec.resourceType || 'video',
+        deliveryType: rec.deliveryType || 'authenticated',
+      }).catch(() => {})
+    )
+  );
+
+  await Promise.all([
+    MeetingParticipant.deleteMany({ meetingId: meeting._id }),
+    MeetingInvitation.deleteMany({ meetingId: meeting._id }),
+    ChatMessage.deleteMany({ meetingId: meeting._id }),
+    Poll.deleteMany({ meetingId: meeting._id }),
+    PollResponse.deleteMany({ meetingId: meeting._id }),
+    Question.deleteMany({ meetingId: meeting._id }),
+    BreakoutRoom.deleteMany({ meetingId: meeting._id }),
+    Transcript.deleteMany({ meetingId: meeting._id }),
+    Recording.deleteMany({ meetingId: meeting._id }),
+    MeetingNote.deleteMany({ meetingId: meeting._id }),
+    MeetingAuditEvent.deleteMany({ meetingId: meeting._id }),
+    meeting.deleteOne(),
+  ]);
+}
+
+export async function archiveMeetingForUser(rawCode, userId, archived = true) {
+  const code = normalizeMeetingCode(rawCode);
+  const meeting = await Meeting.findOne({ meetingCode: code }).sort({ createdAt: -1 });
+  if (!meeting) throw ApiError.notFound('Meeting not found');
+
+  const isHost = sameId(meeting.hostId, userId);
+  const participated = await MeetingParticipant.exists({ meetingId: meeting._id, userId });
+  if (!isHost && !participated) {
+    throw ApiError.forbidden('You cannot modify this meeting record');
+  }
+
+  await Meeting.updateOne(
+    { _id: meeting._id },
+    archived
+      ? { $addToSet: { archivedByUserIds: userId } }
+      : { $pull: { archivedByUserIds: userId } }
+  );
+
+  return { archived };
+}
+
+export async function deleteUserMeetingRecord(rawCode, userId) {
+  const code = normalizeMeetingCode(rawCode);
+  const meeting = await Meeting.findOne({ meetingCode: code }).sort({ createdAt: -1 });
+  if (!meeting) throw ApiError.notFound('Meeting not found');
+
+  if (!sameId(meeting.hostId, userId)) {
+    throw ApiError.forbidden('Only the meeting host can delete this meeting record');
+  }
+  if (meeting.status === MEETING_STATUS.LIVE) {
+    throw ApiError.badRequest('End the active meeting before deleting its record');
+  }
+
+  await purgeMeetingRecords(meeting);
+  return { deleted: true };
+}
+
+export async function getUserMeetingHistory(
+  userId,
+  search = '',
+  { includeArchived = false } = {}
+) {
   const participations = await MeetingParticipant.find({ userId })
     .sort({ createdAt: -1 })
     .limit(60)
@@ -812,6 +933,7 @@ export async function getUserMeetingHistory(userId, search = '') {
 
   const query = {
     $or: [{ hostId: userId }, { _id: { $in: joinedIds } }],
+    ...(includeArchived ? {} : { archivedByUserIds: { $ne: userId } }),
     ...(search
       ? {
           $and: [
@@ -832,13 +954,14 @@ export async function getUserMeetingHistory(userId, search = '') {
     .limit(40);
   const meetingIds = meetings.map((m) => m._id);
 
-  const [recordings, transcripts, participantCounts] = await Promise.all([
+  const [recordings, transcripts, participantCounts, userNotes] = await Promise.all([
     Recording.find({ meetingId: { $in: meetingIds } }).select('meetingId status mode durationSec'),
     Transcript.find({ meetingId: { $in: meetingIds } }).select('meetingId aiSummary.status segments'),
     MeetingParticipant.aggregate([
       { $match: { meetingId: { $in: meetingIds } } },
       { $group: { _id: '$meetingId', count: { $sum: 1 } } },
     ]),
+    MeetingNote.find({ meetingId: { $in: meetingIds }, userId }).select('meetingId content'),
   ]);
 
   const recMap = new Map();
@@ -849,6 +972,9 @@ export async function getUserMeetingHistory(userId, search = '') {
   }
   const transMap = new Map(transcripts.map((t) => [String(t.meetingId), t]));
   const countMap = new Map(participantCounts.map((c) => [String(c._id), c.count]));
+  const noteSet = new Set(
+    userNotes.filter((n) => n.content && n.content.trim().length > 0).map((n) => String(n.meetingId))
+  );
 
   return meetings.map((m) => {
     const key = String(m._id);
@@ -867,6 +993,8 @@ export async function getUserMeetingHistory(userId, search = '') {
       host: hostDoc
         ? { id: hostDoc._id, name: hostDoc.name, avatarColor: hostDoc.avatarColor }
         : null,
+      isHost: sameId(hostDoc?._id || m.hostId, userId),
+      isArchived: (m.archivedByUserIds || []).some((id) => sameId(id, userId)),
       createdAt: m.createdAt,
       durationSec: computedDurationSec,
       participantCount: countMap.get(key) || 0,
@@ -874,6 +1002,7 @@ export async function getUserMeetingHistory(userId, search = '') {
       hasRecording: recList.length > 0,
       hasTranscript: Boolean(t && t.segments?.length > 0),
       summaryStatus: t?.aiSummary?.status || 'none',
+      hasPersonalNote: noteSet.has(key),
     };
   });
 }

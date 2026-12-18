@@ -62,9 +62,25 @@ export const getMeetingState = asyncHandler(async (req, res) => {
 export const getMeetingHistory = asyncHandler(async (req, res) => {
   const meetings = await meetingsService.getUserMeetingHistory(
     req.user._id,
-    String(req.query.q || '')
+    String(req.query.q || ''),
+    { includeArchived: req.query.includeArchived === '1' || req.query.includeArchived === 'true' }
   );
   res.json({ ok: true, data: { meetings } });
+});
+
+export const archiveMeeting = asyncHandler(async (req, res) => {
+  const archived = req.body?.archived !== false;
+  const result = await meetingsService.archiveMeetingForUser(
+    req.params.code,
+    req.user._id,
+    archived
+  );
+  res.json({ ok: true, data: result });
+});
+
+export const deleteMeetingRecord = asyncHandler(async (req, res) => {
+  const result = await meetingsService.deleteUserMeetingRecord(req.params.code, req.user._id);
+  res.json({ ok: true, data: result });
 });
 
 export const getAuditEvents = asyncHandler(async (req, res) => {

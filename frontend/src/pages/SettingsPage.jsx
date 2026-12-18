@@ -1,44 +1,81 @@
 import React, { useEffect, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
+  Bell,
   Disc,
+  HardDrive,
   KeyRound,
   Monitor,
   Palette,
-  ShieldCheck,
   Sliders,
   Trash2,
-  Video,
+  UserCircle,
   Volume2,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { authApi, usersApi } from '@/api/endpoints';
+import { authApi, integrationsApi, usersApi } from '@/api/endpoints';
 import { getApiErrorMessage } from '@/api/client';
 import { setUser } from '@/store/authSlice';
 import { setReducedMotion, setThemePreference } from '@/store/themeSlice';
 import { updateMediaPrefs } from '@/store/mediaPrefsSlice';
+import { getInitials } from '@/lib/utils';
 import {
   VIDEO_QUALITY_PRESETS,
   enumerateMediaDevices,
   playSpeakerTestTone,
 } from '@/services/mediaEngine';
 import { AppHeader } from '@/components/layout/AppHeader';
+import { CAPTION_LANGUAGES } from '@/components/meeting/LiveCaptionsBar';
 import { DiagnosticsPanel } from '@/components/meeting/DiagnosticsPanel';
+import { GoogleDriveCard } from '@/components/settings/GoogleDriveCard';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Badge, Card, Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/surfaces';
 
+const AVATAR_SWATCHES = ['#2563EB', '#4F46E5', '#0D9488', '#D97706', '#DC2626', '#7C3AED'];
+
+function normalizeSettingsTab(rawTab) {
+  if (!rawTab) return 'account';
+  if (rawTab === 'audio' || rawTab === 'video' || rawTab === 'diagnostics') return 'audio_video';
+  if (rawTab === 'security') return 'account';
+  if (['account', 'audio_video', 'meeting', 'recording', 'notifications', 'appearance'].includes(rawTab)) {
+    return rawTab;
+  }
+  return 'account';
+}
+
 export function SettingsPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const dispatch = useDispatch();
   const queryClient = useQueryClient();
   const { user } = useSelector((s) => s.auth);
   const theme = useSelector((s) => s.theme);
   const prefs = useSelector((s) => s.mediaPrefs);
 
+  const [activeTab, setActiveTab] = useState(() => normalizeSettingsTab(searchParams.get('tab')));
+
+  useEffect(() => {
+    const raw = searchParams.get('tab');
+    if (raw) {
+      setActiveTab(normalizeSettingsTab(raw));
+    }
+    const driveState = searchParams.get('drive');
+    if (driveState === 'connected') {
+      toast.success('Google Drive connected successfully');
+      queryClient.invalidateQueries({ queryKey: ['google-drive-status'] });
+      queryClient.invalidateQueries({ queryKey: ['google-drive-folders'] });
+    } else if (driveState === 'error') {
+      toast.error(searchParams.get('reason') || 'Google Drive connection failed');
+    }
+  }, [searchParams, queryClient]);
+
   const [name, setName] = useState(user?.name || '');
+  const [avatarUrl, setAvatarUrl] = useState(user?.avatarUrl || '');
+  const [avatarColor, setAvatarColor] = useState(user?.avatarColor || '#2563EB');
   const [devices, setDevices] = useState({ microphones: [], cameras: [], speakers: [] });
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -51,8 +88,10 @@ export function SettingsPage() {
   const [disableCode, setDisableCode] = useState('');
 
   useEffect(() => {
-    if (user?.name) setName(user.name);
-  }, [user?.name]);
+    if (user?.name !== undefined) setName(user.name || '');
+    if (user?.avatarUrl !== undefined) setAvatarUrl(user.avatarUrl || '');
+    if (user?.avatarColor) setAvatarColor(user.avatarColor);
+  }, [user?.name, user?.avatarUrl, user?.avatarColor]);
 
   useEffect(() => {
     enumerateMediaDevices().then(setDevices).catch(() => {});
@@ -61,6 +100,11 @@ export function SettingsPage() {
   const { data: sessionsData } = useQuery({
     queryKey: ['auth-sessions'],
     queryFn: authApi.sessions,
+  });
+
+  const { data: driveStatus } = useQuery({
+    queryKey: ['google-drive-status'],
+    queryFn: integrationsApi.googleDriveStatus,
   });
 
   const savePreferences = async (section, data) => {
@@ -76,7 +120,11 @@ export function SettingsPage() {
   const handleSaveProfile = async (e) => {
     e.preventDefault();
     try {
-      const res = await usersApi.updateProfile({ name });
+      const res = await usersApi.updateProfile({
+        name: name.trim(),
+        avatarUrl: avatarUrl.trim(),
+        avatarColor,
+      });
       dispatch(setUser(res.user));
       toast.success('Profile updated');
     } catch (err) {
@@ -98,6 +146,11 @@ export function SettingsPage() {
   };
 
   const userPrefs = user?.preferences || {};
+  const notifPrefs = {
+    emailEnabled: userPrefs.notifications?.emailEnabled !== false,
+    inAppEnabled: userPrefs.notifications?.inAppEnabled !== false,
+    meetingRemindersEnabled: userPrefs.notifications?.meetingRemindersEnabled !== false,
+  };
 
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)]">
@@ -107,19 +160,26 @@ export function SettingsPage() {
         <div>
           <h1 className="text-2xl font-semibold">Personal Settings</h1>
           <p className="text-sm text-[var(--text-secondary)]">
-            Customize your default audio, video, meeting behavior, appearance, and account security.
+            Manage your account, audio and video devices, meeting defaults, recording destination,
+            notifications, and appearance.
           </p>
         </div>
 
-        <Tabs defaultValue="audio">
+        <Tabs
+          value={activeTab}
+          onValueChange={(nextTab) => {
+            setActiveTab(nextTab);
+            setSearchParams({ tab: nextTab }, { replace: true });
+          }}
+        >
           <TabsList className="flex flex-wrap h-auto gap-1">
-            <TabsTrigger value="audio">
-              <Volume2 className="h-3.5 w-3.5" />
-              Audio
+            <TabsTrigger value="account">
+              <UserCircle className="h-3.5 w-3.5" />
+              Account
             </TabsTrigger>
-            <TabsTrigger value="video">
-              <Video className="h-3.5 w-3.5" />
-              Video
+            <TabsTrigger value="audio_video">
+              <Volume2 className="h-3.5 w-3.5" />
+              Audio & Video
             </TabsTrigger>
             <TabsTrigger value="meeting">
               <Sliders className="h-3.5 w-3.5" />
@@ -129,318 +189,120 @@ export function SettingsPage() {
               <Disc className="h-3.5 w-3.5" />
               Recording
             </TabsTrigger>
+            <TabsTrigger value="notifications">
+              <Bell className="h-3.5 w-3.5" />
+              Notifications
+            </TabsTrigger>
             <TabsTrigger value="appearance">
               <Palette className="h-3.5 w-3.5" />
               Appearance
             </TabsTrigger>
-            <TabsTrigger value="diagnostics">
-              <Activity className="h-3.5 w-3.5" />
-              Diagnostics
-            </TabsTrigger>
-            <TabsTrigger value="security">
-              <ShieldCheck className="h-3.5 w-3.5" />
-              Privacy & Security
-            </TabsTrigger>
           </TabsList>
 
-          {/* AUDIO */}
-          <TabsContent value="audio">
+          {/* 1. ACCOUNT */}
+          <TabsContent value="account" className="space-y-4">
             <Card className="p-6 space-y-4">
-              <h2 className="text-base font-semibold">Audio defaults</h2>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-[var(--text-secondary)]">Microphone</label>
-                  <select
-                    value={prefs.preferredMicId}
-                    onChange={(e) => {
-                      dispatch(updateMediaPrefs({ preferredMicId: e.target.value }));
-                      savePreferences('audio', { preferredMicId: e.target.value });
-                    }}
-                    className="h-10 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-sm"
-                  >
-                    <option value="">System default</option>
-                    {devices.microphones.map((d, i) => (
-                      <option key={d.deviceId || i} value={d.deviceId}>
-                        {d.label || `Microphone ${i + 1}`}
-                      </option>
-                    ))}
-                  </select>
+              <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+                <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-full border border-[var(--border-subtle)] flex items-center justify-center text-base font-semibold text-white"
+                  style={{ backgroundColor: avatarColor }}
+                >
+                  {avatarUrl.trim() ? (
+                    <img
+                      src={avatarUrl.trim()}
+                      alt={name || user?.name || 'Profile'}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    getInitials(name || user?.name || 'U')
+                  )}
                 </div>
-
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-[var(--text-secondary)]">Speakers</label>
-                  <div className="flex gap-2">
-                    <select
-                      value={prefs.preferredSpeakerId}
-                      onChange={(e) => {
-                        dispatch(updateMediaPrefs({ preferredSpeakerId: e.target.value }));
-                        savePreferences('audio', { preferredSpeakerId: e.target.value });
-                      }}
-                      className="h-10 flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-sm"
-                    >
-                      <option value="">System default</option>
-                      {devices.speakers.map((d, i) => (
-                        <option key={d.deviceId || i} value={d.deviceId}>
-                          {d.label || `Speaker ${i + 1}`}
-                        </option>
-                      ))}
-                    </select>
-                    <Button
-                      variant="secondary"
-                      onClick={() => playSpeakerTestTone(prefs.preferredSpeakerId)}
-                    >
-                      Test
-                    </Button>
-                  </div>
-                </div>
-              </div>
-
-              <div className="space-y-3 border-t border-[var(--border-subtle)] pt-4 text-sm">
-                <div className="flex items-center justify-between">
-                  <span>Noise suppression</span>
-                  <Switch
-                    checked={prefs.noiseSuppression}
-                    onCheckedChange={(v) => {
-                      dispatch(updateMediaPrefs({ noiseSuppression: v }));
-                      savePreferences('audio', { noiseSuppression: v });
-                    }}
-                  />
-                </div>
-                <div className="flex items-center justify-between">
-                  <span>Echo cancellation</span>
-                  <Switch
-                    checked={prefs.echoCancellation}
-                    onCheckedChange={(v) => {
-                      dispatch(updateMediaPrefs({ echoCancellation: v }));
-                      savePreferences('audio', { echoCancellation: v });
-                    }}
-                  />
-                </div>
-                <div className="flex items-center justify-between">
-                  <span>Push-to-talk (Spacebar)</span>
-                  <Switch
-                    checked={prefs.pushToTalk}
-                    onCheckedChange={(v) => {
-                      dispatch(updateMediaPrefs({ pushToTalk: v }));
-                      savePreferences('audio', { pushToTalk: v });
-                    }}
-                  />
-                </div>
-              </div>
-            </Card>
-          </TabsContent>
-
-          {/* VIDEO */}
-          <TabsContent value="video">
-            <Card className="p-6 space-y-4">
-              <h2 className="text-base font-semibold">Video defaults</h2>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-[var(--text-secondary)]">Camera</label>
-                  <select
-                    value={prefs.preferredCamId}
-                    onChange={(e) => {
-                      dispatch(updateMediaPrefs({ preferredCamId: e.target.value }));
-                      savePreferences('video', { preferredCameraId: e.target.value });
-                    }}
-                    className="h-10 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-sm"
-                  >
-                    <option value="">System default</option>
-                    {devices.cameras.map((d, i) => (
-                      <option key={d.deviceId || i} value={d.deviceId}>
-                        {d.label || `Camera ${i + 1}`}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-[var(--text-secondary)]">
-                    Default quality
-                  </label>
-                  <select
-                    value={prefs.videoQuality}
-                    onChange={(e) => {
-                      dispatch(updateMediaPrefs({ videoQuality: e.target.value }));
-                      savePreferences('video', { defaultQuality: e.target.value });
-                    }}
-                    className="h-10 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-sm"
-                  >
-                    {Object.values(VIDEO_QUALITY_PRESETS).map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="space-y-3 border-t border-[var(--border-subtle)] pt-4 text-sm">
-                <div className="flex items-center justify-between">
-                  <span>Mirror local camera preview</span>
-                  <Switch
-                    checked={prefs.mirrorVideo}
-                    onCheckedChange={(v) => {
-                      dispatch(updateMediaPrefs({ mirrorVideo: v }));
-                      savePreferences('video', { mirrorVideo: v });
-                    }}
-                  />
-                </div>
-                <div className="flex items-center justify-between">
-                  <span>Bandwidth saver mode</span>
-                  <Switch
-                    checked={prefs.bandwidthSaver}
-                    onCheckedChange={(v) => {
-                      dispatch(updateMediaPrefs({ bandwidthSaver: v }));
-                      savePreferences('video', { bandwidthSaver: v });
-                    }}
-                  />
-                </div>
-              </div>
-            </Card>
-          </TabsContent>
-
-          {/* MEETING */}
-          <TabsContent value="meeting">
-            <Card className="p-6 space-y-4 text-sm">
-              <h2 className="text-base font-semibold">Meeting behavior</h2>
-              <div className="flex items-center justify-between">
-                <span>Join meetings with microphone muted</span>
-                <Switch
-                  checked={prefs.micMuted}
-                  onCheckedChange={(v) => {
-                    dispatch(updateMediaPrefs({ micMuted: v }));
-                    savePreferences('meeting', { muteOnJoin: v });
-                  }}
-                />
-              </div>
-              <div className="flex items-center justify-between">
-                <span>Join meetings with camera off</span>
-                <Switch
-                  checked={prefs.camOff}
-                  onCheckedChange={(v) => {
-                    dispatch(updateMediaPrefs({ camOff: v }));
-                    savePreferences('meeting', { cameraOffOnJoin: v });
-                  }}
-                />
-              </div>
-              <div className="flex items-center justify-between">
-                <span>Enable live captions automatically</span>
-                <Switch
-                  checked={prefs.captionsEnabled}
-                  onCheckedChange={(v) => {
-                    dispatch(updateMediaPrefs({ captionsEnabled: v }));
-                    savePreferences('meeting', { captionsEnabled: v });
-                  }}
-                />
-              </div>
-            </Card>
-          </TabsContent>
-
-          {/* RECORDING */}
-          <TabsContent value="recording">
-            <Card className="p-6 space-y-4 text-sm">
-              <h2 className="text-base font-semibold">Recording preferences</h2>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div className="space-y-1.5">
-                  <label className="text-xs text-[var(--text-secondary)]">Default format</label>
-                  <select
-                    value={userPrefs.recording?.defaultMode || 'video'}
-                    onChange={(e) => savePreferences('recording', { defaultMode: e.target.value })}
-                    className="h-10 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-sm"
-                  >
-                    <option value="video">Video + Audio</option>
-                    <option value="audio_only">Audio only</option>
-                  </select>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="text-xs text-[var(--text-secondary)]">Access control</label>
-                  <select
-                    value={userPrefs.recording?.defaultAccessPolicy || 'host_only'}
-                    onChange={(e) =>
-                      savePreferences('recording', { defaultAccessPolicy: e.target.value })
-                    }
-                    className="h-10 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-sm"
-                  >
-                    <option value="host_only">Host only</option>
-                    <option value="participants">Participants</option>
-                    <option value="invited">Invited attendees</option>
-                  </select>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="text-xs text-[var(--text-secondary)]">Retention (days)</label>
-                  <Input
-                    type="number"
-                    min={1}
-                    max={365}
-                    defaultValue={userPrefs.recording?.retentionDays || 30}
-                    onBlur={(e) =>
-                      savePreferences('recording', { retentionDays: Number(e.target.value) || 30 })
-                    }
-                  />
-                </div>
-              </div>
-            </Card>
-          </TabsContent>
-
-          {/* APPEARANCE */}
-          <TabsContent value="appearance">
-            <Card className="p-6 space-y-4 text-sm">
-              <h2 className="text-base font-semibold">Theme & Motion</h2>
-              <div className="grid grid-cols-3 gap-3">
-                {['light', 'dark', 'system'].map((opt) => (
-                  <button
-                    key={opt}
-                    type="button"
-                    onClick={() => {
-                      dispatch(setThemePreference(opt));
-                      savePreferences('appearance', { theme: opt });
-                    }}
-                    className={`rounded-xl border p-4 text-center capitalize cursor-pointer transition-colors ${
-                      theme.preference === opt
-                        ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] font-semibold'
-                        : 'border-[var(--border-subtle)] hover:bg-[var(--bg-surface-subtle)]'
-                    }`}
-                  >
-                    {opt}
-                  </button>
-                ))}
-              </div>
-              <div className="flex items-center justify-between pt-2">
                 <div>
-                  <div className="font-medium">Reduced motion</div>
-                  <div className="text-xs text-[var(--text-muted)]">
-                    Minimizes interface transitions and reaction motion
+                  <h2 className="text-base font-semibold">Profile details</h2>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    Signed in as <span className="font-medium text-[var(--text-primary)]">{user?.email}</span>
+                  </p>
+                </div>
+              </div>
+
+              <form onSubmit={handleSaveProfile} className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-[var(--text-secondary)]">Display name</label>
+                    <Input
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder="Display name"
+                      required
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-[var(--text-secondary)]">
+                      Profile picture URL (optional)
+                    </label>
+                    <Input
+                      type="url"
+                      value={avatarUrl}
+                      onChange={(e) => setAvatarUrl(e.target.value)}
+                      placeholder="https://example.com/photo.jpg"
+                    />
                   </div>
                 </div>
-                <Switch
-                  checked={theme.reducedMotion}
-                  onCheckedChange={(v) => {
-                    dispatch(setReducedMotion(v));
-                    savePreferences('appearance', { reducedMotion: v });
-                  }}
-                />
-              </div>
-            </Card>
-          </TabsContent>
 
-          {/* SECURITY */}
-          <TabsContent value="security" className="space-y-4">
-            <Card className="p-6 space-y-4">
-              <h2 className="text-base font-semibold">Profile</h2>
-              <form onSubmit={handleSaveProfile} className="flex flex-col sm:flex-row gap-3">
-                <Input
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Display name"
-                  className="flex-1"
-                />
-                <Button type="submit">Save profile</Button>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs text-[var(--text-secondary)]">Avatar accent:</span>
+                    {AVATAR_SWATCHES.map((swatch) => (
+                      <button
+                        key={swatch}
+                        type="button"
+                        aria-label={`Color ${swatch}`}
+                        onClick={() => setAvatarColor(swatch)}
+                        className={`h-5 w-5 rounded-full cursor-pointer transition-transform ${
+                          avatarColor === swatch ? 'ring-2 ring-offset-2 ring-[var(--accent-primary)] scale-110' : ''
+                        }`}
+                        style={{ backgroundColor: swatch }}
+                      />
+                    ))}
+                  </div>
+                  <Button type="submit">Save profile</Button>
+                </div>
               </form>
             </Card>
 
+            {/* Connected Accounts Summary */}
+            <Card className="p-6 space-y-3">
+              <h2 className="text-base font-semibold">Connected accounts</h2>
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] p-3.5 text-sm">
+                <div className="flex items-center gap-3">
+                  <HardDrive className="h-4 w-4 text-[var(--accent-primary)]" />
+                  <div>
+                    <div className="font-medium flex items-center gap-2">
+                      Google Drive
+                      <Badge variant={driveStatus?.connected ? 'success' : 'default'}>
+                        {driveStatus?.connected ? 'Connected' : 'Not connected'}
+                      </Badge>
+                    </div>
+                    <div className="text-xs text-[var(--text-muted)]">
+                      {driveStatus?.connected
+                        ? `Connected as ${driveStatus.email} (folder: ${driveStatus.selectedFolderName || 'My Drive'})`
+                        : 'Connect Google Drive to save recordings directly into your personal Drive.'}
+                    </div>
+                  </div>
+                </div>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    setActiveTab('recording');
+                    setSearchParams({ tab: 'recording' }, { replace: true });
+                  }}
+                >
+                  Manage in Recording
+                </Button>
+              </div>
+            </Card>
+
+            {/* Password, 2FA & Active Sessions */}
             <Card className="p-6 space-y-4">
               <h2 className="text-base font-semibold flex items-center gap-2">
                 <KeyRound className="h-4 w-4 text-[var(--accent-primary)]" />
@@ -519,9 +381,7 @@ export function SettingsPage() {
                                 const res = await authApi.enable2fa(twoFaCode);
                                 setBackupCodes(res.backupCodes);
                                 setTwoFaSetup(null);
-                                dispatch(
-                                  setUser({ ...user, twoFactor: { enabled: true } })
-                                );
+                                dispatch(setUser({ ...user, twoFactor: { enabled: true } }));
                                 toast.success('Two-factor authentication enabled');
                               } catch (err) {
                                 toast.error(getApiErrorMessage(err));
@@ -622,16 +482,429 @@ export function SettingsPage() {
             </Card>
           </TabsContent>
 
-          {/* DIAGNOSTICS */}
-          <TabsContent value="diagnostics">
+          {/* 2. AUDIO & VIDEO */}
+          <TabsContent value="audio_video" className="space-y-4">
+            <Card className="p-6 space-y-4">
+              <h2 className="text-base font-semibold">Audio defaults</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-[var(--text-secondary)]">Microphone</label>
+                  <select
+                    value={prefs.preferredMicId}
+                    onChange={(e) => {
+                      dispatch(updateMediaPrefs({ preferredMicId: e.target.value }));
+                      savePreferences('audio', { preferredMicId: e.target.value });
+                    }}
+                    className="h-10 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-sm"
+                  >
+                    <option value="">System default</option>
+                    {devices.microphones.map((d, i) => (
+                      <option key={d.deviceId || i} value={d.deviceId}>
+                        {d.label || `Microphone ${i + 1}`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-[var(--text-secondary)]">Speakers</label>
+                  <div className="flex gap-2">
+                    <select
+                      value={prefs.preferredSpeakerId}
+                      onChange={(e) => {
+                        dispatch(updateMediaPrefs({ preferredSpeakerId: e.target.value }));
+                        savePreferences('audio', { preferredSpeakerId: e.target.value });
+                      }}
+                      className="h-10 flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-sm"
+                    >
+                      <option value="">System default</option>
+                      {devices.speakers.map((d, i) => (
+                        <option key={d.deviceId || i} value={d.deviceId}>
+                          {d.label || `Speaker ${i + 1}`}
+                        </option>
+                      ))}
+                    </select>
+                    <Button
+                      variant="secondary"
+                      onClick={() => playSpeakerTestTone(prefs.preferredSpeakerId)}
+                    >
+                      Test
+                    </Button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-3 border-t border-[var(--border-subtle)] pt-4 text-sm">
+                <div className="flex items-center justify-between">
+                  <span>Noise suppression</span>
+                  <Switch
+                    checked={prefs.noiseSuppression}
+                    onCheckedChange={(v) => {
+                      dispatch(updateMediaPrefs({ noiseSuppression: v }));
+                      savePreferences('audio', { noiseSuppression: v });
+                    }}
+                  />
+                </div>
+                <div className="flex items-center justify-between">
+                  <span>Echo cancellation</span>
+                  <Switch
+                    checked={prefs.echoCancellation}
+                    onCheckedChange={(v) => {
+                      dispatch(updateMediaPrefs({ echoCancellation: v }));
+                      savePreferences('audio', { echoCancellation: v });
+                    }}
+                  />
+                </div>
+                <div className="flex items-center justify-between">
+                  <span>Automatic gain control</span>
+                  <Switch
+                    checked={prefs.autoGainControl}
+                    onCheckedChange={(v) => {
+                      dispatch(updateMediaPrefs({ autoGainControl: v }));
+                      savePreferences('audio', { autoGainControl: v });
+                    }}
+                  />
+                </div>
+                <div className="flex items-center justify-between">
+                  <span>Push-to-talk (Spacebar)</span>
+                  <Switch
+                    checked={prefs.pushToTalk}
+                    onCheckedChange={(v) => {
+                      dispatch(updateMediaPrefs({ pushToTalk: v }));
+                      savePreferences('audio', { pushToTalk: v });
+                    }}
+                  />
+                </div>
+              </div>
+            </Card>
+
+            <Card className="p-6 space-y-4">
+              <h2 className="text-base font-semibold">Video defaults</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-[var(--text-secondary)]">Camera</label>
+                  <select
+                    value={prefs.preferredCamId}
+                    onChange={(e) => {
+                      dispatch(updateMediaPrefs({ preferredCamId: e.target.value }));
+                      savePreferences('video', { preferredCameraId: e.target.value });
+                    }}
+                    className="h-10 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-sm"
+                  >
+                    <option value="">System default</option>
+                    {devices.cameras.map((d, i) => (
+                      <option key={d.deviceId || i} value={d.deviceId}>
+                        {d.label || `Camera ${i + 1}`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-[var(--text-secondary)]">
+                    Default quality
+                  </label>
+                  <select
+                    value={prefs.videoQuality}
+                    onChange={(e) => {
+                      dispatch(updateMediaPrefs({ videoQuality: e.target.value }));
+                      savePreferences('video', { defaultQuality: e.target.value });
+                    }}
+                    className="h-10 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-sm"
+                  >
+                    {Object.values(VIDEO_QUALITY_PRESETS).map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-[var(--text-secondary)]">
+                    Background effect
+                  </label>
+                  <select
+                    value={prefs.backgroundEffect || 'none'}
+                    onChange={(e) => {
+                      dispatch(updateMediaPrefs({ backgroundEffect: e.target.value }));
+                      savePreferences('video', { backgroundEffect: e.target.value });
+                    }}
+                    className="h-10 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-sm"
+                  >
+                    <option value="none">None</option>
+                    <option value="blur">Background blur</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="space-y-3 border-t border-[var(--border-subtle)] pt-4 text-sm">
+                <div className="flex items-center justify-between">
+                  <span>Mirror local camera preview</span>
+                  <Switch
+                    checked={prefs.mirrorVideo}
+                    onCheckedChange={(v) => {
+                      dispatch(updateMediaPrefs({ mirrorVideo: v }));
+                      savePreferences('video', { mirrorVideo: v });
+                    }}
+                  />
+                </div>
+                <div className="flex items-center justify-between">
+                  <span>Bandwidth saver mode</span>
+                  <Switch
+                    checked={prefs.bandwidthSaver}
+                    onCheckedChange={(v) => {
+                      dispatch(updateMediaPrefs({ bandwidthSaver: v }));
+                      savePreferences('video', { bandwidthSaver: v });
+                    }}
+                  />
+                </div>
+              </div>
+            </Card>
+
             <Card className="p-6 space-y-4">
               <div>
-                <h2 className="text-base font-semibold">Connection & device diagnostics</h2>
+                <h2 className="text-base font-semibold flex items-center gap-2">
+                  <Activity className="h-4 w-4 text-[var(--accent-primary)]" />
+                  Connection & device diagnostics
+                </h2>
                 <p className="text-xs text-[var(--text-secondary)]">
                   Test your selected microphone input level, camera preview, and browser network status.
                 </p>
               </div>
               <DiagnosticsPanel />
+            </Card>
+          </TabsContent>
+
+          {/* 3. MEETING */}
+          <TabsContent value="meeting">
+            <Card className="p-6 space-y-4 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-base font-semibold">Default meeting behavior</h2>
+                <Link to="/schedule" className="text-xs font-medium text-[var(--accent-primary)] hover:underline">
+                  Manage meeting templates →
+                </Link>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-[var(--text-secondary)]">Default layout</label>
+                  <select
+                    value={userPrefs.meeting?.defaultLayout || 'auto'}
+                    onChange={(e) => savePreferences('meeting', { defaultLayout: e.target.value })}
+                    className="h-10 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-sm"
+                  >
+                    <option value="auto">Auto adaptive</option>
+                    <option value="gallery">Gallery grid</option>
+                    <option value="speaker">Active speaker</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-[var(--text-secondary)]">Caption language</label>
+                  <select
+                    value={prefs.captionLanguage || 'en-US'}
+                    onChange={(e) => {
+                      dispatch(updateMediaPrefs({ captionLanguage: e.target.value }));
+                      savePreferences('meeting', { captionLanguage: e.target.value });
+                    }}
+                    className="h-10 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-sm"
+                  >
+                    {CAPTION_LANGUAGES.map((l) => (
+                      <option key={l.code} value={l.code}>
+                        {l.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
+                <div className="flex items-center justify-between">
+                  <span>Join meetings with microphone muted</span>
+                  <Switch
+                    checked={prefs.micMuted}
+                    onCheckedChange={(v) => {
+                      dispatch(updateMediaPrefs({ micMuted: v }));
+                      savePreferences('meeting', { muteOnJoin: v });
+                    }}
+                  />
+                </div>
+                <div className="flex items-center justify-between">
+                  <span>Join meetings with camera off</span>
+                  <Switch
+                    checked={prefs.camOff}
+                    onCheckedChange={(v) => {
+                      dispatch(updateMediaPrefs({ camOff: v }));
+                      savePreferences('meeting', { cameraOffOnJoin: v });
+                    }}
+                  />
+                </div>
+                <div className="flex items-center justify-between">
+                  <span>Enable live captions automatically</span>
+                  <Switch
+                    checked={prefs.captionsEnabled}
+                    onCheckedChange={(v) => {
+                      dispatch(updateMediaPrefs({ captionsEnabled: v }));
+                      savePreferences('meeting', { captionsEnabled: v });
+                    }}
+                  />
+                </div>
+                <div className="flex items-center justify-between">
+                  <span>Participant join chimes</span>
+                  <Switch
+                    checked={userPrefs.meeting?.notificationsSound !== false}
+                    onCheckedChange={(v) => savePreferences('meeting', { notificationsSound: v })}
+                  />
+                </div>
+              </div>
+            </Card>
+          </TabsContent>
+
+          {/* 4. RECORDING */}
+          <TabsContent value="recording" className="space-y-4">
+            <GoogleDriveCard />
+
+            <Card className="p-6 space-y-4 text-sm">
+              <h2 className="text-base font-semibold">Recording preferences</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="space-y-1.5">
+                  <label className="text-xs text-[var(--text-secondary)]">Default format</label>
+                  <select
+                    value={userPrefs.recording?.defaultMode || 'video'}
+                    onChange={(e) => savePreferences('recording', { defaultMode: e.target.value })}
+                    className="h-10 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-sm"
+                  >
+                    <option value="video">Video + Audio</option>
+                    <option value="audio_only">Audio only</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs text-[var(--text-secondary)]">Access control</label>
+                  <select
+                    value={userPrefs.recording?.defaultAccessPolicy || 'host_only'}
+                    onChange={(e) =>
+                      savePreferences('recording', { defaultAccessPolicy: e.target.value })
+                    }
+                    className="h-10 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-sm"
+                  >
+                    <option value="host_only">Host only</option>
+                    <option value="participants">Participants</option>
+                    <option value="invited">Invited attendees</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs text-[var(--text-secondary)]">Retention (days)</label>
+                  <Input
+                    type="number"
+                    min={1}
+                    max={365}
+                    defaultValue={userPrefs.recording?.retentionDays || 30}
+                    onBlur={(e) =>
+                      savePreferences('recording', { retentionDays: Number(e.target.value) || 30 })
+                    }
+                  />
+                </div>
+              </div>
+            </Card>
+          </TabsContent>
+
+          {/* 5. NOTIFICATIONS */}
+          <TabsContent value="notifications">
+            <Card className="p-6 space-y-4 text-sm">
+              <div>
+                <h2 className="text-base font-semibold">Notification preferences</h2>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Control how Meridian alerts you about upcoming meetings, invitations, and ready
+                  recordings. Critical security alerts always remain enabled.
+                </p>
+              </div>
+
+              <div className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <div className="font-medium">Email notifications</div>
+                    <div className="text-xs text-[var(--text-muted)]">
+                      Receive schedule confirmations, reminders, and recording alerts via email.
+                    </div>
+                  </div>
+                  <Switch
+                    checked={notifPrefs.emailEnabled}
+                    onCheckedChange={(v) => savePreferences('notifications', { emailEnabled: v })}
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <div className="font-medium">In-app notifications</div>
+                    <div className="text-xs text-[var(--text-muted)]">
+                      Show real-time alerts and unread badges inside your Notification Center.
+                    </div>
+                  </div>
+                  <Switch
+                    checked={notifPrefs.inAppEnabled}
+                    onCheckedChange={(v) => savePreferences('notifications', { inAppEnabled: v })}
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <div className="font-medium">Meeting reminders</div>
+                    <div className="text-xs text-[var(--text-muted)]">
+                      Send timed reminders ahead of scheduled calls.
+                    </div>
+                  </div>
+                  <Switch
+                    checked={notifPrefs.meetingRemindersEnabled}
+                    onCheckedChange={(v) =>
+                      savePreferences('notifications', { meetingRemindersEnabled: v })
+                    }
+                  />
+                </div>
+              </div>
+            </Card>
+          </TabsContent>
+
+          {/* 6. APPEARANCE */}
+          <TabsContent value="appearance">
+            <Card className="p-6 space-y-4 text-sm">
+              <h2 className="text-base font-semibold">Theme & Motion</h2>
+              <div className="grid grid-cols-3 gap-3">
+                {['light', 'dark', 'system'].map((opt) => (
+                  <button
+                    key={opt}
+                    type="button"
+                    onClick={() => {
+                      dispatch(setThemePreference(opt));
+                      savePreferences('appearance', { theme: opt });
+                    }}
+                    className={`rounded-xl border p-4 text-center capitalize cursor-pointer transition-colors ${
+                      theme.preference === opt
+                        ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] font-semibold'
+                        : 'border-[var(--border-subtle)] hover:bg-[var(--bg-surface-subtle)]'
+                    }`}
+                  >
+                    {opt}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center justify-between pt-2">
+                <div>
+                  <div className="font-medium">Reduced motion</div>
+                  <div className="text-xs text-[var(--text-muted)]">
+                    Minimizes interface transitions and reaction motion
+                  </div>
+                </div>
+                <Switch
+                  checked={theme.reducedMotion}
+                  onCheckedChange={(v) => {
+                    dispatch(setReducedMotion(v));
+                    savePreferences('appearance', { reducedMotion: v });
+                  }}
+                />
+              </div>
             </Card>
           </TabsContent>
         </Tabs>

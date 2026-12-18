@@ -15,6 +15,7 @@ import {
   Shield,
   Sun,
   Trash2,
+  Video,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { authApi, usersApi } from '@/api/endpoints';
@@ -70,9 +71,15 @@ export function AppHeader() {
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
       toast(notification.title, { description: notification.body });
     };
+    const onDriveUpdated = () => {
+      queryClient.invalidateQueries({ queryKey: ['google-drive-status'] });
+      queryClient.invalidateQueries({ queryKey: ['google-drive-folders'] });
+    };
     s.on('notification:new', onNotification);
+    s.on('integrations:google_drive_updated', onDriveUpdated);
     return () => {
       s.off('notification:new', onNotification);
+      s.off('integrations:google_drive_updated', onDriveUpdated);
     };
   }, [user, queryClient]);
 
@@ -148,7 +155,7 @@ export function AppHeader() {
           </Link>
 
           {user && (
-            <nav className="hidden md:flex items-center gap-1" aria-label="Main navigation">
+            <nav className="hidden lg:flex items-center gap-1" aria-label="Main navigation">
               <Link to="/" className={navLinkClass('/')}>
                 Home
               </Link>
@@ -157,6 +164,9 @@ export function AppHeader() {
               </Link>
               <Link to="/history" className={navLinkClass('/history')}>
                 History
+              </Link>
+              <Link to="/recordings" className={navLinkClass('/recordings')}>
+                Recordings
               </Link>
               <Link to="/notifications" className={navLinkClass('/notifications')}>
                 <span className="inline-flex items-center gap-1.5">
@@ -312,15 +322,19 @@ export function AppHeader() {
                     <div className="text-xs text-[var(--text-muted)] truncate">{user.email}</div>
                   </div>
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem onClick={() => navigate('/schedule')} className="md:hidden">
+                  <DropdownMenuItem onClick={() => navigate('/schedule')} className="lg:hidden">
                     <Calendar className="h-4 w-4" />
                     Schedule
                   </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => navigate('/history')} className="md:hidden">
+                  <DropdownMenuItem onClick={() => navigate('/history')} className="lg:hidden">
                     <Clock className="h-4 w-4" />
                     History
                   </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => navigate('/notifications')} className="md:hidden">
+                  <DropdownMenuItem onClick={() => navigate('/recordings')} className="lg:hidden">
+                    <Video className="h-4 w-4" />
+                    Recordings
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => navigate('/notifications')} className="lg:hidden">
                     <Bell className="h-4 w-4" />
                     Notifications
                     {unreadCount > 0 && (

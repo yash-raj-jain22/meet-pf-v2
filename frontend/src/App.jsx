@@ -20,6 +20,7 @@ import { MeetingSummaryPage } from '@/pages/MeetingSummaryPage';
 import { SettingsPage } from '@/pages/SettingsPage';
 import { AdminPage } from '@/pages/AdminPage';
 import { NotificationsPage } from '@/pages/NotificationsPage';
+import { RecordingsPage } from '@/pages/RecordingsPage';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -119,6 +120,14 @@ function AppShell() {
             element={
               <RequireAuth>
                 <HistoryPage />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/recordings"
+            element={
+              <RequireAuth>
+                <RecordingsPage />
               </RequireAuth>
             }
           />

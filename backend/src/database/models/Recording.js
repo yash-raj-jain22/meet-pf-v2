@@ -39,6 +39,64 @@ const recordingSchema = new mongoose.Schema(
       default: RECORDING_STATUS.RECORDING,
       index: true,
     },
+    processingStatus: {
+      type: String,
+      enum: Object.values(RECORDING_STATUS),
+      default: RECORDING_STATUS.RECORDING,
+      index: true,
+    },
+    destination: {
+      type: String,
+      enum: ['google_drive', 'app_storage'],
+      default: 'google_drive',
+      index: true,
+    },
+    destinationFolderId: {
+      type: String,
+      default: '',
+    },
+    destinationFolderName: {
+      type: String,
+      default: '',
+    },
+    uploadStatus: {
+      type: String,
+      enum: ['pending', 'uploading', 'completed', 'failed', 'action_required', 'skipped'],
+      default: 'pending',
+      index: true,
+    },
+    uploadProgress: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 100,
+    },
+    uploadAttempts: {
+      type: Number,
+      default: 0,
+    },
+    uploadError: {
+      type: String,
+      default: '',
+    },
+    sourceFileUrl: {
+      type: String,
+      select: false,
+      default: '',
+    },
+    driveFileId: {
+      type: String,
+      default: '',
+      index: true,
+    },
+    driveWebViewLink: {
+      type: String,
+      default: '',
+    },
+    driveAccountEmail: {
+      type: String,
+      default: '',
+    },
     cloudinaryPublicId: {
       type: String,
       default: '',

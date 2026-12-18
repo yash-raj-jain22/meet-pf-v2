@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Calendar, CalendarPlus, ChevronDown, ChevronUp, Copy, Plus, Trash2, Users } from 'lucide-react';
+import { Calendar, CalendarPlus, ChevronDown, ChevronUp, Copy, Layers, Plus, Trash2, Users } from 'lucide-react';
 import { toast } from 'sonner';
-import { schedulingApi } from '@/api/endpoints';
+import { schedulingApi, templatesApi } from '@/api/endpoints';
 import { getApiErrorMessage } from '@/api/client';
 import { AppHeader } from '@/components/layout/AppHeader';
 import { Button } from '@/components/ui/button';
@@ -36,6 +36,7 @@ function defaultLocalDatetime() {
 
 export function SchedulePage() {
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const editId = searchParams.get('edit');
   const queryClient = useQueryClient();
@@ -59,13 +60,47 @@ export function SchedulePage() {
   const [muteOnEntry, setMuteOnEntry] = useState(false);
   const [defaultVideoOn, setDefaultVideoOn] = useState(true);
   const [screenShareMode, setScreenShareMode] = useState('everyone');
+  const [selectedTemplateId, setSelectedTemplateId] = useState('');
+  const [newTemplateName, setNewTemplateName] = useState('');
 
   const { data: upcomingData } = useQuery({
     queryKey: ['scheduled-upcoming'],
     queryFn: schedulingApi.upcoming,
   });
 
+  const { data: templatesData } = useQuery({
+    queryKey: ['meeting-templates'],
+    queryFn: templatesApi.list,
+  });
+
   const upcoming = upcomingData?.meetings || [];
+  const templates = templatesData?.templates || [];
+
+  const applyTemplate = (tpl) => {
+    if (!tpl?.settings) return;
+    setSelectedTemplateId(tpl._id);
+    setAccessPolicy(tpl.settings.accessPolicy || 'open');
+    setWaitingRoomEnabled(Boolean(tpl.settings.waitingRoomEnabled));
+    setJoinBeforeHost(tpl.settings.joinBeforeHost ?? true);
+    setMuteOnEntry(Boolean(tpl.settings.muteOnEntry));
+    setDefaultVideoOn(tpl.settings.defaultVideoOn ?? true);
+    setScreenShareMode(tpl.settings.screenShareMode || 'everyone');
+    toast.success(`Applied "${tpl.name}" template`);
+  };
+
+  useEffect(() => {
+    const reuse = location.state?.reuseMeeting;
+    if (!reuse || editId) return;
+    setTitle(reuse.title ? `${reuse.title} (Follow-up)` : '');
+    setDescription(reuse.description || '');
+    setAccessPolicy(reuse.accessPolicy || 'open');
+    setWaitingRoomEnabled(Boolean(reuse.waitingRoomEnabled));
+    setJoinBeforeHost(reuse.joinBeforeHost ?? true);
+    setMuteOnEntry(Boolean(reuse.audioPolicy?.muteOnEntry));
+    setDefaultVideoOn(reuse.videoPolicy?.defaultVideoOn ?? true);
+    setScreenShareMode(reuse.screenSharePolicy?.mode || 'everyone');
+    setShowAdvanced(true);
+  }, [location.state, editId]);
 
   useEffect(() => {
     if (!editId || !upcoming.length) return;
@@ -319,6 +354,53 @@ export function SchedulePage() {
                 />
               </div>
 
+              {/* Meeting Templates Quick Picker */}
+              {templates.length > 0 && (
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-[var(--text-secondary)] flex items-center gap-1.5">
+                    <Layers className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+                    Meeting template
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {templates.map((tpl) => (
+                      <div key={tpl._id} className="inline-flex items-center">
+                        <button
+                          type="button"
+                          onClick={() => applyTemplate(tpl)}
+                          title={tpl.description}
+                          className={`rounded-full px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                            selectedTemplateId === tpl._id
+                              ? 'bg-[var(--accent-primary)] text-white'
+                              : 'border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)]'
+                          }`}
+                        >
+                          {tpl.name}
+                        </button>
+                        {!tpl.isDefault && (
+                          <button
+                            type="button"
+                            aria-label={`Delete template ${tpl.name}`}
+                            onClick={async () => {
+                              try {
+                                await templatesApi.remove(tpl._id);
+                                if (selectedTemplateId === tpl._id) setSelectedTemplateId('');
+                                queryClient.invalidateQueries({ queryKey: ['meeting-templates'] });
+                                toast.success('Template deleted');
+                              } catch (err) {
+                                toast.error(getApiErrorMessage(err));
+                              }
+                            }}
+                            className="ml-0.5 rounded-full p-1 text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* Collapsible Advanced Settings */}
               <div className="rounded-xl border border-[var(--border-subtle)] overflow-hidden">
                 <button
@@ -391,6 +473,44 @@ export function SchedulePage() {
                     <div className="flex items-center justify-between text-xs">
                       <span>Camera on by default</span>
                       <Switch checked={defaultVideoOn} onCheckedChange={setDefaultVideoOn} />
+                    </div>
+
+                    <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center gap-2">
+                      <Input
+                        value={newTemplateName}
+                        onChange={(e) => setNewTemplateName(e.target.value)}
+                        placeholder="Save settings as template name..."
+                        className="h-8 flex-1 text-xs"
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        disabled={!newTemplateName.trim()}
+                        onClick={async () => {
+                          try {
+                            const res = await templatesApi.create({
+                              name: newTemplateName.trim(),
+                              settings: {
+                                accessPolicy,
+                                waitingRoomEnabled,
+                                joinBeforeHost,
+                                muteOnEntry,
+                                defaultVideoOn,
+                                screenShareMode,
+                              },
+                            });
+                            setNewTemplateName('');
+                            setSelectedTemplateId(res.template._id);
+                            queryClient.invalidateQueries({ queryKey: ['meeting-templates'] });
+                            toast.success('Template saved');
+                          } catch (err) {
+                            toast.error(getApiErrorMessage(err));
+                          }
+                        }}
+                      >
+                        Save template
+                      </Button>
                     </div>
                   </div>
                 )}

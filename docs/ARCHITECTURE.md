@@ -43,9 +43,11 @@ Meridian follows a **modular monolith backend** paired with a **reactive SPA fro
 1. **No Redis / Single-Broker Socket.IO State Integrity:**
    - All durable room state (chat sequence numbers, polls, Q&A, raised hands, participant roles/permissions, whiteboard strokes, waiting room queue, breakout assignments, recording state) is persisted atomically in **MongoDB** before/during Socket.IO fan-out.
    - Reconnecting clients synchronize cleanly via a deterministic state snapshot endpoint + monotonic `seq` numbers rather than relying on fragile in-memory state.
-2. **LiveKit Egress vs. Cloudinary Recording Storage:**
-   - **Verified SDK Constraint:** LiveKit `EgressClient.startRoomCompositeEgress` pushes `.mp4` / audio files only to S3-compatible / GCS / Azure object storage, not directly to Cloudinary.
-   - **Solution:** Support **LiveKit Cloud Egress -> S3-compatible bucket** (with webhook ingestion + Cloudinary transfer/private signing when within limits, or S3 signed URL delivery for multi-GB files) **AND** an explicit **Host Client-Side Compositor (`MediaRecorder`) -> Direct Signed Chunked Upload to Cloudinary (`type: 'authenticated'`)** fallback when S3 Egress credentials are absent. Large recording payloads never route through Express request bodies.
+2. **Google Drive Primary Recording Storage & Explicit Destination Selection:**
+   - Users connect personal Google accounts via OAuth 2.0 (`drive.file` + `userinfo.email`), storing encrypted tokens at rest (AES-256-GCM) and auto-provisioning/selecting a Drive folder.
+   - Starting a recording always opens `RecordingDestinationModal` (`Save to my Google Drive` | `Save to application storage` if configured | `Do not save`) with **no silent provider fallback**.
+   - LiveKit `EgressClient` uploads to S3-compatible staging -> background worker (`JOB_TYPE.UPLOAD_RECORDING_DRIVE` / `PROCESS_RECORDING`) streams into Google Drive; browser fallback (`ClientMeetingRecorder`) uses one-time Drive resumable upload sessions (`PUT` 4 MB chunks directly to Google) without routing large video payloads through Express.
+   - Cloudinary remains limited to signed private chat attachments (`UploadedFile`) and explicit App Storage recordings.
 3. **Live Captions & Transcription:**
    - **Verified SDK Constraint:** `RoomEvent.TranscriptionReceived` is deprecated in newer `livekit-client` (`2.26.x`); server-side transcription requires an external LiveKit Agent worker.
    - **Solution:** Use browser **Web Speech API (`SpeechRecognition`)** where supported to capture local speaker captions in real time, broadcast via **LiveKit Data / Text Stream + Socket.IO** to all participants (so unsupported browsers still receive everyone else's captions), and persist finalized segments to MongoDB `Transcript` with explicit consent disclosure.
@@ -83,15 +85,17 @@ All schemas enforce strict validation, composite indexes, optimistic timestamps,
 
 | Domain | Endpoints |
 | :--- | :--- |
-| **Health** | `GET /health` (DB, LiveKit config, worker status) |
-| **Auth** | `POST /auth/register` · `POST /auth/login` · `POST /auth/2fa/verify-login` · `POST /auth/logout` · `POST /auth/refresh` · `GET /auth/me` · `POST /auth/2fa/setup` · `POST /auth/2fa/enable` · `POST /auth/2fa/disable` · `PATCH /auth/password` · `GET /auth/sessions` · `DELETE /auth/sessions/:sessionId` |
-| **Users / Settings** | `PATCH /users/profile` · `PATCH /users/preferences` · `GET /users/notifications` · `PATCH /users/notifications/:id/read` |
-| **Meetings** | `POST /meetings` (instant/personal) · `GET /meetings/lookup/:code` (public safe metadata + access requirements) · `GET /meetings/:code` (full authorized detail) · `POST /meetings/:code/join` (validates passcode/lock/block/waiting room, returns participant credential + LiveKit token if admitted or waiting ticket) · `POST /meetings/:code/leave` · `POST /meetings/:code/end` · `PATCH /meetings/:code/controls` (host/cohost policy updates) · `GET /meetings/:code/state` (authoritative recovery snapshot) · `GET /meetings/history` · `GET /meetings/:code/audit` |
-| **Participants / Host** | `GET /meetings/:code/participants` · `POST /meetings/:code/waiting-room/admit` · `POST /meetings/:code/waiting-room/reject` · `POST /meetings/:code/participants/:identity/mute` · `POST /meetings/:code/participants/mute-all` · `PATCH /meetings/:code/participants/:identity/permissions` · `POST /meetings/:code/participants/:identity/role` · `POST /meetings/:code/participants/:identity/remove` · `POST /meetings/:code/transfer-host` |
-| **Scheduling** | `POST /scheduling` · `GET /scheduling/upcoming` · `GET /scheduling/:id` · `PATCH /scheduling/:id` · `DELETE /scheduling/:id` (cancel) · `POST /scheduling/:id/remind` |
-| **Chat & Files** | `GET /meetings/:code/chat` · `POST /meetings/:code/chat` (REST fallback / retry) · `POST /files/sign-upload` (returns Cloudinary signed direct upload params) · `POST /files/confirm` · `GET /files/:id/url` (signed private download URL) |
-| **Activities** | `GET/POST /meetings/:code/polls` · `POST /meetings/:code/polls/:pollId/vote` · `PATCH /meetings/:code/polls/:pollId` · `GET/POST /meetings/:code/qa` · `POST /meetings/:code/qa/:qid/upvote` · `PATCH /meetings/:code/qa/:qid` · `DELETE /meetings/:code/qa/:qid` · `GET/POST /meetings/:code/breakouts` · `PATCH /meetings/:code/breakouts/assign` · `POST /meetings/:code/breakouts/close` · `POST /meetings/:code/breakouts/token` |
-| **Recordings, Transcript & AI** | `POST /meetings/:code/recordings/start` · `POST /meetings/:code/recordings/pause` · `POST /meetings/:code/recordings/resume` · `POST /meetings/:code/recordings/stop` · `POST /meetings/:code/recordings/client-complete` · `GET /meetings/:code/recordings` · `GET /recordings/:id/download` · `GET /meetings/:code/transcript` · `GET /meetings/:code/transcript/export` · `POST /meetings/:code/ai/summary` · `POST /meetings/:code/ai/ask` · `POST /webhooks/livekit` |
+| **Health** | `GET /health` (DB, LiveKit, Google Drive, Brevo, Cloudinary capabilities) |
+| **Auth** | `GET /auth/session` · `POST /auth/register` · `POST /auth/login` · `POST /auth/2fa/verify-login` · `POST /auth/logout` · `POST /auth/refresh` · `GET /auth/me` · `POST /auth/2fa/*` · `PATCH /auth/password` · `GET/DELETE /auth/sessions` |
+| **Users / Settings / Notifications** | `PATCH /users/profile` · `PATCH /users/preferences` · `GET/PATCH/DELETE /users/notifications*` |
+| **Integrations (Google Drive)** | `GET /integrations/google-drive/status` · `POST /integrations/google-drive/connect-url` · `GET /integrations/google-drive/callback` · `GET/POST /integrations/google-drive/folders` · `PATCH /integrations/google-drive/preferences` · `POST /integrations/google-drive/disconnect` |
+| **Meetings / Templates / Notes** | `GET/POST/PATCH/DELETE /templates` · `GET/PUT/DELETE /meetings/:code/notes` · `POST /meetings` · `GET /meetings/lookup/:code` · `POST /meetings/:code/join` · `POST /meetings/:code/leave` · `POST /meetings/:code/end` · `PATCH /meetings/:code/controls` · `GET /meetings/:code/state` · `GET /meetings/history` · `POST /meetings/:code/archive` · `DELETE /meetings/:code` |
+| **Participants / Host** | `POST /meetings/:code/participants/*` (admit, reject, mute, mute-all, permissions, role, remove, transfer-host) |
+| **Scheduling** | `POST /scheduling` · `GET /scheduling/upcoming` · `PATCH/DELETE /scheduling/:id` · `GET /scheduling/:id/ics` |
+| **Chat & Files** | `GET/POST /meetings/:code/chat` · `POST /files/sign-upload` · `POST /files/confirm` · `GET /files/:id/url` |
+| **Activities** | `GET/POST /meetings/:code/polls*` · `GET/POST/PATCH/DELETE /meetings/:code/qa*` · `GET/POST/PATCH /meetings/:code/breakouts*` |
+| **Recordings, Transcript & AI** | `POST /meetings/:code/recordings/*` (capabilities, start, pause, resume, stop, drive-upload-session, client-complete, client-upload-failed) · `GET/PATCH/DELETE/POST /recordings*` (`/stream`, `/download`, `/retry-upload`) · `GET /meetings/:code/transcript*` · `POST /meetings/:code/ai/*` · `POST /webhooks/livekit` |
+| **Owner Admin** | `GET /admin/overview` · `GET /admin/health` · `GET/PATCH/POST /admin/users*` · `GET/DELETE /admin/meetings*` · `GET/DELETE /admin/recordings*` · `GET/DELETE /admin/files*` |
 
 ---
 

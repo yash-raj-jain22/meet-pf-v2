@@ -55,6 +55,26 @@ const userSchema = new mongoose.Schema(
       tokenHash: { type: String, select: false, default: '' },
       expiresAt: { type: Date, select: false, default: null },
     },
+    integrations: {
+      googleDrive: {
+        connected: { type: Boolean, default: false },
+        email: { type: String, default: '' },
+        googleSub: { type: String, default: '' },
+        scope: { type: String, default: '' },
+        refreshTokenEncrypted: { type: String, select: false, default: '' },
+        accessTokenEncrypted: { type: String, select: false, default: '' },
+        tokenExpiresAt: { type: Date, select: false, default: null },
+        selectedFolderId: { type: String, default: 'root' },
+        selectedFolderName: { type: String, default: 'My Drive' },
+        status: {
+          type: String,
+          enum: ['disconnected', 'connected', 'revoked', 'expired'],
+          default: 'disconnected',
+        },
+        lastError: { type: String, default: '' },
+        connectedAt: { type: Date, default: null },
+      },
+    },
     lastActiveAt: {
       type: Date,
       default: Date.now,
@@ -104,6 +124,11 @@ const userSchema = new mongoose.Schema(
         joinNotification: { type: Boolean, default: true },
       },
       recording: {
+        defaultDestination: {
+          type: String,
+          enum: ['google_drive', 'app_storage', 'ask'],
+          default: 'ask',
+        },
         defaultMode: {
           type: String,
           enum: ['video', 'audio_only'],
@@ -116,6 +141,11 @@ const userSchema = new mongoose.Schema(
         },
         retentionDays: { type: Number, default: 30, min: 1, max: 365 },
         autoTranscribe: { type: Boolean, default: true },
+      },
+      notifications: {
+        emailEnabled: { type: Boolean, default: true },
+        inAppEnabled: { type: Boolean, default: true },
+        meetingRemindersEnabled: { type: Boolean, default: true },
       },
       appearance: {
         theme: {
@@ -139,6 +169,18 @@ const userSchema = new mongoose.Schema(
         delete ret.passwordHash;
         if (ret.twoFactor) {
           ret.twoFactor = { enabled: Boolean(ret.twoFactor.enabled) };
+        }
+        if (ret.integrations?.googleDrive) {
+          const gd = ret.integrations.googleDrive;
+          ret.integrations.googleDrive = {
+            connected: Boolean(gd.connected),
+            email: gd.email || '',
+            selectedFolderId: gd.selectedFolderId || 'root',
+            selectedFolderName: gd.selectedFolderName || 'My Drive',
+            status: gd.status || 'disconnected',
+            lastError: gd.lastError || '',
+            connectedAt: gd.connectedAt || null,
+          };
         }
         return ret;
       },

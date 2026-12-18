@@ -219,6 +219,13 @@ export async function applyVideoBackgroundEffect(localVideoTrack, effect, virtua
 
 export async function applyLocalVideoQuality(room, prefs) {
   if (!room?.localParticipant) return null;
+  if (prefs.preferredCamId) {
+    try {
+      await room.switchActiveDevice('videoinput', prefs.preferredCamId);
+    } catch {
+      // Fallback to track.restartTrack below
+    }
+  }
   const pub = room.localParticipant.getTrackPublication(Track.Source.Camera);
   const track = pub?.videoTrack;
   if (!track) return null;
@@ -289,6 +296,13 @@ export function applyRemoteQualityPreferences(room, prefs) {
 
 export async function applyLocalAudioSettings(room, prefs) {
   if (!room?.localParticipant) return;
+  if (prefs.preferredMicId) {
+    try {
+      await room.switchActiveDevice('audioinput', prefs.preferredMicId);
+    } catch {
+      // Fallback to restartTrack
+    }
+  }
   const pub = room.localParticipant.getTrackPublication(Track.Source.Microphone);
   const track = pub?.audioTrack;
   if (track) {

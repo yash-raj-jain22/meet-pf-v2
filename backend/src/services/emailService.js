@@ -311,3 +311,59 @@ export function buildSecurityAlertEmail({ name, eventTitle, eventDetails, timest
     text: `Security alert (${eventTitle}): ${eventDetails} at ${new Date(timestamp).toUTCString()}`,
   };
 }
+
+export function buildRecordingReadyEmail({
+  name,
+  meetingTitle,
+  recordingTitle,
+  destination,
+  recordingsUrl,
+  driveLink = '',
+}) {
+  const destLabel = destination === 'google_drive' ? 'your Google Drive' : 'Meridian application storage';
+  const bodyHtml = `
+    <p style="margin: 0 0 12px;">Hi ${escapeHtml(name || 'there')},</p>
+    <p style="margin: 0 0 12px;">Your recording <strong>${escapeHtml(recordingTitle || meetingTitle)}</strong> from <strong>${escapeHtml(meetingTitle)}</strong> is ready in ${escapeHtml(destLabel)}.</p>
+    ${driveLink ? `<p style="margin: 0;"><a href="${escapeHtml(driveLink)}">Open directly in Google Drive</a></p>` : ''}
+  `;
+
+  return {
+    subject: `Recording ready: ${recordingTitle || meetingTitle}`,
+    html: wrapEmailLayout({
+      eyebrow: 'Recording Ready',
+      title: recordingTitle || meetingTitle,
+      bodyHtml,
+      ctaLabel: 'Open Recordings',
+      ctaUrl: recordingsUrl,
+    }),
+    text: `Your recording "${recordingTitle || meetingTitle}" is ready in ${destLabel}: ${recordingsUrl}`,
+  };
+}
+
+export function buildRecordingUploadFailedEmail({
+  name,
+  meetingTitle,
+  recordingTitle,
+  errorMessage,
+  recordingsUrl,
+}) {
+  const bodyHtml = `
+    <p style="margin: 0 0 12px;">Hi ${escapeHtml(name || 'there')},</p>
+    <p style="margin: 0 0 12px;">We could not finish uploading <strong>${escapeHtml(recordingTitle || meetingTitle)}</strong> to Google Drive.</p>
+    <div style="background: #FEF2F2; color: #991B1B; border-radius: 10px; padding: 10px 14px; font-size: 13px;">
+      ${escapeHtml(errorMessage || 'Upload interrupted')}
+    </div>
+  `;
+
+  return {
+    subject: `Action needed: Recording upload failed (${meetingTitle})`,
+    html: wrapEmailLayout({
+      eyebrow: 'Recording Upload Alert',
+      title: 'Upload requires attention',
+      bodyHtml,
+      ctaLabel: 'Retry in Recordings',
+      ctaUrl: recordingsUrl,
+    }),
+    text: `Upload failed for "${recordingTitle || meetingTitle}": ${errorMessage}. Retry at: ${recordingsUrl}`,
+  };
+}

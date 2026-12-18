@@ -16,3 +16,5 @@ export { BreakoutRoom } from './BreakoutRoom.js';
 export { MeetingAuditEvent } from './MeetingAuditEvent.js';
 export { BackgroundJob } from './BackgroundJob.js';
 export { AdminAuditLog } from './AdminAuditLog.js';
+export { MeetingTemplate } from './MeetingTemplate.js';
+export { MeetingNote } from './MeetingNote.js';

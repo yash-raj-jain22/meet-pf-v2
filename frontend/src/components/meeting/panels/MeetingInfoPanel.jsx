@@ -1,15 +1,17 @@
 import React, { useState } from 'react';
 import { useSelector } from 'react-redux';
-import { Check, Copy, Download, FileText, Link2, Search } from 'lucide-react';
+import { Check, Copy, Download, FileText, Link2, NotebookPen, Search } from 'lucide-react';
 import { toast } from 'sonner';
 import { transcriptsApi } from '@/api/endpoints';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/surfaces';
 import { DiagnosticsPanel } from '@/components/meeting/DiagnosticsPanel';
+import { PersonalNotesPanel } from '@/components/meeting/PersonalNotesPanel';
 import { formatMeetingLink } from '@/lib/utils';
 
 export function MeetingInfoPanel({ meetingCode, meeting, room = null, socketConnected = true }) {
+  const [section, setSection] = useState('details'); // details | notes
   const [copied, setCopied] = useState(false);
   const [transcriptQuery, setTranscriptQuery] = useState('');
   const segments = useSelector((s) => s.meeting.transcriptSegments);
@@ -31,7 +33,40 @@ export function MeetingInfoPanel({ meetingCode, meeting, room = null, socketConn
   );
 
   return (
-    <div className="flex h-full flex-col gap-4 overflow-y-auto pr-1 text-sm">
+    <div className="flex h-full flex-col gap-3 overflow-y-auto pr-1 text-sm">
+      <div className="grid grid-cols-2 gap-1 rounded-xl bg-[var(--bg-surface-subtle)] p-1 shrink-0">
+        <button
+          type="button"
+          onClick={() => setSection('details')}
+          className={`flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium cursor-pointer transition-colors ${
+            section === 'details'
+              ? 'bg-[var(--bg-surface)] text-[var(--accent-primary)] shadow-xs'
+              : 'text-[var(--text-secondary)]'
+          }`}
+        >
+          <Link2 className="h-3.5 w-3.5" />
+          Details & Transcript
+        </button>
+        <button
+          type="button"
+          onClick={() => setSection('notes')}
+          className={`flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium cursor-pointer transition-colors ${
+            section === 'notes'
+              ? 'bg-[var(--bg-surface)] text-[var(--accent-primary)] shadow-xs'
+              : 'text-[var(--text-secondary)]'
+          }`}
+        >
+          <NotebookPen className="h-3.5 w-3.5" />
+          Private Notes
+        </button>
+      </div>
+
+      {section === 'notes' ? (
+        <div className="flex-1 min-h-0 flex flex-col">
+          <PersonalNotesPanel meetingCode={meetingCode} compact />
+        </div>
+      ) : (
+        <>
       <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 space-y-3">
         <div>
           <div className="text-xs font-medium text-[var(--text-muted)]">Joining info</div>
@@ -109,6 +144,8 @@ export function MeetingInfoPanel({ meetingCode, meeting, room = null, socketConn
           )}
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }

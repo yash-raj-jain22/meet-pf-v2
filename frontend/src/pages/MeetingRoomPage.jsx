@@ -64,14 +64,15 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { MeetingHeader } from '@/components/meeting/MeetingHeader';
 import { MeetingRecoveryBanner } from '@/components/meeting/MeetingRecoveryBanner';
+import { RecordingDestinationModal } from '@/components/meeting/RecordingDestinationModal';
 import { VideoStage } from '@/components/meeting/VideoStage';
+import { FloatingMediaPip } from '@/components/meeting/FloatingMediaPip';
 import { LiveCaptionsBar } from '@/components/meeting/LiveCaptionsBar';
 import { ReactionsOverlay } from '@/components/meeting/ReactionsOverlay';
 import { MeetingToolbar } from '@/components/meeting/MeetingToolbar';
 import { ParticipantsPanel } from '@/components/meeting/panels/ParticipantsPanel';
 import { ChatPanel } from '@/components/meeting/panels/ChatPanel';
 import { ActivitiesPanel } from '@/components/meeting/panels/ActivitiesPanel';
-import { HostControlsPanel } from '@/components/meeting/panels/HostControlsPanel';
 import { MeetingInfoPanel } from '@/components/meeting/panels/MeetingInfoPanel';
 
 function mapLkQuality(q) {
@@ -106,15 +107,23 @@ export function MeetingRoomPage() {
   );
   const [trackVersion, setTrackVersion] = useState(0);
   const [isPresenting, setIsPresenting] = useState(false);
+  const [floatingScreenShare, setFloatingScreenShare] = useState(false);
+  const [floatSelfView, setFloatSelfView] = useState(true);
   const [leaveDialogOpen, setLeaveDialogOpen] = useState(false);
   const [recordingConsentAck, setRecordingConsentAck] = useState(false);
+  const [recordingModalOpen, setRecordingModalOpen] = useState(false);
   const [shareApprovalQueue, setShareApprovalQueue] = useState([]);
   const [endedNotice, setEndedNotice] = useState('');
 
   const roomRef = useRef(null);
   const clientRecorderRef = useRef(null);
   const stageContainerRef = useRef(null);
+  const pipStageRef = useRef(null);
   const pttActiveRef = useRef(false);
+
+  useEffect(() => {
+    if (!isPresenting) setFloatingScreenShare(false);
+  }, [isPresenting]);
 
   const meetingToken = activeMeetingToken;
 
@@ -632,21 +641,44 @@ export function MeetingRoomPage() {
   };
 
   const recordingControls = {
-    start: async ({ mode = 'video', accessPolicy = 'host_only' }) => {
+    openStartDialog: () => setRecordingModalOpen(true),
+    start: async ({
+      destination,
+      mode = 'video',
+      accessPolicy = 'host_only',
+      retentionDays = 30,
+      folderId,
+      folderName,
+    }) => {
       try {
-        const res = await recordingsApi.start(code, { mode, accessPolicy });
+        const res = await recordingsApi.start(code, {
+          destination,
+          mode,
+          accessPolicy,
+          retentionDays,
+          folderId,
+          folderName,
+        });
         if (res.recording.source === 'client_capture') {
           const recorder = new ClientMeetingRecorder({
             meetingCode: code,
             recordingId: res.recording._id,
             mode,
+            destination: res.recording.destination || destination,
+            recordingTitle: res.recording.title || meetingState.meeting?.title || 'Meeting Recording',
             room: roomRef.current,
           });
           recorder.start();
           clientRecorderRef.current = recorder;
         }
+        toast.success(
+          destination === 'google_drive'
+            ? 'Recording started (saving to Google Drive)'
+            : 'Recording started (saving to app storage)'
+        );
       } catch (err) {
         toast.error(getApiErrorMessage(err));
+        throw err;
       }
     },
     pause: async () => {
@@ -669,7 +701,11 @@ export function MeetingRoomPage() {
       try {
         await recordingsApi.stop(code);
         if (clientRecorderRef.current) {
-          toast.info('Uploading recording securely...');
+          toast.info(
+            clientRecorderRef.current.destination === 'google_drive'
+              ? 'Uploading recording to your Google Drive...'
+              : 'Uploading recording securely...'
+          );
           await clientRecorderRef.current.stopAndUpload();
           clientRecorderRef.current = null;
           toast.success('Recording uploaded and ready');
@@ -712,7 +748,9 @@ export function MeetingRoomPage() {
       const screenPub = lkParticipant.getTrackPublication(Track.Source.ScreenShare);
       trackMap.set(lkParticipant.identity, {
         videoTrack: camPub?.track || null,
+        videoPublication: camPub || null,
         audioTrack: micPub?.track || null,
+        screenTrack: screenPub?.track || null,
       });
       if (screenPub?.track && !screenPub.isMuted) {
         screenShareInfo = {
@@ -783,11 +821,16 @@ export function MeetingRoomPage() {
   const isPrimaryHost =
     Boolean(user) && String(meetingState.meeting?.hostId) === String(user?.id || user?._id);
 
+  const selfTracks = trackMap.get(meetingState.self?.participantIdentity) || {};
+  const showFloatingPip =
+    Boolean(meetingState.self) &&
+    ((meetingState.participants.length >= 2 && floatSelfView) ||
+      (isPresenting && floatingScreenShare));
+
   const panelTitles = {
     people: `Participants (${meetingState.participants.length})`,
     chat: 'In-call messages',
     activities: 'Activities',
-    host: 'Host Controls',
     info: 'Meeting details',
   };
 
@@ -901,7 +944,7 @@ export function MeetingRoomPage() {
 
       {/* Main Stage + Slide-over Side Panel */}
       <div className="relative flex flex-1 min-h-0 overflow-hidden p-3 sm:p-4 gap-4">
-        <div className="flex-1 min-w-0 flex flex-col">
+        <div ref={pipStageRef} className="relative flex-1 min-w-0 flex flex-col">
           <div className="flex-1 min-h-0">
             <VideoStage
               meetingCode={code}
@@ -914,6 +957,11 @@ export function MeetingRoomPage() {
               activeSpeakerIdentity={meetingState.activeSpeakerIdentity}
               prefs={prefs}
               isModerator={meetingState.isModerator}
+              hideSelfFromGrid={
+                showFloatingPip && floatSelfView && meetingState.participants.length >= 2
+              }
+              floatingScreenShare={floatingScreenShare}
+              onToggleFloatingScreenShare={setFloatingScreenShare}
               onTogglePin={(id) => dispatch(setPinnedIdentity(id))}
               onStopPresenting={handleStopAnyPresentation}
               participantActions={{
@@ -928,6 +976,20 @@ export function MeetingRoomPage() {
               }}
             />
           </div>
+          <FloatingMediaPip
+            meetingCode={code}
+            containerRef={pipStageRef}
+            selfParticipant={meetingState.self}
+            selfVideoTrack={selfTracks.videoTrack}
+            mirrorVideo={prefs.mirrorVideo}
+            lowLightEnhance={prefs.lowLightEnhance}
+            isSelfPresenting={isPresenting}
+            selfScreenTrack={selfTracks.screenTrack}
+            floatingScreenShare={floatingScreenShare}
+            onExpandPresentation={() => setFloatingScreenShare(false)}
+            onStopScreenShare={handleStopAnyPresentation}
+            visible={showFloatingPip}
+          />
 
           <LiveCaptionsBar
             meetingCode={code}
@@ -993,13 +1055,6 @@ export function MeetingRoomPage() {
                     onSwitchLiveKitRoom={handleSwitchLiveKitRoom}
                   />
                 )}
-                {meetingState.activePanel === 'host' && meetingState.isModerator && (
-                  <HostControlsPanel
-                    meetingCode={code}
-                    meeting={meetingState.meeting}
-                    recordingControls={recordingControls}
-                  />
-                )}
                 {meetingState.activePanel === 'info' && (
                   <MeetingInfoPanel
                     meetingCode={code}
@@ -1021,7 +1076,12 @@ export function MeetingRoomPage() {
         meeting={meetingState.meeting}
         self={meetingState.self}
         isModerator={meetingState.isModerator}
+        isPrimaryHost={isPrimaryHost}
         isPresenting={isPresenting}
+        floatingScreenShare={floatingScreenShare}
+        showSelfPip={floatSelfView}
+        onToggleFloatingScreenShare={setFloatingScreenShare}
+        onToggleSelfPip={setFloatSelfView}
         onToggleMic={handleToggleMic}
         onToggleCam={handleToggleCam}
         onToggleHand={() => emitWithAck('hand:toggle', { meetingCode: code }).catch(() => {})}
@@ -1059,7 +1119,15 @@ export function MeetingRoomPage() {
             handleLeave();
           }
         }}
+        onEndMeetingClick={handleEndForAll}
         recordingControls={recordingControls}
+      />
+
+      <RecordingDestinationModal
+        open={recordingModalOpen}
+        onOpenChange={setRecordingModalOpen}
+        meetingCode={code}
+        onConfirmStart={recordingControls.start}
       />
 
       {/* Host Leave vs End For All Dialog */}

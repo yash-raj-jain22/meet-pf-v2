@@ -55,11 +55,37 @@ export const meetingsApi = {
   end: (code) => api.post(`/meetings/${encodeURIComponent(code)}/end`).then((r) => r.data.data),
   updateControls: (code, payload) =>
     api.patch(`/meetings/${encodeURIComponent(code)}/controls`, payload).then((r) => r.data.data),
-  history: (q = '') =>
-    api.get('/meetings/history', { params: q ? { q } : undefined }).then((r) => r.data.data),
+  history: (q = '', includeArchived = false) =>
+    api
+      .get('/meetings/history', {
+        params: {
+          ...(q ? { q } : {}),
+          ...(includeArchived ? { includeArchived: '1' } : {}),
+        },
+      })
+      .then((r) => r.data.data),
+  archive: (code, archived = true) =>
+    api.post(`/meetings/${encodeURIComponent(code)}/archive`, { archived }).then((r) => r.data.data),
+  deleteRecord: (code) =>
+    api.delete(`/meetings/${encodeURIComponent(code)}`).then((r) => r.data.data),
   summary: (code) =>
     api.get(`/meetings/${encodeURIComponent(code)}/summary`).then((r) => r.data.data),
   audit: (code) => api.get(`/meetings/${encodeURIComponent(code)}/audit`).then((r) => r.data.data),
+};
+
+export const templatesApi = {
+  list: () => api.get('/templates').then((r) => r.data.data),
+  create: (payload) => api.post('/templates', payload).then((r) => r.data.data),
+  update: (id, payload) => api.patch(`/templates/${id}`, payload).then((r) => r.data.data),
+  remove: (id) => api.delete(`/templates/${id}`).then((r) => r.data.data),
+};
+
+export const notesApi = {
+  get: (code) => api.get(`/meetings/${encodeURIComponent(code)}/notes`).then((r) => r.data.data),
+  save: (code, payload) =>
+    api.put(`/meetings/${encodeURIComponent(code)}/notes`, payload).then((r) => r.data.data),
+  remove: (code) =>
+    api.delete(`/meetings/${encodeURIComponent(code)}/notes`).then((r) => r.data.data),
 };
 
 export const participantsApi = {
@@ -147,16 +173,45 @@ export const breakoutsApi = {
 export const recordingsApi = {
   list: (code) => api.get(`/meetings/${code}/recordings`).then((r) => r.data.data),
   start: (code, payload) => api.post(`/meetings/${code}/recordings/start`, payload).then((r) => r.data.data),
+  createDriveUploadSession: (code, recordingId, payload) =>
+    api
+      .post(`/meetings/${code}/recordings/${recordingId}/drive-upload-session`, payload)
+      .then((r) => r.data.data),
   pause: (code) => api.post(`/meetings/${code}/recordings/pause`).then((r) => r.data.data),
   resume: (code) => api.post(`/meetings/${code}/recordings/resume`).then((r) => r.data.data),
   stop: (code) => api.post(`/meetings/${code}/recordings/stop`).then((r) => r.data.data),
   clientComplete: (code, payload) =>
     api.post(`/meetings/${code}/recordings/client-complete`, payload).then((r) => r.data.data),
+  clientUploadFailed: (code, payload) =>
+    api.post(`/meetings/${code}/recordings/client-upload-failed`, payload).then((r) => r.data.data),
   consent: (code) => api.post(`/meetings/${code}/recordings/consent`).then((r) => r.data.data),
+  listUserRecordings: (params = {}) =>
+    api.get('/recordings', { params }).then((r) => r.data.data),
   getDownloadUrl: (recordingId, download = false) =>
     api
       .get(`/recordings/${recordingId}/download`, { params: download ? { download: '1' } : undefined })
       .then((r) => r.data.data),
+  renameRecording: (recordingId, title) =>
+    api.patch(`/recordings/${recordingId}`, { title }).then((r) => r.data.data),
+  deleteRecording: (recordingId) =>
+    api.delete(`/recordings/${recordingId}`).then((r) => r.data.data),
+  retryUpload: (recordingId) =>
+    api.post(`/recordings/${recordingId}/retry-upload`).then((r) => r.data.data),
+};
+
+export const integrationsApi = {
+  googleDriveStatus: () =>
+    api.get('/integrations/google-drive/status').then((r) => r.data.data),
+  googleDriveConnectUrl: (returnTo = '/settings?tab=recording') =>
+    api.post('/integrations/google-drive/connect-url', { returnTo }).then((r) => r.data.data),
+  googleDriveFolders: () =>
+    api.get('/integrations/google-drive/folders').then((r) => r.data.data),
+  createGoogleDriveFolder: (name, select = true) =>
+    api.post('/integrations/google-drive/folders', { name, select }).then((r) => r.data.data),
+  updateGoogleDrivePreferences: (payload) =>
+    api.patch('/integrations/google-drive/preferences', payload).then((r) => r.data.data),
+  disconnectGoogleDrive: () =>
+    api.post('/integrations/google-drive/disconnect').then((r) => r.data.data),
 };
 
 export const transcriptsApi = {

@@ -172,6 +172,10 @@ const meetingSchema = new mongoose.Schema(
       type: [String],
       default: [],
     },
+    archivedByUserIds: {
+      type: [mongoose.Schema.Types.ObjectId],
+      default: [],
+    },
     startedAt: {
       type: Date,
       default: null,

@@ -3,7 +3,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import mongoose from 'mongoose';
-import { env, isBrevoConfigured, isCloudinaryConfigured, isEgressS3Configured, isLiveKitConfigured } from './config/env.js';
+import { env, isBrevoConfigured, isCloudinaryConfigured, isEgressS3Configured, isGoogleDriveConfigured, isLiveKitConfigured } from './config/env.js';
 import { apiRateLimiter } from './middleware/rateLimit.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import authRoutes from './modules/auth/auth.routes.js';
@@ -19,6 +19,9 @@ import recordingsRoutes, { handleLiveKitWebhook, recordingDownloadRouter } from 
 import { meetingAiRouter, meetingTranscriptRouter } from './modules/transcripts/transcripts.routes.js';
 import schedulingRoutes from './modules/scheduling/scheduling.routes.js';
 import adminRoutes from './modules/admin/admin.routes.js';
+import googleDriveRoutes from './modules/integrations/googleDrive.routes.js';
+import templatesRoutes from './modules/templates/templates.routes.js';
+import notesRoutes from './modules/notes/notes.routes.js';
 
 export function createApp() {
   const app = express();
@@ -74,6 +77,7 @@ export function createApp() {
           livekit: isLiveKitConfigured(),
           egressS3: isEgressS3Configured(),
           cloudinary: isCloudinaryConfigured(),
+          googleDrive: isGoogleDriveConfigured(),
           brevo: isBrevoConfigured(),
           aiProvider: env.ai.openaiApiKey
             ? 'openai'
@@ -94,11 +98,14 @@ export function createApp() {
   app.use('/api/v1/meetings/:code/qa', qaRoutes);
   app.use('/api/v1/meetings/:code/breakouts', breakoutRoomsRoutes);
   app.use('/api/v1/meetings/:code/recordings', recordingsRoutes);
+  app.use('/api/v1/meetings/:code/notes', notesRoutes);
   app.use('/api/v1/meetings/:code/transcript', meetingTranscriptRouter);
   app.use('/api/v1/meetings/:code/ai', meetingAiRouter);
   app.use('/api/v1/recordings', recordingDownloadRouter);
+  app.use('/api/v1/templates', templatesRoutes);
   app.use('/api/v1/files', filesRoutes);
   app.use('/api/v1/scheduling', schedulingRoutes);
+  app.use('/api/v1/integrations/google-drive', googleDriveRoutes);
   app.use('/api/v1/admin', adminRoutes);
 
   app.use(notFoundHandler);

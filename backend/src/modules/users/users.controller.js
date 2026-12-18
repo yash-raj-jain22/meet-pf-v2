@@ -4,17 +4,19 @@ import { asyncHandler } from '../../utils/asyncHandler.js';
 import { ApiError } from '../../utils/ApiError.js';
 
 export const updateProfile = asyncHandler(async (req, res) => {
-  const { name, avatarColor } = req.body;
+  const { name, avatarColor, avatarUrl } = req.body;
   if (name !== undefined) req.user.name = name;
   if (avatarColor !== undefined) req.user.avatarColor = avatarColor;
+  if (avatarUrl !== undefined) req.user.avatarUrl = avatarUrl;
   await req.user.save();
   res.json({ ok: true, data: { user: req.user } });
 });
 
 export const updatePreferences = asyncHandler(async (req, res) => {
-  const sections = ['audio', 'video', 'meeting', 'recording', 'appearance'];
+  const sections = ['audio', 'video', 'meeting', 'recording', 'notifications', 'appearance'];
   for (const section of sections) {
     if (req.body[section]) {
+      req.user.preferences[section] = req.user.preferences[section] || {};
       Object.assign(req.user.preferences[section], req.body[section]);
     }
   }

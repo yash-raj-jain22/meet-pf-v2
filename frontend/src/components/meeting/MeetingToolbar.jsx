@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import {
   Captions,
@@ -11,6 +11,7 @@ import {
   MessageSquare,
   Mic,
   MicOff,
+  Minimize2,
   MonitorUp,
   MoreVertical,
   PhoneOff,
@@ -42,6 +43,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/overlays';
 import { AudioSettingsPopover } from './AudioSettingsPopover';
+import { HostControlsPopover } from './HostControlsPopover';
 import { VideoQualityPopover } from './VideoQualityPopover';
 import { CAPTION_LANGUAGES } from './LiveCaptionsBar';
 
@@ -52,7 +54,12 @@ export function MeetingToolbar({
   meeting,
   self,
   isModerator,
+  isPrimaryHost = false,
   isPresenting,
+  floatingScreenShare = false,
+  showSelfPip = true,
+  onToggleFloatingScreenShare,
+  onToggleSelfPip,
   onToggleMic,
   onToggleCam,
   onToggleHand,
@@ -61,6 +68,7 @@ export function MeetingToolbar({
   onToggleFullscreen,
   onTogglePip,
   onLeaveClick,
+  onEndMeetingClick,
   recordingControls,
 }) {
   const dispatch = useDispatch();
@@ -71,6 +79,25 @@ export function MeetingToolbar({
 
   const [shareSystemAudio, setShareSystemAudio] = useState(true);
   const [presentOpen, setPresentOpen] = useState(false);
+  const [hostControlsOpen, setHostControlsOpen] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth < 640
+  );
+
+  useEffect(() => {
+    const onResize = () => setIsMobileViewport(window.innerWidth < 640);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useEffect(() => {
+    if (!hostControlsOpen) return undefined;
+    const onKey = (e) => {
+      if (e.key === 'Escape') setHostControlsOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [hostControlsOpen]);
 
   const micMuted = self?.isMuted ?? prefs.micMuted;
   const camOff = self?.isCameraOff ?? prefs.camOff;
@@ -277,17 +304,31 @@ export function MeetingToolbar({
                   </Button>
                 </>
               ) : (
-                <Button
-                  variant="destructive"
-                  className="w-full"
-                  size="sm"
-                  onClick={() => {
-                    setPresentOpen(false);
-                    onToggleScreenShare(false);
-                  }}
-                >
-                  Stop presenting
-                </Button>
+                <div className="space-y-2">
+                  <Button
+                    variant="secondary"
+                    className="w-full"
+                    size="sm"
+                    onClick={() => {
+                      setPresentOpen(false);
+                      onToggleFloatingScreenShare?.(!floatingScreenShare);
+                    }}
+                  >
+                    <Minimize2 className="h-3.5 w-3.5" />
+                    {floatingScreenShare ? 'Expand shared screen' : 'Float screen preview'}
+                  </Button>
+                  <Button
+                    variant="destructive"
+                    className="w-full"
+                    size="sm"
+                    onClick={() => {
+                      setPresentOpen(false);
+                      onToggleScreenShare(false);
+                    }}
+                  >
+                    Stop presenting
+                  </Button>
+                </div>
               )}
             </PopoverContent>
           </Popover>
@@ -340,7 +381,14 @@ export function MeetingToolbar({
               {document.pictureInPictureEnabled && (
                 <DropdownMenuItem onClick={onTogglePip}>
                   <PictureInPicture2 className="h-4 w-4" />
-                  Picture-in-picture
+                  Browser Picture-in-picture
+                </DropdownMenuItem>
+              )}
+
+              {participants.length >= 2 && onToggleSelfPip && (
+                <DropdownMenuItem onClick={() => onToggleSelfPip(!showSelfPip)}>
+                  <Video className="h-4 w-4" />
+                  {showSelfPip ? 'Keep self-view in grid' : 'Float self-view window'}
                 </DropdownMenuItem>
               )}
 
@@ -350,7 +398,9 @@ export function MeetingToolbar({
                   {meeting?.recordingState === 'idle' ? (
                     <DropdownMenuItem
                       onClick={() =>
-                        recordingControls?.start({ mode: 'video', accessPolicy: 'host_only' })
+                        recordingControls?.openStartDialog
+                          ? recordingControls.openStartDialog()
+                          : recordingControls?.start({ mode: 'video', accessPolicy: 'host_only' })
                       }
                     >
                       <Disc className="h-4 w-4 text-[var(--danger)]" />
@@ -362,10 +412,6 @@ export function MeetingToolbar({
                       Stop recording
                     </DropdownMenuItem>
                   )}
-                  <DropdownMenuItem onClick={() => dispatch(setActivePanel('host'))}>
-                    <Shield className="h-4 w-4" />
-                    Host Control Center
-                  </DropdownMenuItem>
                 </>
               )}
 
@@ -481,19 +527,91 @@ export function MeetingToolbar({
           </Tooltip>
 
           {isModerator && (
-            <Tooltip>
-              <TooltipTrigger asChild>
+            isMobileViewport ? (
+              <>
                 <button
                   type="button"
                   aria-label="Host controls"
-                  onClick={() => dispatch(setActivePanel('host'))}
-                  className={panelBtnClass('host')}
+                  aria-expanded={hostControlsOpen}
+                  onClick={() => setHostControlsOpen((v) => !v)}
+                  className={cn(
+                    'relative flex h-10 w-10 items-center justify-center rounded-full transition-colors cursor-pointer',
+                    hostControlsOpen
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]'
+                  )}
                 >
                   <Shield className="h-[18px] w-[18px]" />
+                  {waitingRoom.length > 0 && (
+                    <span className="absolute bottom-0.5 right-0.5 h-2.5 w-2.5 rounded-full bg-[var(--accent-primary)] ring-2 ring-[var(--bg-surface)]" />
+                  )}
                 </button>
-              </TooltipTrigger>
-              <TooltipContent>Host controls</TooltipContent>
-            </Tooltip>
+                {hostControlsOpen && (
+                  <div
+                    className="fixed inset-0 z-50 flex flex-col justify-end bg-black/45 p-2"
+                    onClick={() => setHostControlsOpen(false)}
+                  >
+                    <div
+                      className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-lg)] overflow-hidden"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <HostControlsPopover
+                        meetingCode={meeting?.meetingCode}
+                        meeting={meeting}
+                        participants={participants}
+                        selfIdentity={self?.participantIdentity}
+                        isPrimaryHost={isPrimaryHost}
+                        recordingControls={recordingControls}
+                        onEndMeetingClick={onEndMeetingClick}
+                        onClose={() => setHostControlsOpen(false)}
+                      />
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : (
+              <Popover open={hostControlsOpen} onOpenChange={setHostControlsOpen}>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <PopoverTrigger asChild>
+                      <button
+                        type="button"
+                        aria-label="Host controls"
+                        aria-expanded={hostControlsOpen}
+                        className={cn(
+                          'relative flex h-10 w-10 items-center justify-center rounded-full transition-colors cursor-pointer',
+                          hostControlsOpen
+                            ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                            : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]'
+                        )}
+                      >
+                        <Shield className="h-[18px] w-[18px]" />
+                        {waitingRoom.length > 0 && (
+                          <span className="absolute bottom-0.5 right-0.5 h-2.5 w-2.5 rounded-full bg-[var(--accent-primary)] ring-2 ring-[var(--bg-surface)]" />
+                        )}
+                      </button>
+                    </PopoverTrigger>
+                  </TooltipTrigger>
+                  <TooltipContent>Host controls</TooltipContent>
+                </Tooltip>
+                <PopoverContent
+                  side="top"
+                  align="end"
+                  className="w-[385px] max-w-[calc(100vw-24px)] p-0 overflow-hidden"
+                >
+                  <HostControlsPopover
+                    meetingCode={meeting?.meetingCode}
+                    meeting={meeting}
+                    participants={participants}
+                    selfIdentity={self?.participantIdentity}
+                    isPrimaryHost={isPrimaryHost}
+                    recordingControls={recordingControls}
+                    onEndMeetingClick={onEndMeetingClick}
+                    onClose={() => setHostControlsOpen(false)}
+                  />
+                </PopoverContent>
+              </Popover>
+            )
           )}
         </div>
       </footer>

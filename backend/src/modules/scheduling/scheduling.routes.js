@@ -85,31 +85,33 @@ async function queueInvitesAndReminders(scheduled, host) {
     organizerName: host.name,
   });
 
-  // Send schedule confirmation to host
-  const confirmContent = buildScheduleConfirmationEmail({
-    title: scheduled.title,
-    meetingCode: scheduled.meetingCode,
-    startTime: scheduled.startTime,
-    durationMinutes: scheduled.durationMinutes,
-    timezone: scheduled.timezone,
-    joinUrl,
-    inviteeCount: scheduled.invitees.length,
-  });
-  await enqueueJob({
-    type: JOB_TYPE.SEND_EMAIL,
-    payload: {
-      to: host.email,
-      ...confirmContent,
-      attachments: [
-        {
-          filename: `${scheduled.meetingCode}.ics`,
-          content: icsContent,
-          contentType: 'text/calendar; charset=utf-8',
-        },
-      ],
-    },
-    idempotencyKey: `confirm:${scheduled._id}:${scheduled.createdAt?.getTime?.() || Date.now()}`,
-  }).catch(() => {});
+  // Send schedule confirmation to host when email notifications are enabled
+  if (host.preferences?.notifications?.emailEnabled !== false) {
+    const confirmContent = buildScheduleConfirmationEmail({
+      title: scheduled.title,
+      meetingCode: scheduled.meetingCode,
+      startTime: scheduled.startTime,
+      durationMinutes: scheduled.durationMinutes,
+      timezone: scheduled.timezone,
+      joinUrl,
+      inviteeCount: scheduled.invitees.length,
+    });
+    await enqueueJob({
+      type: JOB_TYPE.SEND_EMAIL,
+      payload: {
+        to: host.email,
+        ...confirmContent,
+        attachments: [
+          {
+            filename: `${scheduled.meetingCode}.ics`,
+            content: icsContent,
+            contentType: 'text/calendar; charset=utf-8',
+          },
+        ],
+      },
+      idempotencyKey: `confirm:${scheduled._id}:${scheduled.createdAt?.getTime?.() || Date.now()}`,
+    }).catch(() => {});
+  }
 
   for (const inv of scheduled.invitees) {
     const rawToken = randomToken(16);

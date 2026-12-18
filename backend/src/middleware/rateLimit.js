@@ -3,7 +3,7 @@ import { env } from '../config/env.js';
 
 export const apiRateLimiter = rateLimit({
   windowMs: 60 * 1000,
-  max: env.isTest ? 5000 : 180,
+  max: env.isTest ? 5000 : 450,
   standardHeaders: true,
   legacyHeaders: false,
   message: {
@@ -22,6 +22,20 @@ export const authRateLimiter = rateLimit({
     error: {
       code: 'AUTH_RATE_LIMITED',
       message: 'Too many authentication attempts. Please try again later.',
+    },
+  },
+});
+
+export const adminRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: env.isTest ? 5000 : 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    ok: false,
+    error: {
+      code: 'ADMIN_RATE_LIMITED',
+      message: 'Too many administrative requests. Please slow down.',
     },
   },
 });

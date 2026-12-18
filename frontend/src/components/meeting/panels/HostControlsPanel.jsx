@@ -295,7 +295,11 @@ export function HostControlsPanel({
                 size="sm"
                 variant="destructive"
                 className="w-full"
-                onClick={() => recordingControls?.start({ mode: recMode, accessPolicy: recAccess })}
+                onClick={() =>
+                  recordingControls?.openStartDialog
+                    ? recordingControls.openStartDialog()
+                    : recordingControls?.start({ mode: recMode, accessPolicy: recAccess })
+                }
               >
                 <Disc className="h-3.5 w-3.5" />
                 Start recording

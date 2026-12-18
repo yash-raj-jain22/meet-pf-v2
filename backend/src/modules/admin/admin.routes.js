@@ -1,11 +1,13 @@
 import { Router } from 'express';
 import { requireOwner } from '../../middleware/auth.js';
+import { adminRateLimiter } from '../../middleware/rateLimit.js';
 import { validate } from '../../middleware/validate.js';
 import * as ctrl from './admin.controller.js';
 import { updateUserStatusSchema } from './admin.validator.js';
 
 const router = Router();
 
+router.use(adminRateLimiter);
 router.use(...requireOwner);
 
 router.get('/overview', ctrl.overview);

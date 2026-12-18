@@ -12,6 +12,8 @@ const router = Router();
 
 router.get('/history', requireAuth, meetingsController.getMeetingHistory);
 router.get('/:code/summary', requireAuth, meetingsController.getMeetingSummary);
+router.post('/:code/archive', requireAuth, meetingsController.archiveMeeting);
+router.delete('/:code', requireAuth, meetingsController.deleteMeetingRecord);
 router.post('/', requireAuth, validate(createMeetingSchema), meetingsController.createMeeting);
 router.get('/lookup/:code', optionalAuth, meetingsController.lookupMeeting);
 router.post('/:code/join', optionalAuth, validate(joinMeetingSchema), meetingsController.joinMeeting);

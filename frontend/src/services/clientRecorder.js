@@ -1,11 +1,66 @@
 import { filesApi, recordingsApi } from '@/api/endpoints';
 
+const CHUNK_SIZE_BYTES = 4 * 1024 * 1024; // 4 MB aligned with Google Drive resumable upload multiples of 256 KB
+
+function uploadChunkWithXhr(uploadUrl, chunk, startByte, totalBytes, mimeType, onProgress) {
+  return new Promise((resolve, reject) => {
+    const endByte = startByte + chunk.size - 1;
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', uploadUrl, true);
+    xhr.setRequestHeader('Content-Type', mimeType);
+    xhr.setRequestHeader('Content-Range', `bytes ${startByte}-${endByte}/${totalBytes}`);
+
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && onProgress) {
+        const overall = Math.min(99, Math.round(((startByte + e.loaded) / totalBytes) * 100));
+        onProgress(overall);
+      }
+    };
+
+    xhr.onload = () => {
+      if (xhr.status === 200 || xhr.status === 201) {
+        try {
+          resolve({ done: true, data: JSON.parse(xhr.responseText || '{}') });
+        } catch {
+          reject(new Error('Invalid response from Google Drive upload'));
+        }
+        return;
+      }
+      if (xhr.status === 308) {
+        const range = xhr.getResponseHeader('Range');
+        let nextOffset = startByte + chunk.size;
+        if (range) {
+          const match = range.match(/bytes=0-(\d+)/);
+          if (match) nextOffset = Number(match[1]) + 1;
+        }
+        resolve({ done: false, nextOffset });
+        return;
+      }
+      reject(new Error(`Google Drive upload failed (HTTP ${xhr.status})`));
+    };
+
+    xhr.onerror = () => reject(new Error('Network error while uploading to Google Drive'));
+    xhr.send(chunk);
+  });
+}
+
 export class ClientMeetingRecorder {
-  constructor({ meetingCode, recordingId, mode = 'video', room }) {
+  constructor({
+    meetingCode,
+    recordingId,
+    mode = 'video',
+    destination = 'google_drive',
+    recordingTitle = 'Meeting Recording',
+    room,
+    onUploadProgress = null,
+  }) {
     this.meetingCode = meetingCode;
     this.recordingId = recordingId;
     this.mode = mode;
+    this.destination = destination;
+    this.recordingTitle = recordingTitle;
     this.room = room;
+    this.onUploadProgress = onUploadProgress;
     this.chunks = [];
     this.mediaRecorder = null;
     this.audioCtx = null;
@@ -19,7 +74,6 @@ export class ClientMeetingRecorder {
     this.audioCtx = new AudioCtx();
     const dest = this.audioCtx.createMediaStreamDestination();
 
-    // Mix all active local + remote audio tracks from LiveKit Room
     const attachAudioStream = (mediaTrack) => {
       if (!mediaTrack) return;
       try {
@@ -127,37 +181,105 @@ export class ClientMeetingRecorder {
     if (this.audioCtx) this.audioCtx.close().catch(() => {});
 
     const durationSec = Math.max(1, Math.round((Date.now() - this.startedAt) / 1000));
+    const cleanMime = blob.type.split(';')[0] || (this.mode === 'audio_only' ? 'audio/webm' : 'video/webm');
+    const fileName = `${this.recordingTitle.replace(/[^a-zA-Z0-9._ -]+/g, '').trim() || `recording-${this.recordingId}`}.webm`;
 
-    // Direct signed upload to Cloudinary (never sends large blob through Express!)
-    const sign = await filesApi.signUpload({
-      meetingCode: this.meetingCode,
-      purpose: 'recording',
-      fileName: `recording-${this.recordingId}.webm`,
-      mimeType: blob.type.split(';')[0] || 'video/webm',
-      sizeBytes: blob.size,
-    });
+    try {
+      if (this.destination === 'google_drive') {
+        const session = await recordingsApi.createDriveUploadSession(
+          this.meetingCode,
+          this.recordingId,
+          { fileName, mimeType: cleanMime }
+        );
 
-    const form = new FormData();
-    form.append('file', blob, `recording-${this.recordingId}.webm`);
-    form.append('api_key', sign.apiKey);
-    form.append('timestamp', String(sign.timestamp));
-    form.append('signature', sign.signature);
-    form.append('folder', sign.folder);
-    form.append('public_id', sign.publicId);
-    form.append('type', sign.deliveryType);
+        let offset = 0;
+        let uploadedMeta = null;
+        while (offset < blob.size) {
+          const end = Math.min(blob.size, offset + CHUNK_SIZE_BYTES);
+          const slice = blob.slice(offset, end);
 
-    const uploadRes = await fetch(sign.uploadUrl, { method: 'POST', body: form });
-    if (!uploadRes.ok) {
-      throw new Error('Direct recording upload to Cloudinary failed');
+          let attempt = 0;
+          let stepResult = null;
+          while (attempt < 3) {
+            try {
+              stepResult = await uploadChunkWithXhr(
+                session.uploadUrl,
+                slice,
+                offset,
+                blob.size,
+                cleanMime,
+                this.onUploadProgress
+              );
+              break;
+            } catch (chunkErr) {
+              attempt += 1;
+              if (attempt >= 3) throw chunkErr;
+              await new Promise((r) => setTimeout(r, 1000 * attempt));
+            }
+          }
+
+          if (stepResult?.done) {
+            uploadedMeta = stepResult.data;
+            break;
+          }
+          offset = stepResult?.nextOffset ?? end;
+        }
+
+        if (!uploadedMeta?.id) {
+          throw new Error('Google Drive upload finished without returning a file ID');
+        }
+        this.onUploadProgress?.(100);
+
+        return recordingsApi.clientComplete(this.meetingCode, {
+          recordingId: this.recordingId,
+          driveFileId: uploadedMeta.id,
+          sizeBytes: blob.size,
+          durationSec,
+          format: 'webm',
+        });
+      }
+
+      // Explicit app_storage (Cloudinary) path
+      const sign = await filesApi.signUpload({
+        meetingCode: this.meetingCode,
+        purpose: 'recording',
+        fileName,
+        mimeType: cleanMime,
+        sizeBytes: blob.size,
+      });
+
+      const form = new FormData();
+      form.append('file', blob, fileName);
+      form.append('api_key', sign.apiKey);
+      form.append('timestamp', String(sign.timestamp));
+      form.append('signature', sign.signature);
+      form.append('folder', sign.folder);
+      form.append('public_id', sign.publicId);
+      form.append('type', sign.deliveryType);
+
+      const uploadRes = await fetch(sign.uploadUrl, { method: 'POST', body: form });
+      if (!uploadRes.ok) {
+        throw new Error('Direct recording upload to application storage failed');
+      }
+      const uploaded = await uploadRes.json();
+      this.onUploadProgress?.(100);
+
+      return recordingsApi.clientComplete(this.meetingCode, {
+        recordingId: this.recordingId,
+        cloudinaryPublicId: uploaded.public_id,
+        sizeBytes: blob.size,
+        durationSec,
+        format: uploaded.format || 'webm',
+      });
+    } catch (err) {
+      await recordingsApi
+        .clientUploadFailed(this.meetingCode, {
+          recordingId: this.recordingId,
+          errorMessage: err?.message || 'Recording upload failed',
+          actionRequired: err?.response?.data?.error?.code === 'GOOGLE_DRIVE_REVOKED',
+        })
+        .catch(() => {});
+      throw err;
     }
-    const uploaded = await uploadRes.json();
-
-    return recordingsApi.clientComplete(this.meetingCode, {
-      recordingId: this.recordingId,
-      cloudinaryPublicId: uploaded.public_id,
-      sizeBytes: blob.size,
-      durationSec,
-      format: uploaded.format || 'webm',
-    });
   }
 }

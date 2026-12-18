@@ -5,13 +5,18 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
 import {
   ArrowRight,
+  Bell,
   Calendar,
   CalendarPlus,
   Check,
   Clock,
   Copy,
+  Disc,
+  ExternalLink,
   FileText,
+  HardDrive,
   Keyboard,
+  Layers,
   Link2,
   Plus,
   Search,
@@ -20,7 +25,7 @@ import {
   Video,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { meetingsApi, schedulingApi } from '@/api/endpoints';
+import { meetingsApi, recordingsApi, schedulingApi, templatesApi, usersApi } from '@/api/endpoints';
 import { getApiErrorMessage } from '@/api/client';
 import { AppHeader } from '@/components/layout/AppHeader';
 import { Button } from '@/components/ui/button';
@@ -33,7 +38,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/overlays';
-import { extractMeetingCodeFromInput, formatMeetingLink } from '@/lib/utils';
+import { extractMeetingCodeFromInput, formatBytes, formatMeetingLink } from '@/lib/utils';
 
 export function DashboardPage() {
   const { user } = useSelector((s) => s.auth);
@@ -58,6 +63,24 @@ export function DashboardPage() {
     enabled: Boolean(user),
   });
 
+  const { data: recData, isLoading: loadingRecordings } = useQuery({
+    queryKey: ['dashboard-recordings'],
+    queryFn: () => recordingsApi.listUserRecordings({ limit: 5 }),
+    enabled: Boolean(user),
+  });
+
+  const { data: templatesData } = useQuery({
+    queryKey: ['meeting-templates'],
+    queryFn: templatesApi.list,
+    enabled: Boolean(user),
+  });
+
+  const { data: notifData } = useQuery({
+    queryKey: ['notifications-unread-count'],
+    queryFn: () => usersApi.notifications({ unreadOnly: true, limit: 1 }),
+    enabled: Boolean(user),
+  });
+
   const cancelMutation = useMutation({
     mutationFn: schedulingApi.cancel,
     onSuccess: () => {
@@ -67,10 +90,13 @@ export function DashboardPage() {
     onError: (err) => toast.error(getApiErrorMessage(err)),
   });
 
-  const handleStartInstant = async (type = 'instant') => {
+  const handleStartInstant = async (type = 'instant', templateId) => {
     setCreating(true);
     try {
-      const res = await meetingsApi.create({ type });
+      const res = await meetingsApi.create({
+        type,
+        ...(templateId ? { templateId } : {}),
+      });
       navigate(`/join/${res.meeting.meetingCode}?new=1`);
     } catch (err) {
       toast.error(getApiErrorMessage(err, 'Could not start meeting'));
@@ -185,6 +211,23 @@ export function DashboardPage() {
                     <Calendar className="h-4 w-4 text-[var(--accent-primary)]" />
                     Schedule a meeting
                   </DropdownMenuItem>
+                  {(templatesData?.templates || []).length > 0 && (
+                    <>
+                      <DropdownMenuSeparator />
+                      <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                        Start from template
+                      </div>
+                      {(templatesData?.templates || []).slice(0, 4).map((tpl) => (
+                        <DropdownMenuItem
+                          key={tpl._id}
+                          onClick={() => handleStartInstant('instant', tpl._id)}
+                        >
+                          <Layers className="h-4 w-4 text-[var(--accent-primary)]" />
+                          <span className="truncate">{tpl.name}</span>
+                        </DropdownMenuItem>
+                      ))}
+                    </>
+                  )}
                   <DropdownMenuSeparator />
                   <DropdownMenuItem onClick={() => handleStartInstant('personal')}>
                     <UserCheck className="h-4 w-4" />
@@ -262,12 +305,15 @@ export function DashboardPage() {
           >
             <Card className="p-5 sm:p-6 shadow-[var(--shadow-sm)]">
               <Tabs defaultValue="upcoming">
-                <div className="flex items-center justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--border-subtle)]">
                   <TabsList>
                     <TabsTrigger value="upcoming">
                       Upcoming ({upcomingMeetings.length})
                     </TabsTrigger>
                     <TabsTrigger value="recent">Recent</TabsTrigger>
+                    <TabsTrigger value="recordings">
+                      Recordings ({(recData?.recordings || []).length})
+                    </TabsTrigger>
                   </TabsList>
                   <Link
                     to="/schedule"
@@ -275,6 +321,37 @@ export function DashboardPage() {
                   >
                     <Plus className="h-3.5 w-3.5" />
                     Schedule
+                  </Link>
+                </div>
+
+                {/* Concise Activity Summary Strip */}
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--bg-surface-subtle)]/70 px-3 py-2 text-[11px] text-[var(--text-secondary)]">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span>
+                      <strong className="text-[var(--text-primary)]">{rawHistory.length}</strong> recent calls
+                    </span>
+                    <span>·</span>
+                    <span>
+                      <strong className="text-[var(--text-primary)]">{(recData?.recordings || []).length}</strong> saved recordings
+                    </span>
+                    {notifData?.unreadCount > 0 && (
+                      <>
+                        <span>·</span>
+                        <Link
+                          to="/notifications"
+                          className="inline-flex items-center gap-1 font-medium text-[var(--accent-primary)] hover:underline"
+                        >
+                          <Bell className="h-3 w-3" />
+                          {notifData.unreadCount} unread alert(s)
+                        </Link>
+                      </>
+                    )}
+                  </div>
+                  <Link
+                    to="/settings"
+                    className="font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline"
+                  >
+                    Settings
                   </Link>
                 </div>
 
@@ -491,6 +568,89 @@ export function DashboardPage() {
                           className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent-primary)] hover:underline"
                         >
                           View all history
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </Link>
+                      </div>
+                    </>
+                  )}
+                </TabsContent>
+
+                <TabsContent value="recordings" className="mt-4 space-y-3">
+                  {loadingRecordings ? (
+                    <div className="py-10 text-center text-sm text-[var(--text-muted)]">
+                      Loading recordings...
+                    </div>
+                  ) : (recData?.recordings || []).length === 0 ? (
+                    <div className="py-10 text-center space-y-2">
+                      <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[var(--bg-surface-subtle)] text-[var(--text-muted)]">
+                        <Disc className="h-5 w-5" />
+                      </div>
+                      <div className="text-sm font-medium">No saved recordings</div>
+                      <p className="text-xs text-[var(--text-muted)] max-w-xs mx-auto">
+                        Recordings saved to your Google Drive or application storage appear here.
+                      </p>
+                      <Button variant="secondary" size="sm" onClick={() => navigate('/settings?tab=recording')}>
+                        Configure destination
+                      </Button>
+                    </div>
+                  ) : (
+                    <>
+                      {(recData?.recordings || []).map((rec) => (
+                        <div
+                          key={rec._id}
+                          className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 p-3.5"
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex items-center gap-2">
+                              <span className="font-medium text-sm truncate">
+                                {rec.title || rec.meetingId?.title || 'Meeting Recording'}
+                              </span>
+                              <Badge variant={rec.destination === 'google_drive' ? 'accent' : 'default'}>
+                                {rec.destination === 'google_drive' ? (
+                                  <>
+                                    <HardDrive className="h-2.5 w-2.5" />
+                                    Drive
+                                  </>
+                                ) : (
+                                  'App Storage'
+                                )}
+                              </Badge>
+                              {rec.uploadStatus === 'failed' && (
+                                <Badge variant="danger">Failed</Badge>
+                              )}
+                            </div>
+                            <div className="text-xs text-[var(--text-secondary)]">
+                              {new Date(rec.createdAt).toLocaleDateString()}
+                              {rec.sizeBytes > 0 ? ` · ${formatBytes(rec.sizeBytes)}` : ''}
+                              {rec.destinationFolderName ? ` · ${rec.destinationFolderName}` : ''}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {rec.driveWebViewLink && (
+                              <a href={rec.driveWebViewLink} target="_blank" rel="noreferrer">
+                                <Button size="sm" variant="outline">
+                                  <ExternalLink className="h-3.5 w-3.5" />
+                                  Drive
+                                </Button>
+                              </a>
+                            )}
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => navigate('/recordings')}
+                            >
+                              Manage
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+
+                      <div className="pt-2 text-right">
+                        <Link
+                          to="/recordings"
+                          className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent-primary)] hover:underline"
+                        >
+                          Open recording library
                           <ArrowRight className="h-3.5 w-3.5" />
                         </Link>
                       </div>

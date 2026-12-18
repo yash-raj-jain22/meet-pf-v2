@@ -11,12 +11,14 @@ export function connectMeetingSocket({ meetingToken }) {
     socket = null;
   }
 
-  const accessToken = getStoredAccessToken();
   socket = io(SOCKET_URL, {
     withCredentials: true,
-    auth: {
-      ...(meetingToken ? { meetingToken } : {}),
-      ...(accessToken ? { accessToken } : {}),
+    auth: (cb) => {
+      const accessToken = getStoredAccessToken();
+      cb({
+        ...(meetingToken ? { meetingToken } : {}),
+        ...(accessToken ? { accessToken } : {}),
+      });
     },
     transports: ['websocket', 'polling'],
     reconnection: true,

@@ -37,19 +37,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { formatDuration } from '@/lib/utils';
-
-function formatBytes(bytes = 0) {
-  if (!bytes) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB'];
-  let idx = 0;
-  let val = bytes;
-  while (val >= 1024 && idx < units.length - 1) {
-    val /= 1024;
-    idx += 1;
-  }
-  return `${val.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
-}
+import { formatBytes, formatDuration } from '@/lib/utils';
 
 const NAV_ITEMS = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
@@ -232,20 +220,68 @@ export function AdminPage() {
                 </div>
               ) : (
                 <>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
                     {[
-                      { label: 'Registered Users', value: overviewData?.stats.totalUsers ?? 0, sub: `${overviewData?.stats.activeUsers ?? 0} active` },
-                      { label: 'Total Meetings', value: overviewData?.stats.totalMeetings ?? 0, sub: `${overviewData?.stats.activeMeetings ?? 0} live now` },
-                      { label: 'Scheduled', value: overviewData?.stats.totalScheduled ?? 0, sub: 'Upcoming' },
-                      { label: 'Recordings & Files', value: (overviewData?.stats.totalRecordings ?? 0) + (overviewData?.stats.totalFiles ?? 0), sub: formatBytes(overviewData?.stats.storageBytes?.total) },
+                      {
+                        label: 'Registered Users',
+                        value: overviewData?.stats.totalUsers ?? 0,
+                        sub: `${overviewData?.stats.activeUsers ?? 0} active`,
+                      },
+                      {
+                        label: 'Meetings',
+                        value: overviewData?.stats.totalMeetings ?? 0,
+                        sub: `${overviewData?.stats.activeMeetings ?? 0} live · ${overviewData?.stats.completedMeetings ?? 0} completed`,
+                      },
+                      {
+                        label: 'Scheduled',
+                        value: overviewData?.stats.totalScheduled ?? 0,
+                        sub: 'Upcoming',
+                      },
+                      {
+                        label: 'Recordings',
+                        value: overviewData?.stats.totalRecordings ?? 0,
+                        sub: `${overviewData?.stats.failedRecordingUploads ?? 0} failed upload(s)`,
+                      },
+                      {
+                        label: 'Storage Usage',
+                        value: formatBytes(overviewData?.stats.storageBytes?.total),
+                        sub: `${overviewData?.stats.totalFiles ?? 0} chat file(s)`,
+                      },
                     ].map((stat) => (
                       <Card key={stat.label} className="p-4 space-y-1">
                         <div className="text-xs text-[var(--text-muted)]">{stat.label}</div>
-                        <div className="text-2xl font-semibold">{stat.value}</div>
+                        <div className="text-xl font-semibold">{stat.value}</div>
                         <div className="text-xs text-[var(--text-secondary)]">{stat.sub}</div>
                       </Card>
                     ))}
                   </div>
+
+                  {overviewData?.recentErrors?.length > 0 && (
+                    <Card className="p-4 space-y-2 border-[var(--danger)]/35">
+                      <h2 className="text-sm font-semibold flex items-center gap-1.5 text-[var(--danger)]">
+                        <AlertCircle className="h-4 w-4" />
+                        Recent Application & Upload Errors
+                      </h2>
+                      <div className="space-y-1.5 max-h-40 overflow-y-auto text-xs">
+                        {overviewData.recentErrors.map((err) => (
+                          <div
+                            key={err.id}
+                            className="flex items-center justify-between gap-2 rounded-lg bg-[var(--danger-soft)]/50 px-3 py-1.5"
+                          >
+                            <span className="truncate">
+                              <strong>{err.source}</strong> — {err.message}
+                            </span>
+                            <span className="text-[var(--text-muted)] shrink-0">
+                              {new Date(err.timestamp).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </Card>
+                  )}
 
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                     <Card className="p-5 space-y-3">
@@ -492,6 +528,7 @@ export function AdminPage() {
                       <th className="px-4 py-3 font-medium">Host</th>
                       <th className="px-4 py-3 font-medium">Status</th>
                       <th className="px-4 py-3 font-medium">Participants</th>
+                      <th className="px-4 py-3 font-medium">Duration</th>
                       <th className="px-4 py-3 font-medium">Created</th>
                       <th className="px-4 py-3 font-medium text-right">Actions</th>
                     </tr>
@@ -499,13 +536,13 @@ export function AdminPage() {
                   <tbody className="divide-y divide-[var(--border-subtle)]">
                     {loadingMeetings ? (
                       <tr>
-                        <td colSpan={6} className="px-4 py-8 text-center text-[var(--text-muted)]">
+                        <td colSpan={7} className="px-4 py-8 text-center text-[var(--text-muted)]">
                           Loading meetings...
                         </td>
                       </tr>
                     ) : (meetingsData?.meetings || []).length === 0 ? (
                       <tr>
-                        <td colSpan={6} className="px-4 py-8 text-center text-[var(--text-muted)]">
+                        <td colSpan={7} className="px-4 py-8 text-center text-[var(--text-muted)]">
                           No meetings match your filter
                         </td>
                       </tr>
@@ -527,6 +564,9 @@ export function AdminPage() {
                           </td>
                           <td className="px-4 py-3 font-mono">{m.participantCount}</td>
                           <td className="px-4 py-3 text-[var(--text-secondary)]">
+                            {m.durationSec > 0 ? formatDuration(m.durationSec) : '—'}
+                          </td>
+                          <td className="px-4 py-3 text-[var(--text-secondary)]">
                             {new Date(m.createdAt).toLocaleString()}
                           </td>
                           <td className="px-4 py-3 text-right space-x-1">
@@ -547,7 +587,7 @@ export function AdminPage() {
                                   type: 'deleteMeeting',
                                   id: m.id,
                                   title: `Delete meeting "${m.title}"?`,
-                                  description: 'Removes the meeting record, chat messages, polls, Q&A, and transcript.',
+                                  description: 'Removes the meeting record, chat messages, polls, Q&A, notes, and transcript.',
                                   destructive: true,
                                   successMessage: 'Meeting deleted',
                                 })
@@ -571,7 +611,7 @@ export function AdminPage() {
               <div>
                 <h1 className="text-2xl font-semibold">Recordings & Storage</h1>
                 <p className="text-sm text-[var(--text-secondary)]">
-                  Protected recording playback/deletion and attachment storage audit.
+                  Monitor Drive & application recording status and audit attachment usage. User Google Drive contents and OAuth credentials remain private.
                 </p>
               </div>
 
@@ -602,7 +642,7 @@ export function AdminPage() {
                         (filesData?.summary?.filesBytes || 0)
                     )}
                   </div>
-                  <div className="text-xs text-[var(--text-secondary)]">Cloudinary authenticated delivery</div>
+                  <div className="text-xs text-[var(--text-secondary)]">Drive + App Storage metadata</div>
                 </Card>
               </div>
 
@@ -619,7 +659,7 @@ export function AdminPage() {
               )}
 
               <Card className="p-5 space-y-3">
-                <h2 className="text-sm font-semibold">Recordings</h2>
+                <h2 className="text-sm font-semibold">Recordings & Drive Upload Overview</h2>
                 {loadingRecordings ? (
                   <div className="py-6 text-center text-xs text-[var(--text-muted)]">Loading...</div>
                 ) : (recordingsData?.recordings || []).length === 0 ? (
@@ -633,16 +673,37 @@ export function AdminPage() {
                         key={r.id}
                         className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] p-3 text-xs"
                       >
-                        <div>
-                          <div className="font-medium text-sm">{r.title || 'Recording'}</div>
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-medium text-sm">{r.title || 'Recording'}</span>
+                            <Badge variant={r.destination === 'google_drive' ? 'accent' : 'default'}>
+                              {r.destination === 'google_drive' ? 'Google Drive' : 'App Storage'}
+                            </Badge>
+                            <Badge
+                              variant={
+                                r.uploadStatus === 'completed'
+                                  ? 'success'
+                                  : r.uploadStatus === 'failed' || r.uploadStatus === 'action_required'
+                                    ? 'danger'
+                                    : 'warning'
+                              }
+                            >
+                              Upload: {r.uploadStatus}
+                            </Badge>
+                            <Badge variant="default">Process: {r.processingStatus || r.status}</Badge>
+                          </div>
                           <div className="text-[var(--text-muted)]">
-                            {r.meeting?.meetingCode || 'N/A'} · {r.mode} · {r.status} ·{' '}
-                            {formatDuration(r.durationSec)} · {formatBytes(r.sizeBytes)} · Consent:{' '}
+                            Owner: {r.startedBy?.email || r.startedBy?.name || 'Unknown'} · Meeting:{' '}
+                            {r.meeting?.meetingCode || 'N/A'} · {formatDuration(r.durationSec)} ·{' '}
+                            {formatBytes(r.sizeBytes)} · {new Date(r.createdAt).toLocaleDateString()} · Consent:{' '}
                             {r.consentCount}
                           </div>
+                          {r.uploadError && (
+                            <div className="text-[11px] text-[var(--danger)]">{r.uploadError}</div>
+                          )}
                         </div>
                         <div className="flex items-center gap-1.5">
-                          {r.status === 'ready' && (
+                          {r.hasPlayableAppMedia && (
                             <>
                               <Button
                                 size="sm"
@@ -669,7 +730,8 @@ export function AdminPage() {
                                 type: 'deleteRecording',
                                 id: r.id,
                                 title: `Delete recording "${r.title || r.id}"?`,
-                                description: 'Permanently removes this recording and its stored media.',
+                                description:
+                                  'Removes recording metadata (and app-managed asset if applicable).',
                                 destructive: true,
                                 successMessage: 'Recording deleted',
                               })
@@ -756,105 +818,48 @@ export function AdminPage() {
               ) : (
                 <>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
-                    <Card className="p-4 space-y-1.5">
-                      <div className="flex items-center justify-between font-semibold">
-                        <span className="flex items-center gap-1.5">
-                          <CheckCircle2 className="h-4 w-4 text-[var(--success)]" />
-                          Backend API
-                        </span>
-                        <Badge variant="success">{healthData?.api?.status}</Badge>
-                      </div>
-                      <div className="text-[var(--text-muted)]">
-                        Uptime: {formatDuration(healthData?.api?.uptimeSec)} · RSS:{' '}
-                        {healthData?.api?.memoryMb} MB
-                      </div>
-                    </Card>
-
-                    <Card className="p-4 space-y-1.5">
-                      <div className="flex items-center justify-between font-semibold">
-                        <span className="flex items-center gap-1.5">
-                          <Database className="h-4 w-4 text-[var(--accent-primary)]" />
-                          MongoDB & Socket.IO
-                        </span>
-                        <Badge variant={healthData?.mongodb?.status === 'connected' ? 'success' : 'danger'}>
-                          {healthData?.mongodb?.status}
-                        </Badge>
-                      </div>
-                      <div className="text-[var(--text-muted)]">
-                        Socket.IO: {healthData?.socketIo?.status} ({healthData?.socketIo?.connectedClients} connected)
-                      </div>
-                    </Card>
-
-                    <Card className="p-4 space-y-1.5">
-                      <div className="flex items-center justify-between font-semibold">
-                        <span className="flex items-center gap-1.5">
-                          <Video className="h-4 w-4 text-[var(--accent-primary)]" />
-                          LiveKit Cloud
-                        </span>
-                        <Badge variant={healthData?.livekit?.reachable ? 'success' : 'warning'}>
-                          {healthData?.livekit?.status}
-                        </Badge>
-                      </div>
-                      <div className="text-[var(--text-muted)]">
-                        {healthData?.livekit?.reachable
-                          ? `${healthData.livekit.activeRoomsCount} active SFU room(s)`
-                          : healthData?.livekit?.error || 'Credentials not configured'}
-                      </div>
-                    </Card>
-
-                    <Card className="p-4 space-y-1.5">
-                      <div className="flex items-center justify-between font-semibold">
-                        <span className="flex items-center gap-1.5">
-                          <Mail className="h-4 w-4 text-[var(--accent-primary)]" />
-                          Brevo SMTP
-                        </span>
-                        <Badge variant={healthData?.brevo?.reachable ? 'success' : 'warning'}>
-                          {healthData?.brevo?.status}
-                        </Badge>
-                      </div>
-                      <div className="text-[var(--text-muted)]">
-                        {healthData?.brevo?.configured
-                          ? `${healthData.brevo.host}:${healthData.brevo.port}`
-                          : 'Set BREVO_SMTP_* variables to enable'}
-                      </div>
-                    </Card>
-
-                    <Card className="p-4 space-y-1.5">
-                      <div className="flex items-center justify-between font-semibold">
-                        <span className="flex items-center gap-1.5">
-                          <Calendar className="h-4 w-4 text-[var(--accent-primary)]" />
-                          Background Jobs
-                        </span>
-                        <Badge variant={healthData?.jobs?.failed > 0 ? 'danger' : 'default'}>
-                          {healthData?.jobs?.pending} pending
-                        </Badge>
-                      </div>
-                      <div className="text-[var(--text-muted)]">
-                        Completed: {healthData?.jobs?.completed} · Failed: {healthData?.jobs?.failed}
-                      </div>
-                    </Card>
-
-                    <Card className="p-4 space-y-1.5">
-                      <div className="flex items-center justify-between font-semibold">
-                        <span>Cloudinary</span>
-                        <Badge variant={healthData?.cloudinary?.configured ? 'success' : 'warning'}>
-                          {healthData?.cloudinary?.configured ? 'Configured' : 'Unconfigured'}
-                        </Badge>
-                      </div>
-                      <div className="text-[var(--text-muted)]">Authenticated private storage</div>
-                    </Card>
+                    {(healthData?.services || []).map((svc) => (
+                      <Card key={svc.id} className="p-4 space-y-1.5">
+                        <div className="flex items-center justify-between font-semibold">
+                          <span>{svc.name}</span>
+                          <Badge
+                            variant={
+                              svc.state === 'operational'
+                                ? 'success'
+                                : svc.state === 'degraded'
+                                  ? 'warning'
+                                  : 'danger'
+                            }
+                          >
+                            {svc.state}
+                          </Badge>
+                        </div>
+                        <div className="text-[var(--text-muted)]">{svc.detail}</div>
+                      </Card>
+                    ))}
                   </div>
 
-                  {healthData?.jobs?.recentErrors?.length > 0 && (
+                  {(healthData?.jobs?.recentErrors?.length > 0 ||
+                    healthData?.recordingProcessing?.recentFailures?.length > 0) && (
                     <Card className="p-5 space-y-2">
                       <h2 className="text-sm font-semibold flex items-center gap-1.5 text-[var(--danger)]">
                         <AlertCircle className="h-4 w-4" />
-                        Recent Job Errors
+                        Recent Job & Recording Errors
                       </h2>
                       <div className="space-y-2 text-xs">
-                        {healthData.jobs.recentErrors.map((err) => (
+                        {(healthData?.jobs?.recentErrors || []).map((err) => (
                           <div key={err._id} className="rounded-lg bg-[var(--danger-soft)] p-2.5">
-                            <strong>{err.type}</strong> (attempts: {err.attempts}) — {err.lastError}
+                            <strong>Job: {err.type}</strong> (attempts: {err.attempts}) —{' '}
+                            {err.lastError}
+                          </div>
+                        ))}
+                        {(healthData?.recordingProcessing?.recentFailures || []).map((rec) => (
+                          <div key={rec._id} className="rounded-lg bg-[var(--danger-soft)] p-2.5">
+                            <strong>
+                              Recording ({rec.destination === 'google_drive' ? 'Google Drive' : 'App Storage'}):{' '}
+                              {rec.title || rec._id}
+                            </strong>{' '}
+                            ({rec.uploadStatus}) — {rec.uploadError || 'Upload failed'}
                           </div>
                         ))}
                       </div>
@@ -926,9 +931,28 @@ export function AdminPage() {
                 <div>{userDetailData.user.email}</div>
                 <div className="text-[var(--text-muted)]">
                   Created: {new Date(userDetailData.user.createdAt).toLocaleString()} · 2FA:{' '}
-                  {userDetailData.user.twoFactor?.enabled ? 'Enabled' : 'Off'}
+                  {userDetailData.user.twoFactor?.enabled ? 'Enabled' : 'Off'} · Drive:{' '}
+                  {userDetailData.storageSummary?.googleDriveConnected ? 'Connected' : 'Not connected'}
                 </div>
               </div>
+              {userDetailData.storageSummary && (
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="rounded-lg border border-[var(--border-subtle)] p-2.5">
+                    <div className="text-[var(--text-muted)]">Recordings</div>
+                    <div className="font-semibold text-sm mt-0.5">
+                      {userDetailData.storageSummary.recordingsCount} (
+                      {formatBytes(userDetailData.storageSummary.recordingsBytes)})
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-[var(--border-subtle)] p-2.5">
+                    <div className="text-[var(--text-muted)]">Uploaded Files</div>
+                    <div className="font-semibold text-sm mt-0.5">
+                      {userDetailData.storageSummary.filesCount} (
+                      {formatBytes(userDetailData.storageSummary.filesBytes)})
+                    </div>
+                  </div>
+                </div>
+              )}
               <div>
                 <div className="font-semibold mb-1.5">
                   Active Sessions ({userDetailData.sessions.length})

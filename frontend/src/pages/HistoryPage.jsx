@@ -1,8 +1,24 @@
 import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
-import { Calendar, Clock, FileText, Search, Sparkles, User, Users, Video } from 'lucide-react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Archive,
+  ArchiveRestore,
+  Calendar,
+  Clock,
+  Copy,
+  FileText,
+  NotebookPen,
+  Search,
+  Sparkles,
+  Trash2,
+  User,
+  Users,
+  Video,
+} from 'lucide-react';
+import { toast } from 'sonner';
 import { meetingsApi } from '@/api/endpoints';
+import { getApiErrorMessage } from '@/api/client';
 import { AppHeader } from '@/components/layout/AppHeader';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -11,16 +27,40 @@ import { formatDuration } from '@/lib/utils';
 
 export function HistoryPage() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('all');
+  const [confirmDeleteCode, setConfirmDeleteCode] = useState(null);
+
+  const includeArchived = filter === 'archived';
 
   const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ['meeting-history', query],
-    queryFn: () => meetingsApi.history(query),
+    queryKey: ['meeting-history', query, includeArchived],
+    queryFn: () => meetingsApi.history(query, includeArchived),
+  });
+
+  const archiveMutation = useMutation({
+    mutationFn: ({ code, archived }) => meetingsApi.archive(code, archived),
+    onSuccess: (_res, vars) => {
+      toast.success(vars.archived ? 'Meeting archived from history' : 'Meeting restored to history');
+      queryClient.invalidateQueries({ queryKey: ['meeting-history'] });
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err)),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (code) => meetingsApi.deleteRecord(code),
+    onSuccess: () => {
+      setConfirmDeleteCode(null);
+      toast.success('Meeting record deleted');
+      queryClient.invalidateQueries({ queryKey: ['meeting-history'] });
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err)),
   });
 
   const allMeetings = data?.meetings || [];
   const meetings = useMemo(() => {
+    if (filter === 'archived') return allMeetings.filter((m) => m.isArchived);
     if (filter === 'recorded') return allMeetings.filter((m) => m.recordingsCount > 0);
     if (filter === 'transcript') return allMeetings.filter((m) => m.hasTranscript);
     if (filter === 'summary') return allMeetings.filter((m) => m.summaryStatus === 'ready');
@@ -56,6 +96,7 @@ export function HistoryPage() {
             { id: 'recorded', label: 'Has Recording' },
             { id: 'transcript', label: 'Has Transcript' },
             { id: 'summary', label: 'AI Summary Ready' },
+            { id: 'archived', label: 'Archived' },
           ].map((item) => (
             <button
               key={item.id}
@@ -143,18 +184,85 @@ export function HistoryPage() {
                         ? 'Summary processing'
                         : 'No summary'}
                     </Badge>
+                    {m.hasPersonalNote && (
+                      <Badge variant="default">
+                        <NotebookPen className="mr-1 h-3 w-3" />
+                        Private note
+                      </Badge>
+                    )}
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <Button
                     variant="secondary"
                     size="sm"
                     onClick={() => navigate(`/meetings/${m.meetingCode}/summary`)}
                   >
                     <FileText className="h-3.5 w-3.5" />
-                    Summary & Media
+                    Summary & Notes
                   </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    title="Schedule a new meeting using these security and permission defaults"
+                    onClick={() => navigate('/schedule', { state: { reuseMeeting: m } })}
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    Reuse settings
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    title={m.isArchived ? 'Restore to active history' : 'Archive from history'}
+                    loading={archiveMutation.isPending}
+                    onClick={() =>
+                      archiveMutation.mutate({ code: m.meetingCode, archived: !m.isArchived })
+                    }
+                  >
+                    {m.isArchived ? (
+                      <>
+                        <ArchiveRestore className="h-3.5 w-3.5" />
+                        Restore
+                      </>
+                    ) : (
+                      <>
+                        <Archive className="h-3.5 w-3.5" />
+                        Archive
+                      </>
+                    )}
+                  </Button>
+                  {m.isHost && m.status !== 'live' && (
+                    confirmDeleteCode === m.meetingCode ? (
+                      <div className="flex items-center gap-1">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setConfirmDeleteCode(null)}
+                        >
+                          Cancel
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="destructive"
+                          loading={deleteMutation.isPending}
+                          onClick={() => deleteMutation.mutate(m.meetingCode)}
+                        >
+                          Confirm delete
+                        </Button>
+                      </div>
+                    ) : (
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label="Delete meeting record"
+                        title="Delete meeting record permanently"
+                        onClick={() => setConfirmDeleteCode(m.meetingCode)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5 text-[var(--danger)]" />
+                      </Button>
+                    )
+                  )}
                   {m.status !== 'ended' && (
                     <Button size="sm" onClick={() => navigate(`/join/${m.meetingCode}`)}>
                       <Video className="h-3.5 w-3.5" />

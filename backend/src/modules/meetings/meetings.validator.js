@@ -12,6 +12,9 @@ export const createMeetingSchema = z.object({
   muteOnEntry: z.boolean().optional(),
   defaultVideoOn: z.boolean().optional(),
   screenShareMode: z.enum(Object.values(SCREEN_SHARE_POLICY)).optional(),
+  chatEnabled: z.boolean().optional(),
+  allowPrivateChat: z.boolean().optional(),
+  templateId: z.string().max(64).optional(),
 });
 
 export const joinMeetingSchema = z.object({

@@ -6,6 +6,15 @@ export const updateProfileSchema = z.object({
     .string()
     .regex(/^#[0-9A-Fa-f]{6}$/)
     .optional(),
+  avatarUrl: z
+    .string()
+    .trim()
+    .max(500)
+    .refine(
+      (v) => v === '' || /^https?:\/\//i.test(v),
+      'Profile picture must be a valid http(s) URL'
+    )
+    .optional(),
 });
 
 export const updatePreferencesSchema = z.object({
@@ -44,10 +53,18 @@ export const updatePreferencesSchema = z.object({
     .optional(),
   recording: z
     .object({
+      defaultDestination: z.enum(['google_drive', 'app_storage', 'ask']).optional(),
       defaultMode: z.enum(['video', 'audio_only']).optional(),
       defaultAccessPolicy: z.enum(['host_only', 'participants', 'invited']).optional(),
       retentionDays: z.number().int().min(1).max(365).optional(),
       autoTranscribe: z.boolean().optional(),
+    })
+    .optional(),
+  notifications: z
+    .object({
+      emailEnabled: z.boolean().optional(),
+      inAppEnabled: z.boolean().optional(),
+      meetingRemindersEnabled: z.boolean().optional(),
     })
     .optional(),
   appearance: z

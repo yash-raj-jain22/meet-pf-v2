@@ -6,15 +6,11 @@ const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || window.location.origin;
 let userSocket = null;
 
 export function connectUserSocket() {
-  const accessToken = getStoredAccessToken();
-  if (userSocket) {
-    return userSocket;
-  }
-
   userSocket = io(SOCKET_URL, {
     withCredentials: true,
-    auth: {
-      ...(accessToken ? { accessToken } : {}),
+    auth: (cb) => {
+      const token = getStoredAccessToken();
+      cb(token ? { accessToken: token } : {});
     },
     transports: ['websocket', 'polling'],
     reconnection: true,

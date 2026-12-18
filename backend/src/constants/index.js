@@ -52,6 +52,7 @@ export const JOB_TYPE = {
   SEND_EMAIL: 'send_email',
   MEETING_REMINDER: 'meeting_reminder',
   PROCESS_RECORDING: 'process_recording',
+  UPLOAD_RECORDING_DRIVE: 'upload_recording_drive',
   GENERATE_AI_SUMMARY: 'generate_ai_summary',
   CLEANUP_EXPIRED: 'cleanup_expired',
 };

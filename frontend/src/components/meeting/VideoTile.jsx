@@ -1,5 +1,6 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
+import { VideoQuality } from 'livekit-client';
 import {
   Crown,
   Hand,
@@ -15,6 +16,7 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
+import { VIDEO_QUALITY_PRESETS } from '@/services/mediaEngine';
 import { cn, getInitials } from '@/lib/utils';
 import {
   DropdownMenu,
@@ -37,19 +39,30 @@ function QualityIndicator({ quality }) {
   return <Wifi className={cn('h-3.5 w-3.5', color)} title={`Connection: ${quality || 'unknown'}`} />;
 }
 
+export function classifyOrientation(width, height) {
+  if (!width || !height) return { ratio: 16 / 9, orientation: 'landscape' };
+  const ratio = width / height;
+  const orientation = ratio < 0.9 ? 'portrait' : ratio <= 1.15 ? 'square' : 'landscape';
+  return { ratio, orientation };
+}
+
 export function VideoTile({
   participant,
   videoTrack,
+  videoPublication = null,
   audioTrack,
   isSelf = false,
   isSpeaking = false,
   isPinned = false,
   mirrorVideo = true,
   aspectFit = 'cover',
+  videoQualityPref = 'auto',
+  bandwidthSaver = false,
   lowLightEnhance = false,
   speakerId = '',
   isModerator = false,
   compact = false,
+  onDimensionsDetected = null,
   onTogglePin,
   onMuteParticipant,
   onToggleCanSpeak,
@@ -57,21 +70,67 @@ export function VideoTile({
   onToggleCoHost,
   onRemoveParticipant,
 }) {
+  const tileRef = useRef(null);
   const videoRef = useRef(null);
   const audioRef = useRef(null);
 
+  const [sourceDims, setSourceDims] = useState({
+    width: 16,
+    height: 9,
+    ratio: 16 / 9,
+    orientation: 'landscape',
+  });
+  const [boxSize, setBoxSize] = useState({ width: 0, height: 0 });
+
+  // Measure rendered container dimensions for responsive fitting & adaptive stream quality
+  useEffect(() => {
+    const node = tileRef.current;
+    if (!node || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (!rect) return;
+      setBoxSize((prev) =>
+        Math.abs(prev.width - rect.width) < 12 && Math.abs(prev.height - rect.height) < 12
+          ? prev
+          : { width: Math.round(rect.width), height: Math.round(rect.height) }
+      );
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  // Attach LiveKit video track & inspect true source dimensions (width/height/orientation)
   useEffect(() => {
     const el = videoRef.current;
-    if (!el || !videoTrack) return;
+    if (!el || !videoTrack) return undefined;
     videoTrack.attach(el);
+
+    const readDims = () => {
+      const settings = videoTrack.mediaStreamTrack?.getSettings?.() || {};
+      const w = el.videoWidth || settings.width || 0;
+      const h = el.videoHeight || settings.height || 0;
+      if (w > 0 && h > 0) {
+        const meta = classifyOrientation(w, h);
+        const next = { width: w, height: h, ...meta };
+        setSourceDims(next);
+        onDimensionsDetected?.(participant.participantIdentity, next);
+      }
+    };
+
+    readDims();
+    el.addEventListener('loadedmetadata', readDims);
+    el.addEventListener('resize', readDims);
     return () => {
+      el.removeEventListener('loadedmetadata', readDims);
+      el.removeEventListener('resize', readDims);
       videoTrack.detach(el);
     };
-  }, [videoTrack]);
+  }, [videoTrack, participant.participantIdentity, onDimensionsDetected]);
 
+  // Attach audio output for remote participants
   useEffect(() => {
     const el = audioRef.current;
-    if (!el || !audioTrack || isSelf) return;
+    if (!el || !audioTrack || isSelf) return undefined;
     audioTrack.attach(el);
     if (speakerId && typeof el.setSinkId === 'function') {
       el.setSinkId(speakerId).catch(() => {});
@@ -81,16 +140,47 @@ export function VideoTile({
     };
   }, [audioTrack, isSelf, speakerId]);
 
+  // Tile-aware LiveKit adaptive remote quality subscription (does not alter publisher tracks)
+  useEffect(() => {
+    if (isSelf || !videoPublication || typeof videoPublication.setVideoQuality !== 'function') {
+      return;
+    }
+    const presetCfg = VIDEO_QUALITY_PRESETS[videoQualityPref] || VIDEO_QUALITY_PRESETS.auto;
+    let targetQuality = presetCfg.remoteQuality;
+
+    if (bandwidthSaver || (boxSize.width > 0 && boxSize.width < 270)) {
+      targetQuality = VideoQuality.LOW;
+    } else if (boxSize.width >= 270 && boxSize.width < 600 && targetQuality === VideoQuality.HIGH) {
+      targetQuality = VideoQuality.MEDIUM;
+    }
+
+    try {
+      videoPublication.setVideoQuality(targetQuality);
+    } catch {
+      // ignore if subscription doesn't expose simulcast layers yet
+    }
+  }, [isSelf, videoPublication, boxSize.width, videoQualityPref, bandwidthSaver]);
+
   const showVideo = Boolean(videoTrack && !participant.isCameraOff);
   const isHost = participant.role === 'host';
   const isCoHost = participant.role === 'cohost';
 
+  // Avoid accidental face cropping: portrait/square feeds or mismatched aspect containers always use object-contain
+  const boxRatio = boxSize.height > 0 ? boxSize.width / boxSize.height : 16 / 9;
+  const aspectDiverges = Math.abs(boxRatio - sourceDims.ratio) > 0.65;
+  const shouldContain =
+    aspectFit === 'contain' ||
+    sourceDims.orientation === 'portrait' ||
+    sourceDims.orientation === 'square' ||
+    aspectDiverges;
+
   return (
     <motion.div
+      ref={tileRef}
       layout="position"
-      transition={{ duration: 0.2 }}
+      transition={{ duration: 0.18 }}
       className={cn(
-        'group relative h-full w-full overflow-hidden rounded-2xl border bg-[var(--bg-tile)] select-none transition-shadow',
+        'group relative h-full w-full overflow-hidden rounded-2xl border bg-[var(--bg-tile)] select-none transition-shadow flex items-center justify-center',
         isSpeaking
           ? 'border-[var(--accent-primary)] ring-2 ring-[var(--accent-primary)]/45 shadow-md'
           : 'border-[var(--border-subtle)]'
@@ -99,23 +189,31 @@ export function VideoTile({
       {!isSelf && audioTrack && <audio ref={audioRef} autoPlay />}
 
       {showVideo ? (
-        <video
-          ref={videoRef}
-          autoPlay
-          muted
-          playsInline
-          data-meridian-stage="true"
-          style={
-            lowLightEnhance && isSelf
-              ? { filter: 'brightness(1.16) contrast(1.06)' }
-              : undefined
-          }
+        <div
           className={cn(
-            'h-full w-full transition-transform',
-            aspectFit === 'contain' ? 'object-contain bg-black' : 'object-cover',
-            isSelf && mirrorVideo ? '-scale-x-100' : ''
+            'relative flex h-full w-full items-center justify-center',
+            shouldContain ? 'bg-neutral-950/90' : ''
           )}
-        />
+        >
+          <video
+            ref={videoRef}
+            autoPlay
+            muted
+            playsInline
+            data-meridian-stage="true"
+            data-orientation={sourceDims.orientation}
+            style={
+              lowLightEnhance && isSelf
+                ? { filter: 'brightness(1.16) contrast(1.06)' }
+                : undefined
+            }
+            className={cn(
+              'h-full w-full transition-transform',
+              shouldContain ? 'object-contain' : 'object-cover',
+              isSelf && mirrorVideo ? '-scale-x-100' : ''
+            )}
+          />
+        </div>
       ) : (
         <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[var(--bg-tile)]">
           <div

@@ -13,7 +13,12 @@ A private, Google Meet-inspired video conferencing platform built with JavaScrip
 cp backend/.env.example backend/.env
 cp frontend/.env.example frontend/.env
 ```
-Populate `MONGODB_URI`, `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, and optionally `CLOUDINARY_*`, `BREVO_SMTP_*` / `BREVO_SENDER_EMAIL`, `OPENAI_API_KEY` / `GEMINI_API_KEY`.
+Populate `MONGODB_URI`, `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `BREVO_SMTP_*` / `BREVO_SENDER_EMAIL`, `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_REDIRECT_URI` / `GOOGLE_TOKEN_ENCRYPTION_KEY`, and optionally `CLOUDINARY_*`, `OPENAI_API_KEY` / `GEMINI_API_KEY`.
+
+### Google Drive OAuth 2.0 Setup (Recordings)
+1. Create an OAuth 2.0 **Web application** client in Google Cloud Console and enable the **Google Drive API**.
+2. Add your backend callback URL as an authorized redirect URI (default local: `http://localhost:5000/api/v1/integrations/google-drive/callback`, production: `https://<api-domain>/api/v1/integrations/google-drive/callback`).
+3. Requests use narrow non-restricted scopes (`drive.file` and `userinfo.email`) and store per-user encrypted refresh tokens (`GOOGLE_TOKEN_ENCRYPTION_KEY`, AES-256-GCM).
 
 ### 2. Install & Run
 ```bash
