@@ -30,10 +30,11 @@ export function errorHandler(err, req, res, _next) {
 
   const statusCode = error?.statusCode || 500;
   const code = error?.code || 'INTERNAL_ERROR';
-  const message =
-    statusCode >= 500 && env.isProduction
-      ? 'An unexpected server error occurred'
-      : error?.message || 'Unexpected error';
+  const shouldMaskMessage =
+    statusCode >= 500 && env.isProduction && (!error?.isOperational || statusCode === 500);
+  const message = shouldMaskMessage
+    ? 'An unexpected server error occurred'
+    : error?.message || 'Unexpected error';
 
   if (statusCode >= 500) {
     logger.error({ err, path: req.originalUrl, method: req.method }, 'Unhandled server error');

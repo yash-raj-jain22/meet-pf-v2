@@ -48,7 +48,16 @@ function createOAuthClient() {
 }
 
 function parseDriveErrorReason(err) {
-  const raw = err?.response?.data || err?.errors?.[0] || {};
+  let parsedBody = err?.response?.data;
+  if (!parsedBody && typeof err?.message === 'string' && err.message.trim().startsWith('{')) {
+    try {
+      parsedBody = JSON.parse(err.message);
+    } catch {
+      parsedBody = null;
+    }
+  }
+  const raw = parsedBody || err?.errors?.[0] || {};
+  const googleReason = String(raw?.error?.errors?.[0]?.reason || '').toLowerCase();
   const msg =
     raw?.error_description ||
     raw?.error?.message ||
@@ -60,16 +69,32 @@ function parseDriveErrorReason(err) {
     msgLower.includes('invalid_grant') ||
     msgLower.includes('revoked') ||
     msgLower.includes('token has been expired or revoked') ||
+    msgLower.includes('insufficient authentication scopes') ||
+    msgLower.includes('insufficient permission') ||
+    googleReason === 'insufficientpermissions' ||
     err?.status === 401 ||
     err?.code === 401
   ) {
     return {
       kind: 'revoked',
       message:
-        'Google Drive authorization expired or was revoked. Reconnect your Google account in Settings.',
+        'Google Drive authorization expired, lacked drive.file permissions, or was revoked. Reconnect your Google account in Settings.',
     };
   }
   if (
+    googleReason === 'accessnotconfigured' ||
+    msgLower.includes('has not been used in project') ||
+    msgLower.includes('api has not been used') ||
+    msgLower.includes('it is disabled')
+  ) {
+    return {
+      kind: 'error',
+      message:
+        'Google Drive API (drive.googleapis.com) is not enabled in the Google Cloud project. Enable it in Google Cloud Console and retry.',
+    };
+  }
+  if (
+    googleReason === 'storagequotaexceeded' ||
     msgLower.includes('storagequotaexceeded') ||
     msgLower.includes('quota') ||
     msgLower.includes('insufficient storage')
@@ -79,7 +104,7 @@ function parseDriveErrorReason(err) {
       message: 'Your Google Drive storage quota is full. Free up space and retry the upload.',
     };
   }
-  return { kind: 'error', message: msg };
+  return { kind: 'error', message: String(msg).slice(0, 300) };
 }
 
 export function getSafeDriveSummary(user, connection = null) {
@@ -281,7 +306,14 @@ export async function handleGoogleDriveCallback({ code, state, error }) {
         { new: true }
       );
     } catch (err) {
-      logger.debug({ err }, 'Could not auto-create default Meridian Recordings Drive folder');
+      logger.warn({ err }, 'Could not auto-create default Meridian Recordings Drive folder');
+      if (err?.message && err?.code !== 'GOOGLE_DRIVE_REVOKED') {
+        connection = await UserGoogleDriveConnection.findOneAndUpdate(
+          { _id: connection._id },
+          { $set: { lastError: err.message } },
+          { new: true }
+        );
+      }
     }
   }
 
@@ -522,6 +554,7 @@ export async function selectDriveFolderForUser(userId, folder) {
         $set: {
           selectedFolderId: folder.id,
           selectedFolderName: folder.name,
+          lastError: '',
         },
       },
       { new: true }

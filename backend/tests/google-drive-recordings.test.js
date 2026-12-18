@@ -583,4 +583,90 @@ describe('Phase 2: Google Drive OAuth, Encrypted Tokens & Recording Uploads', ()
     assert.equal(testB.body.data.valid, true);
     assert.equal((await userBAgent.get(`/api/v1/recordings/${recBId}/download`)).status, 200);
   });
+
+  it('returns clear 502 badGateway & 401 scope errors on Drive folder creation instead of ApiError.badGateway TypeError', async () => {
+    const { ApiError } = await import('../src/utils/ApiError.js');
+    const badGw = ApiError.badGateway('Upstream failed', 'GOOGLE_DRIVE_ERROR');
+    assert.equal(badGw.statusCode, 502);
+    assert.equal(badGw.code, 'GOOGLE_DRIVE_ERROR');
+    assert.equal(badGw.isOperational, true);
+
+    const errUserAgent = request.agent(baseUrl);
+    await errUserAgent.post('/api/v1/auth/register').send({
+      name: 'Drive Err User',
+      email: 'driveerr@meridian.local',
+      password: 'Password123!',
+    });
+
+    let folderMode = 'ok';
+    setGoogleDriveTestHandlers({
+      buildAuthUrl: ({ state }) =>
+        `https://accounts.google.com/o/oauth2/v2/auth?state=${encodeURIComponent(state)}`,
+      exchangeCode: async () => ({
+        tokens: {
+          access_token: 'acc-err',
+          refresh_token: 'ref-err-secret',
+          expiry_date: Date.now() + 3600_000,
+          scope: 'https://www.googleapis.com/auth/drive.file',
+        },
+        email: 'drive.err@gmail.com',
+        googleSub: 'sub-err',
+      }),
+      getAccessToken: async () => 'token-err',
+      createFolder: async (_uid, name) => {
+        if (folderMode === 'disabled') {
+          const gErr = new Error(
+            'Google Drive API has not been used in project 999 before or it is disabled.'
+          );
+          gErr.response = {
+            data: {
+              error: {
+                code: 403,
+                message: 'Google Drive API has not been used in project 999 before or it is disabled.',
+                errors: [{ reason: 'accessNotConfigured' }],
+              },
+            },
+          };
+          throw gErr;
+        }
+        if (folderMode === 'insufficient_scope') {
+          const gErr = new Error('Insufficient Permission');
+          gErr.response = {
+            data: {
+              error: {
+                code: 403,
+                message: 'Request had insufficient authentication scopes.',
+                errors: [{ reason: 'insufficientPermissions' }],
+              },
+            },
+          };
+          throw gErr;
+        }
+        return { id: `fld-${name}`, name };
+      },
+    });
+
+    const urlRes = await errUserAgent.post('/api/v1/integrations/google-drive/connect-url').send({});
+    const state = new URL(urlRes.body.data.authUrl).searchParams.get('state');
+    await request(baseUrl).get(
+      `/api/v1/integrations/google-drive/callback?code=c1&state=${encodeURIComponent(state)}`
+    );
+
+    // 1. Google Drive API disabled -> 502 GOOGLE_DRIVE_ERROR with actionable message
+    folderMode = 'disabled';
+    const disabledRes = await errUserAgent
+      .post('/api/v1/integrations/google-drive/folders')
+      .send({ name: 'New Folder', select: true });
+    assert.equal(disabledRes.status, 502);
+    assert.equal(disabledRes.body.error.code, 'GOOGLE_DRIVE_ERROR');
+    assert.match(disabledRes.body.error.message, /drive\.googleapis\.com/i);
+
+    // 2. Insufficient scopes -> 401 GOOGLE_DRIVE_REVOKED prompting reconnect
+    folderMode = 'insufficient_scope';
+    const scopeRes = await errUserAgent
+      .post('/api/v1/integrations/google-drive/folders')
+      .send({ name: 'New Folder', select: true });
+    assert.equal(scopeRes.status, 401);
+    assert.equal(scopeRes.body.error.code, 'GOOGLE_DRIVE_REVOKED');
+  });
 });
