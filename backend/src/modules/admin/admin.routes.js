@@ -46,11 +46,21 @@ router.get('/meetings', ...requirePermission('view_meetings'), ctrl.listMeetings
 router.get('/meetings/:id', ...requirePermission('view_meetings'), ctrl.getMeetingDetails);
 router.delete('/meetings/:id', ...requirePermission('manage_meetings'), ctrl.deleteMeeting);
 
-// Support / Observer Mode
-router.get('/support/sessions', ...requireAnyPermission(['enter_support_observer_mode', 'view_audit_logs']), extCtrl.listSupport);
+// Support / Observer Mode & Admin Emergency Intervention
+router.get('/support/policy', ...requireAnyPermission(['enter_support_observer_mode', 'admin_intervention', 'view_audit_logs']), extCtrl.getSupportPolicyAdmin);
+router.patch('/support/policy', ...requireOwner, extCtrl.saveSupportPolicyAdmin);
+router.get('/support/sessions', ...requireAnyPermission(['enter_support_observer_mode', 'admin_intervention', 'view_audit_logs']), extCtrl.listSupport);
+router.get('/support/users/:id', ...requirePermission('view_users'), extCtrl.accountSupportProfileAdmin);
 router.post('/support/meetings/:code/request', ...requirePermission('enter_support_observer_mode'), extCtrl.requestObserver);
 router.post('/support/sessions/:sessionId/join', ...requirePermission('enter_support_observer_mode'), extCtrl.joinObserver);
-router.post('/support/sessions/:sessionId/end', ...requireAnyPermission(['enter_support_observer_mode', 'manage_meetings']), extCtrl.closeSupport);
+router.post('/support/sessions/:sessionId/end', ...requireAnyPermission(['enter_support_observer_mode', 'admin_intervention', 'manage_meetings']), extCtrl.closeSupport);
+router.post('/support/interventions/:code/start', ...requirePermission('admin_intervention'), extCtrl.startInterventionAdmin);
+router.get('/support/interventions/:sessionId/diagnostics', ...requirePermission('admin_intervention'), extCtrl.interventionDiagnosticsAdmin);
+router.post('/support/interventions/:sessionId/action', ...requirePermission('admin_intervention'), extCtrl.interventionActionAdmin);
+
+// Authentication Settings (Google Sign-In & Email OTP)
+router.get('/auth/settings', ...requirePermission('manage_auth_settings'), extCtrl.getAuthSettingsAdmin);
+router.patch('/auth/settings', ...requirePermission('manage_auth_settings'), extCtrl.saveAuthSettingsAdmin);
 
 // Recordings & Storage Files
 router.get('/recordings', ...requirePermission('view_recordings'), ctrl.listRecordings);
@@ -64,22 +74,33 @@ router.get('/storage/policy', ...requireAnyPermission(['manage_storage_providers
 router.patch('/storage/policy', ...requireAnyPermission(['manage_storage_providers', 'manage_recording_policies']), extCtrl.saveStoragePolicyAdmin);
 router.post('/storage/retention/preview', ...requirePermission('manage_recording_policies'), extCtrl.previewRetentionAdmin);
 
-// Email Infrastructure, Templates, Automations, Announcements
-router.get('/email/overview', ...requireAnyPermission(['manage_email_config', 'send_email_campaigns']), extCtrl.emailOverview);
+// Email Infrastructure, Studio, Templates, Automations, Announcements
+router.get('/email/overview', ...requireAnyPermission(['manage_email_config', 'create_email_campaigns', 'approve_email_campaigns', 'send_email_campaigns']), extCtrl.emailOverview);
 router.patch('/email/config', ...requirePermission('manage_email_config'), extCtrl.saveEmailConfig);
+router.patch('/email/queue', ...requirePermission('manage_email_config'), extCtrl.saveEmailQueueSettings);
+router.post('/email/sender-preview', ...requireAnyPermission(['manage_email_config', 'create_email_campaigns', 'send_email_campaigns']), extCtrl.previewSender);
 router.post('/email/verify', ...requirePermission('manage_email_config'), extCtrl.verifyEmailConfig);
 router.post('/email/test', ...requirePermission('manage_email_config'), extCtrl.sendTestEmail);
+router.get('/email/branding', ...requireAnyPermission(['manage_email_config', 'create_email_campaigns', 'send_email_campaigns']), extCtrl.getEmailBranding);
+router.patch('/email/branding', ...requirePermission('manage_email_config'), extCtrl.saveEmailBranding);
 router.get('/email/gmail/connect-url', ...requirePermission('manage_email_config'), extCtrl.getGmailConnectUrl);
-router.get('/email/templates', ...requireAnyPermission(['manage_email_config', 'send_email_campaigns']), extCtrl.getTemplates);
+router.get('/email/templates', ...requireAnyPermission(['manage_email_config', 'create_email_campaigns', 'send_email_campaigns']), extCtrl.getTemplates);
+router.post('/email/templates', ...requirePermission('manage_email_config'), extCtrl.createTemplate);
+router.post('/email/templates/:key/duplicate', ...requirePermission('manage_email_config'), extCtrl.duplicateTemplate);
+router.delete('/email/templates/:key', ...requirePermission('manage_email_config'), extCtrl.removeTemplate);
 router.patch('/email/templates/:key', ...requirePermission('manage_email_config'), extCtrl.editTemplate);
 router.post('/email/templates/:key/restore', ...requirePermission('manage_email_config'), extCtrl.resetTemplate);
-router.post('/email/templates/:key/preview', ...requireAnyPermission(['manage_email_config', 'send_email_campaigns']), extCtrl.previewTemplate);
+router.post('/email/templates/:key/versions/:version/restore', ...requirePermission('manage_email_config'), extCtrl.restoreTemplateVer);
+router.post('/email/templates/:key/preview', ...requireAnyPermission(['manage_email_config', 'create_email_campaigns', 'send_email_campaigns']), extCtrl.previewTemplate);
 router.get('/email/automations', ...requireAnyPermission(['manage_email_config', 'send_email_campaigns']), extCtrl.getAutomations);
 router.patch('/email/automations/:key', ...requirePermission('manage_email_config'), extCtrl.editAutomation);
-router.post('/email/campaigns/estimate', ...requirePermission('send_email_campaigns'), extCtrl.estimateCampaign);
-router.post('/email/campaigns', ...requirePermission('send_email_campaigns'), extCtrl.createCampaign);
-router.post('/email/campaigns/:id/queue', ...requirePermission('send_email_campaigns'), extCtrl.queueCampaign);
-router.post('/email/campaigns/:id/cancel', ...requirePermission('send_email_campaigns'), extCtrl.cancelCampaignById);
+router.post('/email/campaigns/estimate', ...requireAnyPermission(['create_email_campaigns', 'approve_email_campaigns', 'send_email_campaigns']), extCtrl.estimateCampaign);
+router.post('/email/campaigns', ...requireAnyPermission(['create_email_campaigns', 'approve_email_campaigns', 'send_email_campaigns']), extCtrl.createCampaign);
+router.post('/email/campaigns/:id/queue', ...requireAnyPermission(['approve_email_campaigns', 'send_email_campaigns']), extCtrl.queueCampaign);
+router.post('/email/campaigns/:id/pause', ...requireAnyPermission(['approve_email_campaigns', 'send_email_campaigns']), extCtrl.pauseCampaignById);
+router.post('/email/campaigns/:id/resume', ...requireAnyPermission(['approve_email_campaigns', 'send_email_campaigns']), extCtrl.resumeCampaignById);
+router.post('/email/campaigns/:id/duplicate', ...requireAnyPermission(['create_email_campaigns', 'approve_email_campaigns', 'send_email_campaigns']), extCtrl.duplicateCampaignById);
+router.post('/email/campaigns/:id/cancel', ...requireAnyPermission(['approve_email_campaigns', 'send_email_campaigns']), extCtrl.cancelCampaignById);
 
 // Newsletter Subscribers
 router.get('/newsletter/subscribers', ...requirePermission('manage_subscribers'), extCtrl.listSubscribers);

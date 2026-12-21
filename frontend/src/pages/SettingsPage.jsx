@@ -8,6 +8,7 @@ import {
   Disc,
   HardDrive,
   KeyRound,
+  MailCheck,
   Monitor,
   Palette,
   Scale,
@@ -17,7 +18,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { authApi, integrationsApi, usersApi } from '@/api/endpoints';
+import { authApi, integrationsApi, newsletterApi, usersApi } from '@/api/endpoints';
 import { getApiErrorMessage } from '@/api/client';
 import { setUser } from '@/store/authSlice';
 import { setReducedMotion, setThemePreference } from '@/store/themeSlice';
@@ -35,6 +36,7 @@ import { DiagnosticsPanel } from '@/components/meeting/DiagnosticsPanel';
 import { GoogleDriveCard } from '@/components/settings/GoogleDriveCard';
 import { CloudStorageCards } from '@/components/settings/CloudStorageCards';
 import { AvatarUploaderCard } from '@/components/settings/AvatarUploaderCard';
+import { EmailOtpCard } from '@/components/auth/EmailOtpCard';
 import { LegalPrivacySection } from '@/components/settings/LegalPrivacySection';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -87,6 +89,12 @@ export function SettingsPage() {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
 
+  // Email OTP verification & change email state
+  const [verifyOtpChallenge, setVerifyOtpChallenge] = useState(null);
+  const [changeEmailInput, setChangeEmailInput] = useState('');
+  const [changeEmailChallenge, setChangeEmailChallenge] = useState(null);
+  const [sendingEmailOtp, setSendingEmailOtp] = useState(false);
+
   // 2FA state
   const [twoFaSetup, setTwoFaSetup] = useState(null);
   const [twoFaCode, setTwoFaCode] = useState('');
@@ -112,6 +120,11 @@ export function SettingsPage() {
   const { data: driveStatus } = useQuery({
     queryKey: ['google-drive-status'],
     queryFn: integrationsApi.googleDriveStatus,
+  });
+
+  const { data: myNewsletterStatus } = useQuery({
+    queryKey: ['my-newsletter-status'],
+    queryFn: newsletterApi.myStatus,
   });
 
   const savePreferences = async (section, data) => {
@@ -297,34 +310,185 @@ export function SettingsPage() {
                   Manage in Recording
                 </Button>
               </div>
+              {user?.authProviders?.google?.sub && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] p-3.5 text-sm">
+                  <div>
+                    <div className="font-medium flex items-center gap-2">
+                      Google Sign-In
+                      <Badge variant="success">Linked</Badge>
+                    </div>
+                    <div className="text-xs text-[var(--text-muted)]">
+                      {user.authProviders.google.email || user.email}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </Card>
+
+            {/* Email Verification & Change Email via OTP */}
+            <Card className="p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-semibold flex items-center gap-2">
+                    <MailCheck className="h-4 w-4 text-[var(--accent-primary)]" />
+                    Email address &amp; OTP verification
+                  </h2>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    Current email: <strong className="text-[var(--text-primary)]">{user?.email}</strong>
+                  </p>
+                </div>
+                <Badge variant={user?.emailVerified ? 'success' : 'warning'}>
+                  {user?.emailVerified ? 'Verified' : 'Unverified'}
+                </Badge>
+              </div>
+
+              {!user?.emailVerified && !verifyOtpChallenge && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  loading={sendingEmailOtp}
+                  onClick={async () => {
+                    setSendingEmailOtp(true);
+                    try {
+                      const res = await authApi.requestOtp({
+                        email: user.email,
+                        purpose: 'register_verify',
+                      });
+                      setVerifyOtpChallenge(res);
+                      toast.success(`Verification code sent to ${user.email}`);
+                    } catch (err) {
+                      toast.error(getApiErrorMessage(err));
+                    } finally {
+                      setSendingEmailOtp(false);
+                    }
+                  }}
+                >
+                  Send verification OTP
+                </Button>
+              )}
+
+              {verifyOtpChallenge && (
+                <div className="rounded-xl border border-[var(--border-subtle)] p-4">
+                  <EmailOtpCard
+                    email={user?.email}
+                    purpose="register_verify"
+                    title="Verify account email"
+                    initialExpiresAt={verifyOtpChallenge.expiresAt}
+                    initialResendAt={verifyOtpChallenge.resendAvailableAt}
+                    onVerified={async () => {
+                      toast.success('Email address verified');
+                      setVerifyOtpChallenge(null);
+                      const me = await authApi.me().catch(() => null);
+                      if (me?.user) dispatch(setUser(me.user));
+                    }}
+                    onCancel={() => setVerifyOtpChallenge(null)}
+                  />
+                </div>
+              )}
+
+              <div className="border-t border-[var(--border-subtle)] pt-4 space-y-3">
+                <div className="text-xs font-medium text-[var(--text-secondary)]">
+                  Change email address (verified via 6-digit OTP sent to new address)
+                </div>
+                {!changeEmailChallenge ? (
+                  <form
+                    className="flex flex-wrap gap-2"
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      const next = changeEmailInput.trim().toLowerCase();
+                      if (!next) return;
+                      setSendingEmailOtp(true);
+                      try {
+                        const res = await authApi.requestOtp({
+                          purpose: 'email_change',
+                          newEmail: next,
+                        });
+                        setChangeEmailChallenge({ email: next, ...res });
+                        toast.success(`Verification OTP sent to ${next}`);
+                      } catch (err) {
+                        toast.error(getApiErrorMessage(err));
+                      } finally {
+                        setSendingEmailOtp(false);
+                      }
+                    }}
+                  >
+                    <Input
+                      type="email"
+                      required
+                      value={changeEmailInput}
+                      onChange={(e) => setChangeEmailInput(e.target.value)}
+                      placeholder="new-email@example.com"
+                      className="max-w-xs"
+                    />
+                    <Button type="submit" size="sm" variant="secondary" loading={sendingEmailOtp}>
+                      Send OTP to new email
+                    </Button>
+                  </form>
+                ) : (
+                  <div className="rounded-xl border border-[var(--border-subtle)] p-4">
+                    <EmailOtpCard
+                      email={changeEmailChallenge.email}
+                      purpose="email_change"
+                      title="Confirm new email address"
+                      initialExpiresAt={changeEmailChallenge.expiresAt}
+                      initialResendAt={changeEmailChallenge.resendAvailableAt}
+                      onSubmitCode={async (code) => {
+                        const res = await authApi.verifyOtp({
+                          email: changeEmailChallenge.email,
+                          newEmail: changeEmailChallenge.email,
+                          purpose: 'email_change',
+                          code,
+                        });
+                        if (res.user) dispatch(setUser(res.user));
+                        setChangeEmailChallenge(null);
+                        setChangeEmailInput('');
+                        toast.success('Account email address updated');
+                      }}
+                      onCancel={() => setChangeEmailChallenge(null)}
+                    />
+                  </div>
+                )}
+              </div>
             </Card>
 
             {/* Password, 2FA & Active Sessions */}
             <Card className="p-6 space-y-4">
-              <h2 className="text-base font-semibold flex items-center gap-2">
-                <KeyRound className="h-4 w-4 text-[var(--accent-primary)]" />
-                Change password
-              </h2>
-              <form onSubmit={handleChangePassword} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <Input
-                  type="password"
-                  required
-                  placeholder="Current password"
-                  value={currentPassword}
-                  onChange={(e) => setCurrentPassword(e.target.value)}
-                />
-                <Input
-                  type="password"
-                  required
-                  minLength={8}
-                  placeholder="New password (8+ chars)"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                />
-                <Button type="submit" variant="secondary">
-                  Update password
-                </Button>
-              </form>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-base font-semibold flex items-center gap-2">
+                  <KeyRound className="h-4 w-4 text-[var(--accent-primary)]" />
+                  Change password
+                </h2>
+                {user?.hasPassword === false && (
+                  <Badge variant="default">Google / OTP account (no password set)</Badge>
+                )}
+              </div>
+              {user?.hasPassword === false ? (
+                <p className="text-xs text-[var(--text-muted)]">
+                  You sign in using Google Sign-In or Email OTP. Use &ldquo;Forgot password&rdquo; on the sign-in screen if you ever want to add a password.
+                </p>
+              ) : (
+                <form onSubmit={handleChangePassword} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <Input
+                    type="password"
+                    required
+                    placeholder="Current password"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                  />
+                  <Input
+                    type="password"
+                    required
+                    minLength={8}
+                    placeholder="New password (8+ chars)"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                  />
+                  <Button type="submit" variant="secondary">
+                    Update password
+                  </Button>
+                </form>
+              )}
             </Card>
 
             <Card className="p-6 space-y-4">
@@ -945,6 +1109,90 @@ export function SettingsPage() {
                 </div>
               </div>
             </Card>
+
+            <Card className="p-6 space-y-4 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-semibold">Newsletter &amp; Email Preferences</h2>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    Opt-in product updates and announcements. Separate from required security, OTP, and meeting notifications.
+                  </p>
+                </div>
+                <Badge variant={myNewsletterStatus?.subscribed ? 'success' : 'default'}>
+                  {myNewsletterStatus?.subscribed ? 'Subscribed' : 'Not subscribed'}
+                </Badge>
+              </div>
+
+              {myNewsletterStatus?.subscribed ? (
+                <div className="space-y-3 border-t border-[var(--border-subtle)] pt-3">
+                  {[
+                    ['productUpdates', 'Product updates & release notes'],
+                    ['featureAnnouncements', 'New feature announcements'],
+                    ['newsletters', 'Periodic Meridian newsletter'],
+                    ['occasionalPromotions', 'Occasional special invitations'],
+                  ].map(([key, label]) => (
+                    <div key={key} className="flex items-center justify-between gap-4">
+                      <span>{label}</span>
+                      <Switch
+                        checked={Boolean(myNewsletterStatus.preferences?.[key])}
+                        onCheckedChange={async (v) => {
+                          try {
+                            await newsletterApi.myPreferences({
+                              preferences: {
+                                ...myNewsletterStatus.preferences,
+                                [key]: v,
+                              },
+                            });
+                            queryClient.invalidateQueries({ queryKey: ['my-newsletter-status'] });
+                            toast.success('Newsletter preference updated');
+                          } catch (err) {
+                            toast.error(getApiErrorMessage(err));
+                          }
+                        }}
+                      />
+                    </div>
+                  ))}
+                  <div className="pt-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={async () => {
+                        try {
+                          await newsletterApi.myPreferences({ unsubscribe: true });
+                          queryClient.invalidateQueries({ queryKey: ['my-newsletter-status'] });
+                          toast.success('Unsubscribed from newsletter emails');
+                        } catch (err) {
+                          toast.error(getApiErrorMessage(err));
+                        }
+                      }}
+                    >
+                      Unsubscribe from all newsletters
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <span className="text-xs text-[var(--text-muted)]">
+                    Explicit consent required before receiving optional newsletters.
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={async () => {
+                      try {
+                        await newsletterApi.mySubscribe({ consent: true, source: 'preference_center' });
+                        queryClient.invalidateQueries({ queryKey: ['my-newsletter-status'] });
+                        toast.success('Subscribed to Meridian newsletter updates');
+                      } catch (err) {
+                        toast.error(getApiErrorMessage(err));
+                      }
+                    }}
+                  >
+                    Subscribe to updates
+                  </Button>
+                </div>
+              )}
+            </Card>
           </TabsContent>
 
           {/* 6. APPEARANCE */}
@@ -991,6 +1239,7 @@ export function SettingsPage() {
           {/* 7. LEGAL & PRIVACY */}
           <TabsContent value="legal">
             <LegalPrivacySection
+              user={user}
               driveStatus={driveStatus}
               onNavigateSettingsTab={(nextTab) => {
                 setActiveTab(nextTab);

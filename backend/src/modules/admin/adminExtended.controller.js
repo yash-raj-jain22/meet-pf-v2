@@ -14,24 +14,41 @@ import { getEmailDashboardAnalytics } from '../../services/email/emailAnalyticsS
 import {
   cancelCampaign,
   createAndQueueCampaign,
+  duplicateCampaign,
   ensureDefaultAutomationRules,
+  pauseCampaign,
   queueExistingCampaign,
   resolveCampaignRecipients,
+  resumeCampaign,
   updateAutomationRule,
 } from '../../services/email/emailAutomationService.js';
 import {
   completeGmailOAuthCallback,
   createGmailOAuthConnectUrl,
+  getEmailQueueConfig,
   getMaskedEmailConfig,
   updateEmailConfig,
+  updateEmailQueueConfig,
 } from '../../services/email/emailConfigService.js';
 import {
+  createEmailTemplate,
+  deleteEmailTemplate,
+  duplicateEmailTemplate,
+  EMAIL_STYLE_PRESETS,
+  getEmailBrandingConfig,
   listEmailTemplates,
   renderTemplateByKey,
   restoreDefaultEmailTemplate,
+  restoreTemplateVersion,
+  SUPPORTED_BLOCK_TYPES,
+  updateEmailBrandingConfig,
   updateEmailTemplate,
 } from '../../services/email/emailTemplateService.js';
-import { sendEmail, verifyEmailProviders } from '../../services/emailService.js';
+import {
+  previewEffectiveSender,
+  sendEmail,
+  verifyEmailProviders,
+} from '../../services/emailService.js';
 import {
   getRateLimitOverview,
   updateRateLimitRule,
@@ -50,10 +67,20 @@ import {
   updateStoragePolicy,
 } from '../../services/storage/storageConfigService.js';
 import {
+  getAuthSettings,
+  updateAuthSettings,
+} from '../../services/authSettingsService.js';
+import {
   endSupportSession,
+  getAdminAccountSupportProfile,
+  getInterventionMeetingDiagnostics,
+  getSupportPolicy,
   joinMeetingAsObserver,
   listSupportSessions,
+  performInterventionAction,
   requestMeetingObserverAccess,
+  startAdminIntervention,
+  updateSupportPolicy,
 } from '../../services/supportModeService.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
@@ -176,14 +203,98 @@ export const closeSupport = asyncHandler(async (req, res) => {
   res.json({ ok: true, data: { session } });
 });
 
+export const getSupportPolicyAdmin = asyncHandler(async (_req, res) => {
+  const policy = await getSupportPolicy();
+  res.json({ ok: true, data: { policy } });
+});
+
+export const saveSupportPolicyAdmin = asyncHandler(async (req, res) => {
+  const policy = await updateSupportPolicy(req.body, req.user, req.ip);
+  res.json({ ok: true, data: { policy } });
+});
+
+export const startInterventionAdmin = asyncHandler(async (req, res) => {
+  const session = await startAdminIntervention({
+    meetingCode: req.params.code,
+    reason: req.body?.reason,
+    durationMinutes: req.body?.durationMinutes,
+    password: req.body?.password || '',
+    totpCode: req.body?.totpCode || '',
+    otpCode: req.body?.otpCode || '',
+    actor: req.user,
+    ipAddress: req.ip,
+  });
+  res.status(201).json({ ok: true, data: { session } });
+});
+
+export const interventionDiagnosticsAdmin = asyncHandler(async (req, res) => {
+  const data = await getInterventionMeetingDiagnostics({
+    sessionId: req.params.sessionId,
+    actor: req.user,
+  });
+  res.json({ ok: true, data });
+});
+
+export const interventionActionAdmin = asyncHandler(async (req, res) => {
+  const result = await performInterventionAction({
+    sessionId: req.params.sessionId,
+    action: req.body?.action,
+    targetIdentity: req.body?.targetIdentity || '',
+    reason: req.body?.reason || '',
+    actor: req.user,
+    ipAddress: req.ip,
+  });
+  res.json({ ok: true, data: result });
+});
+
+export const accountSupportProfileAdmin = asyncHandler(async (req, res) => {
+  const data = await getAdminAccountSupportProfile(req.params.id);
+  await audit(
+    req.user,
+    'support.account_profile_viewed',
+    'user',
+    req.params.id,
+    data.account.email,
+    {},
+    req.ip
+  );
+  res.json({ ok: true, data });
+});
+
+// ── AUTHENTICATION & OTP CONFIGURATION ──────────────────────────────
+export const getAuthSettingsAdmin = asyncHandler(async (_req, res) => {
+  const settings = await getAuthSettings();
+  res.json({ ok: true, data: { settings } });
+});
+
+export const saveAuthSettingsAdmin = asyncHandler(async (req, res) => {
+  const settings = await updateAuthSettings(req.body, req.user._id);
+  await audit(
+    req.user,
+    'auth.settings_updated',
+    'system',
+    'auth',
+    'Authentication Settings',
+    {
+      googleSignInEnabled: settings.googleSignInEnabled,
+      emailOtpLoginEnabled: settings.emailOtpLoginEnabled,
+      requireEmailVerification: settings.requireEmailVerification,
+    },
+    req.ip
+  );
+  res.json({ ok: true, data: { settings } });
+});
+
 // ── EMAIL INFRASTRUCTURE, TEMPLATES, AUTOMATIONS & CAMPAIGNS ───────
 export const emailOverview = asyncHandler(async (req, res) => {
-  const [config, dashboard, status] = await Promise.all([
+  const [config, queueConfig, branding, dashboard, status] = await Promise.all([
     getMaskedEmailConfig(),
+    getEmailQueueConfig(),
+    getEmailBrandingConfig(),
     getEmailDashboardAnalytics({ days: Number(req.query.days || 30) }),
     verifyEmailProviders(),
   ]);
-  res.json({ ok: true, data: { config, status, ...dashboard } });
+  res.json({ ok: true, data: { config, queueConfig, branding, status, ...dashboard } });
 });
 
 export const saveEmailConfig = asyncHandler(async (req, res) => {
@@ -194,10 +305,37 @@ export const saveEmailConfig = asyncHandler(async (req, res) => {
     'system',
     'email',
     'Email Provider Settings',
-    { primaryProvider: config.primaryProvider, fallbackProvider: config.fallbackProvider },
+    {
+      primaryProvider: config.primaryProvider,
+      fallbackProvider: config.fallbackProvider,
+      senderEmail: config.effectiveSender?.senderEmail || config.senderEmail || '',
+    },
     req.ip
   );
   res.json({ ok: true, data: { config } });
+});
+
+export const saveEmailQueueSettings = asyncHandler(async (req, res) => {
+  const queueConfig = await updateEmailQueueConfig(req.body, req.user._id);
+  await audit(
+    req.user,
+    'email.queue_updated',
+    'system',
+    'email_queue',
+    'Email Batch Queue Config',
+    queueConfig,
+    req.ip
+  );
+  res.json({ ok: true, data: { queueConfig } });
+});
+
+export const previewSender = asyncHandler(async (req, res) => {
+  const sender = await previewEffectiveSender({
+    category: req.body?.category || 'transactional',
+    templateKey: req.body?.templateKey || '',
+    forceProvider: req.body?.provider || '',
+  });
+  res.json({ ok: true, data: { sender } });
 });
 
 export const verifyEmailConfig = asyncHandler(async (_req, res) => {
@@ -206,17 +344,46 @@ export const verifyEmailConfig = asyncHandler(async (_req, res) => {
 });
 
 export const sendTestEmail = asyncHandler(async (req, res) => {
-  const { to, provider = '', templateKey = '', subject, htmlBody } = req.body;
+  const {
+    to,
+    provider = '',
+    templateKey = '',
+    category = 'transactional',
+    subject,
+    htmlBody,
+    blocks,
+    stylePreset,
+    previewText,
+    variables = {},
+  } = req.body;
   if (!to) throw ApiError.badRequest('Recipient email is required');
 
+  const resolvedSender = await previewEffectiveSender({
+    category,
+    templateKey,
+    forceProvider: provider,
+  });
+
   const content = templateKey
-    ? await renderTemplateByKey(templateKey, { userName: req.user.name }, { subject, htmlBody })
+    ? await renderTemplateByKey(
+        templateKey,
+        { userName: req.user.name, userEmail: req.user.email, ...variables },
+        {
+          ...(subject ? { subject } : {}),
+          ...(htmlBody ? { htmlBody } : {}),
+          ...(Array.isArray(blocks) && blocks.length ? { blocks } : {}),
+          ...(stylePreset ? { stylePreset } : {}),
+          ...(previewText ? { previewText } : {}),
+          category,
+          skipRequiredCheck: true,
+        }
+      )
     : {
-        subject: subject || 'Meridian SMTP Configuration Test',
+        subject: subject || 'Meridian HTTPS Email API Configuration Test',
         html:
           htmlBody ||
-          `<p>Hello ${req.user.name},</p><p>This test confirms email delivery is working cleanly via your Meridian Admin configuration.</p>`,
-        text: 'Meridian email delivery test successful.',
+          `<p>Hello ${req.user.name},</p><p>This test confirms email delivery is working over HTTPS APIs via your Meridian Admin configuration.</p>`,
+        text: 'Meridian HTTPS email API delivery test successful.',
       };
 
   const result = await sendEmail({
@@ -224,12 +391,33 @@ export const sendTestEmail = asyncHandler(async (req, res) => {
     subject: content.subject,
     html: content.html,
     text: content.text,
-    category: 'transactional',
-    templateKey: templateKey || 'smtp_test',
+    category,
+    priority: 'high',
+    templateKey: templateKey || 'api_test',
+    templateOverride: content.templateOverride || null,
     forceProvider: provider,
   });
 
-  res.json({ ok: true, data: { result } });
+  res.json({ ok: true, data: { result, resolvedSender } });
+});
+
+export const getEmailBranding = asyncHandler(async (_req, res) => {
+  const branding = await getEmailBrandingConfig();
+  res.json({ ok: true, data: { branding } });
+});
+
+export const saveEmailBranding = asyncHandler(async (req, res) => {
+  const branding = await updateEmailBrandingConfig(req.body, req.user._id);
+  await audit(
+    req.user,
+    'email.branding_updated',
+    'system',
+    'email_studio_branding',
+    'Email Studio Header & Footer Branding',
+    { brandName: branding.brandName },
+    req.ip
+  );
+  res.json({ ok: true, data: { branding } });
 });
 
 export const getGmailConnectUrl = asyncHandler(async (req, res) => {
@@ -255,14 +443,49 @@ export const handleGmailOAuthCallback = async (req, res) => {
   }
 };
 
-export const getTemplates = asyncHandler(async (_req, res) => {
-  const templates = await listEmailTemplates();
-  res.json({ ok: true, data: { templates } });
+export const getTemplates = asyncHandler(async (req, res) => {
+  const [templates, branding] = await Promise.all([
+    listEmailTemplates({ category: String(req.query.category || ''), q: String(req.query.q || '') }),
+    getEmailBrandingConfig(),
+  ]);
+  res.json({
+    ok: true,
+    data: {
+      templates,
+      branding,
+      blockTypes: SUPPORTED_BLOCK_TYPES,
+      stylePresets: Object.values(EMAIL_STYLE_PRESETS),
+    },
+  });
+});
+
+export const createTemplate = asyncHandler(async (req, res) => {
+  const template = await createEmailTemplate(req.body, req.user._id);
+  await audit(req.user, 'email.template_created', 'system', template.key, template.name, {}, req.ip);
+  res.status(201).json({ ok: true, data: { template } });
+});
+
+export const duplicateTemplate = asyncHandler(async (req, res) => {
+  const template = await duplicateEmailTemplate(req.params.key, req.user._id);
+  await audit(req.user, 'email.template_duplicated', 'system', template.key, template.name, { source: req.params.key }, req.ip);
+  res.status(201).json({ ok: true, data: { template } });
+});
+
+export const removeTemplate = asyncHandler(async (req, res) => {
+  const result = await deleteEmailTemplate(req.params.key);
+  await audit(req.user, 'email.template_deleted', 'system', req.params.key, req.params.key, {}, req.ip);
+  res.json({ ok: true, data: result });
 });
 
 export const editTemplate = asyncHandler(async (req, res) => {
   const template = await updateEmailTemplate(req.params.key, req.body, req.user._id);
-  await audit(req.user, 'email.template_updated', 'system', req.params.key, template.name, {}, req.ip);
+  await audit(req.user, 'email.template_updated', 'system', req.params.key, template.name, { version: template.version, status: template.status }, req.ip);
+  res.json({ ok: true, data: { template } });
+});
+
+export const restoreTemplateVer = asyncHandler(async (req, res) => {
+  const template = await restoreTemplateVersion(req.params.key, req.params.version, req.user._id);
+  await audit(req.user, 'email.template_version_restored', 'system', req.params.key, template.name, { restoredFromVersion: Number(req.params.version) }, req.ip);
   res.json({ ok: true, data: { template } });
 });
 
@@ -275,9 +498,18 @@ export const previewTemplate = asyncHandler(async (req, res) => {
   const rendered = await renderTemplateByKey(
     req.params.key,
     req.body?.variables || {},
-    req.body?.overrides || {}
+    { ...(req.body?.overrides || {}), skipRequiredCheck: true }
   );
-  res.json({ ok: true, data: rendered });
+  let effectiveSender = null;
+  try {
+    effectiveSender = await previewEffectiveSender({
+      category: rendered.category,
+      templateKey: req.params.key,
+    });
+  } catch {
+    effectiveSender = null;
+  }
+  res.json({ ok: true, data: { ...rendered, effectiveSender } });
 });
 
 export const getAutomations = asyncHandler(async (_req, res) => {
@@ -300,10 +532,24 @@ export const estimateCampaign = asyncHandler(async (req, res) => {
 });
 
 export const createCampaign = asyncHandler(async (req, res) => {
+  const wantsConfirm = Boolean(req.body.confirmed);
+  if (wantsConfirm) {
+    const perms = req.adminPermissions || [];
+    const canApprove =
+      req.user?.role === 'owner' ||
+      perms.includes('approve_email_campaigns') ||
+      perms.includes('send_email_campaigns');
+    if (!canApprove) {
+      throw ApiError.forbidden(
+        'Administrator permission "approve_email_campaigns" required to launch campaigns',
+        'CAMPAIGN_APPROVAL_REQUIRED'
+      );
+    }
+  }
   const result = await createAndQueueCampaign({ ...req.body, actorUserId: req.user._id });
   await audit(
     req.user,
-    req.body.confirmed ? 'email.campaign_queued' : 'email.campaign_drafted',
+    wantsConfirm ? 'email.campaign_queued' : 'email.campaign_drafted',
     'system',
     String(result.campaign._id),
     result.campaign.title,
@@ -315,7 +561,25 @@ export const createCampaign = asyncHandler(async (req, res) => {
 
 export const queueCampaign = asyncHandler(async (req, res) => {
   const campaign = await queueExistingCampaign(req.params.id, req.body?.scheduledFor);
+  await audit(req.user, 'email.campaign_approved_queued', 'system', String(campaign._id), campaign.title, {}, req.ip);
   res.json({ ok: true, data: { campaign } });
+});
+
+export const pauseCampaignById = asyncHandler(async (req, res) => {
+  const campaign = await pauseCampaign(req.params.id);
+  await audit(req.user, 'email.campaign_paused', 'system', String(campaign._id), campaign.title, {}, req.ip);
+  res.json({ ok: true, data: { campaign } });
+});
+
+export const resumeCampaignById = asyncHandler(async (req, res) => {
+  const campaign = await resumeCampaign(req.params.id);
+  await audit(req.user, 'email.campaign_resumed', 'system', String(campaign._id), campaign.title, {}, req.ip);
+  res.json({ ok: true, data: { campaign } });
+});
+
+export const duplicateCampaignById = asyncHandler(async (req, res) => {
+  const result = await duplicateCampaign(req.params.id, req.user._id);
+  res.status(201).json({ ok: true, data: result });
 });
 
 export const cancelCampaignById = asyncHandler(async (req, res) => {

@@ -1,7 +1,7 @@
 import jwt from 'jsonwebtoken';
 import { env } from '../../config/env.js';
 import { logger } from '../../config/logger.js';
-import { NewsletterSubscriber } from '../../database/models/index.js';
+import { NewsletterSubscriber, User } from '../../database/models/index.js';
 import { buildNewsletterVerificationEmail, sendEmail } from '../../services/emailService.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { randomToken, sha256 } from '../../utils/crypto.js';
@@ -268,4 +268,132 @@ export async function updateSubscriberPreferences(token, updates = {}) {
 
 export async function unsubscribeSubscriber(token, reason = '') {
   return updateSubscriberPreferences(token, { unsubscribe: true, reason });
+}
+
+export async function getUserNewsletterStatus(user) {
+  const sub = await NewsletterSubscriber.findOne({ email: user.email.toLowerCase() });
+  const manageToken = sub ? signNewsletterManageToken(sub) : '';
+  const isSubscribed = Boolean(sub && sub.status === 'subscribed' && !sub.suppressed);
+  const isDismissed = Boolean(user?.newsletter?.promptDismissedAt);
+
+  return {
+    subscribed: isSubscribed,
+    status: sub?.status || (user?.newsletter?.optedIn ? 'subscribed' : 'not_subscribed'),
+    suppressed: Boolean(sub?.suppressed),
+    promptDismissed: isDismissed,
+    shouldShowDashboardInvite: !isSubscribed && !isDismissed && sub?.status !== 'unsubscribed',
+    consentTimestamp: sub?.consentTimestamp || user?.newsletter?.consentTimestamp || null,
+    preferences: sub
+      ? sanitizeSubscriber(sub).preferences
+      : {
+          productUpdates: false,
+          featureAnnouncements: false,
+          newsletters: false,
+          occasionalPromotions: false,
+        },
+    manageToken,
+  };
+}
+
+export async function optInAuthenticatedUserNewsletter(
+  user,
+  {
+    source = 'dashboard',
+    preferences = {
+      productUpdates: true,
+      featureAnnouncements: true,
+      newsletters: true,
+      occasionalPromotions: false,
+    },
+  } = {}
+) {
+  const normalizedEmail = String(user.email || '').trim().toLowerCase();
+  const now = new Date();
+  let sub = await NewsletterSubscriber.findOne({ email: normalizedEmail });
+
+  if (!sub) {
+    sub = await NewsletterSubscriber.create({
+      email: normalizedEmail,
+      name: user.name || '',
+      userId: user._id,
+      status: 'subscribed',
+      consentGiven: true,
+      consentTimestamp: now,
+      consentSource: source,
+      verifiedAt: now,
+      preferences: {
+        productUpdates: preferences.productUpdates !== false,
+        featureAnnouncements: preferences.featureAnnouncements !== false,
+        newsletters: preferences.newsletters !== false,
+        occasionalPromotions: Boolean(preferences.occasionalPromotions),
+      },
+    });
+  } else {
+    sub.userId = user._id;
+    if (user.name) sub.name = user.name;
+    sub.status = 'subscribed';
+    sub.consentGiven = true;
+    sub.consentTimestamp = now;
+    sub.consentSource = source;
+    sub.suppressed = false;
+    sub.suppressionReason = '';
+    sub.suppressedAt = null;
+    sub.unsubscribedAt = null;
+    sub.verifiedAt = sub.verifiedAt || now;
+    if (typeof preferences.productUpdates === 'boolean') {
+      sub.preferences.productUpdates = preferences.productUpdates;
+    }
+    if (typeof preferences.featureAnnouncements === 'boolean') {
+      sub.preferences.featureAnnouncements = preferences.featureAnnouncements;
+    }
+    if (typeof preferences.newsletters === 'boolean') {
+      sub.preferences.newsletters = preferences.newsletters;
+    }
+    if (typeof preferences.occasionalPromotions === 'boolean') {
+      sub.preferences.occasionalPromotions = preferences.occasionalPromotions;
+    }
+    await sub.save();
+  }
+
+  await User.updateOne(
+    { _id: user._id },
+    {
+      $set: {
+        'newsletter.optedIn': true,
+        'newsletter.consentTimestamp': now,
+      },
+    }
+  );
+
+  return getUserNewsletterStatus(await User.findById(user._id));
+}
+
+export async function dismissDashboardNewsletterInvite(userId) {
+  await User.updateOne(
+    { _id: userId },
+    { $set: { 'newsletter.promptDismissedAt': new Date() } }
+  );
+  return { dismissed: true };
+}
+
+export async function updateAuthenticatedUserNewsletterPreferences(user, updates = {}) {
+  const normalizedEmail = String(user.email || '').trim().toLowerCase();
+  if (updates.unsubscribe === true) {
+    const sub = await NewsletterSubscriber.findOne({ email: normalizedEmail });
+    if (sub) {
+      sub.status = 'unsubscribed';
+      sub.suppressed = true;
+      sub.suppressionReason = 'unsubscribed';
+      sub.suppressedAt = new Date();
+      sub.unsubscribedAt = new Date();
+      await sub.save();
+    }
+    await User.updateOne({ _id: user._id }, { $set: { 'newsletter.optedIn': false } });
+    return getUserNewsletterStatus(await User.findById(user._id));
+  }
+
+  return optInAuthenticatedUserNewsletter(user, {
+    source: 'preference_center',
+    preferences: updates.preferences || updates,
+  });
 }

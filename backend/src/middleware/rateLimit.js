@@ -54,4 +54,11 @@ export const chatRateLimiter = createMongoRateLimiter('chat_message');
 export const aiRateLimiter = createMongoRateLimiter('ai');
 export const uploadRateLimiter = createMongoRateLimiter('uploads');
 export const emailRateLimiter = createMongoRateLimiter('email');
+export const emailOtpRateLimiter = createMongoRateLimiter('email_otp', {
+  keyResolver: (req) => {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const ip = req.ip || req.socket?.remoteAddress || 'anon';
+    return email ? `otp:${email}:${ip}` : `otp:ip:${ip}`;
+  },
+});
 export const meetingsRateLimiter = createMongoRateLimiter('meetings');

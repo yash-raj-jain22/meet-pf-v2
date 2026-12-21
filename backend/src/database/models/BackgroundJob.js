@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { JOB_STATUS, JOB_TYPE } from '../../constants/index.js';
+import { JOB_PRIORITY, JOB_STATUS, JOB_TYPE } from '../../constants/index.js';
 
 const backgroundJobSchema = new mongoose.Schema(
   {
@@ -7,6 +7,11 @@ const backgroundJobSchema = new mongoose.Schema(
       type: String,
       enum: Object.values(JOB_TYPE),
       required: true,
+      index: true,
+    },
+    priority: {
+      type: Number,
+      default: JOB_PRIORITY.NORMAL,
       index: true,
     },
     idempotencyKey: {
@@ -66,7 +71,8 @@ const backgroundJobSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-backgroundJobSchema.index({ status: 1, runAt: 1, leaseExpiresAt: 1 });
+backgroundJobSchema.index({ status: 1, priority: 1, runAt: 1, createdAt: 1 });
+backgroundJobSchema.index({ status: 1, priority: 1, leaseExpiresAt: 1 });
 // Automatically remove completed jobs after 14 days
 backgroundJobSchema.index(
   { completedAt: 1 },

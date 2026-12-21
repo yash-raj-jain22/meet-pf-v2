@@ -60,6 +60,10 @@ export const env = {
     apiKey: process.env.CLOUDINARY_API_KEY || '',
     apiSecret: process.env.CLOUDINARY_API_SECRET || '',
   },
+  googleSignIn: {
+    clientId: process.env.GOOGLE_SIGNIN_CLIENT_ID || process.env.GOOGLE_CLIENT_ID || '',
+    clientSecret: process.env.GOOGLE_SIGNIN_CLIENT_SECRET || process.env.GOOGLE_CLIENT_SECRET || '',
+  },
   googleDrive: {
     clientId: process.env.GOOGLE_CLIENT_ID || '',
     clientSecret: process.env.GOOGLE_CLIENT_SECRET || '',
@@ -69,19 +73,20 @@ export const env = {
       resolveSecret('TOTP_ENCRYPTION_KEY', 'google-drive-aes-key'),
   },
   brevo: {
-    smtpHost: process.env.BREVO_SMTP_HOST || 'smtp-relay.brevo.com',
-    smtpPort: Number(process.env.BREVO_SMTP_PORT || 587),
-    smtpUser: process.env.BREVO_SMTP_USER || '',
-    smtpKey: process.env.BREVO_SMTP_KEY || '',
-    apiKey: process.env.BREVO_API_KEY || '',
+    apiKey:
+      process.env.BREVO_API_KEY ||
+      (String(process.env.BREVO_SMTP_KEY || '').startsWith('xkeysib-')
+        ? process.env.BREVO_SMTP_KEY
+        : ''),
     senderEmail: process.env.BREVO_SENDER_EMAIL || '',
-    senderName: process.env.BREVO_SENDER_NAME || 'Meridian',
+    senderName: process.env.BREVO_SENDER_NAME || process.env.APP_NAME || 'Meridian',
+    replyToEmail: process.env.BREVO_REPLY_TO_EMAIL || '',
+    replyToName: process.env.BREVO_REPLY_TO_NAME || '',
+    webhookSecret: process.env.BREVO_WEBHOOK_SECRET || '',
   },
   gmail: {
-    smtpHost: process.env.GMAIL_SMTP_HOST || 'smtp.gmail.com',
-    smtpPort: Number(process.env.GMAIL_SMTP_PORT || 587),
-    userEmail: process.env.GMAIL_SMTP_USER || '',
-    appPassword: process.env.GMAIL_SMTP_APP_PASSWORD || '',
+    userEmail: process.env.GMAIL_API_SENDER_EMAIL || process.env.GMAIL_SMTP_USER || '',
+    senderName: process.env.GMAIL_SENDER_NAME || process.env.APP_NAME || 'Meridian',
     clientId: process.env.GMAIL_OAUTH_CLIENT_ID || process.env.GOOGLE_CLIENT_ID || '',
     clientSecret: process.env.GMAIL_OAUTH_CLIENT_SECRET || process.env.GOOGLE_CLIENT_SECRET || '',
     redirectUri: process.env.GMAIL_OAUTH_REDIRECT_URI || '',
@@ -138,14 +143,14 @@ export function isGoogleDriveConfigured() {
 }
 
 export function isBrevoConfigured() {
-  const sender = env.brevo.senderEmail || env.gmail.userEmail;
-  if (!sender) return false;
-  if (env.brevo.apiKey || String(env.brevo.smtpKey || '').startsWith('xkeysib-')) {
-    return true;
-  }
+  return Boolean(env.brevo.apiKey && env.brevo.senderEmail);
+}
+
+export function isGmailApiConfigured() {
   return Boolean(
-    env.brevo.smtpHost &&
-      env.brevo.smtpUser &&
-      env.brevo.smtpKey
+    env.gmail.clientId &&
+      env.gmail.clientSecret &&
+      env.gmail.refreshToken &&
+      env.gmail.userEmail
   );
 }

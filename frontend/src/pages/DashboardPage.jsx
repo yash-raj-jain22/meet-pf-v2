@@ -28,6 +28,7 @@ import { toast } from 'sonner';
 import { meetingsApi, recordingsApi, schedulingApi, templatesApi, usersApi } from '@/api/endpoints';
 import { getApiErrorMessage } from '@/api/client';
 import { AppHeader } from '@/components/layout/AppHeader';
+import { DashboardNewsletterBanner } from '@/components/dashboard/DashboardNewsletterBanner';
 import { LegalFooter } from '@/components/legal/LegalFooter';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -660,6 +661,10 @@ export function DashboardPage() {
               </Tabs>
             </Card>
           </motion.section>
+        </div>
+
+        <div className="mt-8">
+          <DashboardNewsletterBanner enabled={Boolean(user)} />
         </div>
       </main>
 

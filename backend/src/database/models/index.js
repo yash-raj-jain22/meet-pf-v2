@@ -29,6 +29,7 @@ export { EmailTemplate } from './EmailTemplate.js';
 export { EmailAutomationRule } from './EmailAutomationRule.js';
 export { EmailCampaign } from './EmailCampaign.js';
 export { EmailLog } from './EmailLog.js';
+export { EmailOtp } from './EmailOtp.js';
 export { AdminRole } from './AdminRole.js';
 export { SupportAccessSession } from './SupportAccessSession.js';
 export { AIUsageLog } from './AIUsageLog.js';

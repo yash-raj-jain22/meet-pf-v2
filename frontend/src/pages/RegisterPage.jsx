@@ -9,6 +9,8 @@ import { authApi, legalApi } from '@/api/endpoints';
 import { getApiErrorMessage, setStoredAuthTokens } from '@/api/client';
 import { setUser } from '@/store/authSlice';
 import { MeridianLogo } from '@/components/brand/MeridianLogo';
+import { GoogleSignInButton } from '@/components/auth/GoogleSignInButton';
+import { EmailOtpCard } from '@/components/auth/EmailOtpCard';
 import { LegalFooter } from '@/components/legal/LegalFooter';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -18,15 +20,23 @@ export function RegisterPage() {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  // Explicitly unchecked by default — never preselect legal consent checkboxes
+  // Explicitly unchecked by default — never preselect consent or marketing checkboxes
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [acknowledgedPrivacy, setAcknowledgedPrivacy] = useState(false);
+  const [newsletterOptIn, setNewsletterOptIn] = useState(false);
+
+  const [verifyStep, setVerifyStep] = useState(null); // { email }
   const [loading, setLoading] = useState(false);
 
   const dispatch = useDispatch();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const redirectTo = searchParams.get('redirect') || '/';
+
+  const { data: authStatus } = useQuery({
+    queryKey: ['auth-status'],
+    queryFn: authApi.status,
+  });
 
   const { data: legalOverview } = useQuery({
     queryKey: ['legal-overview'],
@@ -52,13 +62,50 @@ export function RegisterPage() {
         acknowledgedPrivacy: true,
         acceptedTermsVersion: termsVersion,
         acknowledgedPrivacyVersion: privacyVersion,
+        newsletterOptIn,
       });
+      setStoredAuthTokens({ accessToken: res.accessToken, refreshToken: res.refreshToken });
+      dispatch(setUser(res.user));
+      if (res.verificationRecommended) {
+        setVerifyStep({ email });
+        toast.info('Account created! Enter the 6-digit OTP code sent to verify your email.');
+      } else {
+        toast.success('Your Meridian workspace is ready');
+        navigate(redirectTo, { replace: true });
+      }
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'Unable to create account'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleGoogleSignUp = async (idToken) => {
+    if (!acceptedTerms || !acknowledgedPrivacy) {
+      toast.error('Please check the Terms and Privacy boxes before signing up with Google.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await authApi.googleSignIn({
+        idToken,
+        acceptedTerms: true,
+        acknowledgedPrivacy: true,
+        acceptedTermsVersion: termsVersion,
+        acknowledgedPrivacyVersion: privacyVersion,
+        newsletterOptIn,
+      });
+      if (res.requiresAccountLinking) {
+        toast.info('An account with this email already exists — sign in to link Google.');
+        navigate('/login');
+        return;
+      }
       setStoredAuthTokens({ accessToken: res.accessToken, refreshToken: res.refreshToken });
       dispatch(setUser(res.user));
       toast.success('Your Meridian workspace is ready');
       navigate(redirectTo, { replace: true });
     } catch (err) {
-      toast.error(getApiErrorMessage(err, 'Unable to create account'));
+      toast.error(getApiErrorMessage(err, 'Google sign-up failed'));
     } finally {
       setLoading(false);
     }
@@ -80,132 +127,174 @@ export function RegisterPage() {
         </div>
 
         <Card className="p-7 shadow-[var(--shadow-md)]">
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <h1 className="text-xl font-semibold">Create account</h1>
-              <p className="mt-1 text-sm text-[var(--text-secondary)]">
-                The first account created becomes the private owner.
+          {verifyStep ? (
+            <EmailOtpCard
+              email={verifyStep.email}
+              purpose="register_verify"
+              title="Verify your email address"
+              subtitle={`Enter the 6-digit verification code sent to ${verifyStep.email}.`}
+              onVerified={(res) => {
+                if (res.user) dispatch(setUser(res.user));
+                toast.success('Email verified! Welcome to Meridian.');
+                navigate(redirectTo, { replace: true });
+              }}
+              onCancel={() => navigate(redirectTo, { replace: true })}
+            />
+          ) : (
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <div>
+                <h1 className="text-xl font-semibold">Create account</h1>
+                <p className="mt-1 text-sm text-[var(--text-secondary)]">
+                  The first account created becomes the private owner.
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-[var(--text-secondary)]" htmlFor="reg-name">
+                  Full name
+                </label>
+                <Input
+                  id="reg-name"
+                  required
+                  placeholder="Alex Morgan"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-[var(--text-secondary)]" htmlFor="reg-email">
+                  Email address
+                </label>
+                <Input
+                  id="reg-email"
+                  type="email"
+                  required
+                  placeholder="alex@example.com"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-[var(--text-secondary)]" htmlFor="reg-password">
+                  Password (min. 8 characters)
+                </label>
+                <Input
+                  id="reg-password"
+                  type="password"
+                  required
+                  minLength={8}
+                  placeholder="Create a strong password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                />
+              </div>
+
+              <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/50 p-3.5 text-xs text-[var(--text-secondary)]">
+                <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                  <input
+                    id="reg-accept-terms"
+                    type="checkbox"
+                    checked={acceptedTerms}
+                    onChange={(e) => setAcceptedTerms(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-[var(--border-strong)] accent-[var(--accent-primary)] cursor-pointer"
+                  />
+                  <span className="leading-relaxed">
+                    I accept the{' '}
+                    <Link
+                      to="/terms"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-medium text-[var(--accent-primary)] hover:underline"
+                    >
+                      Terms and Conditions
+                    </Link>{' '}
+                    (v{termsVersion}) and{' '}
+                    <Link
+                      to="/acceptable-use"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-medium text-[var(--accent-primary)] hover:underline"
+                    >
+                      Acceptable Use Policy
+                    </Link>
+                    .
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                  <input
+                    id="reg-ack-privacy"
+                    type="checkbox"
+                    checked={acknowledgedPrivacy}
+                    onChange={(e) => setAcknowledgedPrivacy(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-[var(--border-strong)] accent-[var(--accent-primary)] cursor-pointer"
+                  />
+                  <span className="leading-relaxed">
+                    I acknowledge the{' '}
+                    <Link
+                      to="/privacy-policy"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-medium text-[var(--accent-primary)] hover:underline"
+                    >
+                      Privacy Policy
+                    </Link>{' '}
+                    (v{privacyVersion}) and{' '}
+                    <Link
+                      to="/recording-policy"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-medium text-[var(--accent-primary)] hover:underline"
+                    >
+                      Recording &amp; Consent Policy
+                    </Link>
+                    .
+                  </span>
+                </label>
+              </div>
+
+              {/* Visually separated optional newsletter subscription opt-in */}
+              <label className="flex items-start gap-2.5 rounded-xl border border-dashed border-[var(--border-subtle)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)] cursor-pointer select-none">
+                <input
+                  id="reg-newsletter-optin"
+                  type="checkbox"
+                  checked={newsletterOptIn}
+                  onChange={(e) => setNewsletterOptIn(e.target.checked)}
+                  className="mt-0.5 h-3.5 w-3.5 accent-[var(--accent-primary)] cursor-pointer"
+                />
+                <span>
+                  Send me product updates, new features, and occasional announcements.{' '}
+                  <span className="text-[var(--text-muted)]">(Optional)</span>
+                </span>
+              </label>
+
+              <Button type="submit" className="w-full" size="lg" loading={loading}>
+                <UserPlus className="h-4 w-4" />
+                Create account
+              </Button>
+
+              {authStatus?.googleSignInEnabled && authStatus?.googleClientId && (
+                <div className="pt-1 space-y-2">
+                  <div className="text-center text-[11px] text-[var(--text-muted)]">or sign up with Google</div>
+                  <GoogleSignInButton
+                    clientId={authStatus.googleClientId}
+                    onCredential={handleGoogleSignUp}
+                    disabled={loading}
+                    text="signup_with"
+                  />
+                </div>
+              )}
+
+              <p className="text-center text-xs text-[var(--text-secondary)] pt-2">
+                Already have an account?{' '}
+                <Link to="/login" className="font-medium text-[var(--accent-primary)] hover:underline">
+                  Sign in
+                </Link>
               </p>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-[var(--text-secondary)]" htmlFor="reg-name">
-                Full name
-              </label>
-              <Input
-                id="reg-name"
-                required
-                placeholder="Alex Morgan"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-[var(--text-secondary)]" htmlFor="reg-email">
-                Email address
-              </label>
-              <Input
-                id="reg-email"
-                type="email"
-                required
-                placeholder="alex@example.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-[var(--text-secondary)]" htmlFor="reg-password">
-                Password (min. 8 characters)
-              </label>
-              <Input
-                id="reg-password"
-                type="password"
-                required
-                minLength={8}
-                placeholder="Create a strong password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-              />
-            </div>
-
-            <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/50 p-3.5 text-xs text-[var(--text-secondary)]">
-              <label className="flex items-start gap-2.5 cursor-pointer select-none">
-                <input
-                  id="reg-accept-terms"
-                  type="checkbox"
-                  checked={acceptedTerms}
-                  onChange={(e) => setAcceptedTerms(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded border-[var(--border-strong)] accent-[var(--accent-primary)] cursor-pointer"
-                />
-                <span className="leading-relaxed">
-                  I accept the{' '}
-                  <Link
-                    to="/terms"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="font-medium text-[var(--accent-primary)] hover:underline"
-                  >
-                    Terms and Conditions
-                  </Link>{' '}
-                  (v{termsVersion}) and{' '}
-                  <Link
-                    to="/acceptable-use"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="font-medium text-[var(--accent-primary)] hover:underline"
-                  >
-                    Acceptable Use Policy
-                  </Link>
-                  .
-                </span>
-              </label>
-
-              <label className="flex items-start gap-2.5 cursor-pointer select-none">
-                <input
-                  id="reg-ack-privacy"
-                  type="checkbox"
-                  checked={acknowledgedPrivacy}
-                  onChange={(e) => setAcknowledgedPrivacy(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded border-[var(--border-strong)] accent-[var(--accent-primary)] cursor-pointer"
-                />
-                <span className="leading-relaxed">
-                  I acknowledge the{' '}
-                  <Link
-                    to="/privacy-policy"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="font-medium text-[var(--accent-primary)] hover:underline"
-                  >
-                    Privacy Policy
-                  </Link>{' '}
-                  (v{privacyVersion}) and{' '}
-                  <Link
-                    to="/recording-policy"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="font-medium text-[var(--accent-primary)] hover:underline"
-                  >
-                    Recording &amp; Consent Policy
-                  </Link>
-                  .
-                </span>
-              </label>
-            </div>
-
-            <Button type="submit" className="w-full" size="lg" loading={loading}>
-              <UserPlus className="h-4 w-4" />
-              Create account
-            </Button>
-
-            <p className="text-center text-xs text-[var(--text-secondary)] pt-2">
-              Already have an account?{' '}
-              <Link to="/login" className="font-medium text-[var(--accent-primary)] hover:underline">
-                Sign in
-              </Link>
-            </p>
-          </form>
+            </form>
+          )}
         </Card>
 
         <LegalFooter compact />

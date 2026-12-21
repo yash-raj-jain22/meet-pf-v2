@@ -1,21 +1,33 @@
 import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import { OAuth2Client } from 'google-auth-library';
 import QRCode from 'qrcode';
-import { AVATAR_PALETTE, COOKIE_NAMES, JOB_TYPE } from '../../constants/index.js';
+import { AVATAR_PALETTE, COOKIE_NAMES, JOB_PRIORITY, JOB_TYPE } from '../../constants/index.js';
 import { env } from '../../config/env.js';
 import { Session, User } from '../../database/models/index.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { decryptSecret, encryptSecret, randomToken, sha256 } from '../../utils/crypto.js';
 import { generateMeetingCode } from '../../utils/meetingCode.js';
 import { buildOtpAuthUri, generateBase32Secret, verifyTotpCode } from '../../utils/totp.js';
+import { getAuthSettings } from '../../services/authSettingsService.js';
 import { buildPasswordResetEmail, buildSecurityAlertEmail } from '../../services/emailService.js';
 import { renderTemplateByKey } from '../../services/email/emailTemplateService.js';
 import { enqueueJob } from '../../services/jobQueueService.js';
 import { getActiveRequiredVersions, recordPolicyAcceptance } from '../../services/legalService.js';
+import { issueEmailOtp, verifyEmailOtp } from '../../services/otpService.js';
+import { optInAuthenticatedUserNewsletter } from '../newsletter/newsletter.service.js';
 import {
   signAccessToken,
   signTwoFactorPendingToken,
   verifyTwoFactorPendingToken,
 } from '../../services/tokenService.js';
+
+let googleTestVerifier = null;
+
+export function setGoogleSignInTestVerifier(fn) {
+  if (env.isProduction) return;
+  googleTestVerifier = fn;
+}
 
 function parseDeviceLabel(userAgent = '') {
   const ua = String(userAgent);
@@ -72,11 +84,12 @@ export async function createAuthSession(user, meta = {}) {
 }
 
 export async function registerUser(
-  { name, email, password, acceptedTermsVersion, acknowledgedPrivacyVersion },
+  { name, email, password, acceptedTermsVersion, acknowledgedPrivacyVersion, newsletterOptIn = false },
   meta = {}
 ) {
-  const userCount = await User.countDocuments();
-  if (userCount > 0 && !env.allowRegistration) {
+  const [userCount, authSettings] = await Promise.all([User.countDocuments(), getAuthSettings()]);
+  const regAllowed = authSettings.allowRegistration ?? env.allowRegistration;
+  if (userCount > 0 && !regAllowed) {
     throw ApiError.forbidden(
       'Registration is closed on this private Meridian instance.',
       'REGISTRATION_DISABLED'
@@ -101,6 +114,8 @@ export async function registerUser(
     name,
     email,
     passwordHash,
+    hasPassword: true,
+    emailVerified: false,
     personalMeetingCode,
     avatarColor,
     role: userCount === 0 ? 'owner' : 'member',
@@ -122,6 +137,10 @@ export async function registerUser(
     userAgent: meta.userAgent || '',
   });
 
+  if (newsletterOptIn === true) {
+    await optInAuthenticatedUserNewsletter(user, { source: 'register' }).catch(() => {});
+  }
+
   // Queue non-blocking welcome email (strictly separate from newsletter marketing opt-in)
   renderTemplateByKey('welcome', {
     userName: user.name,
@@ -131,9 +150,11 @@ export async function registerUser(
     .then((rendered) =>
       enqueueJob({
         type: JOB_TYPE.SEND_EMAIL,
+        priority: JOB_PRIORITY.NORMAL,
         payload: {
           to: user.email,
           category: 'transactional',
+          priority: 'normal',
           templateKey: 'welcome',
           subject: rendered.subject,
           html: rendered.html,
@@ -145,18 +166,541 @@ export async function registerUser(
     )
     .catch(() => {});
 
-  return createAuthSession(user, meta);
+  // Issue high-priority 6-digit email verification OTP when email verification is active
+  if (authSettings.requireEmailVerification) {
+    await issueEmailOtp({
+      email: user.email,
+      userId: user._id,
+      name: user.name,
+      purpose: 'register_verify',
+      ipAddress: meta.ipAddress || '',
+    }).catch(() => {});
+  }
+
+  const sessionData = await createAuthSession(user, meta);
+  return {
+    ...sessionData,
+    verificationRecommended: Boolean(authSettings.requireEmailVerification),
+  };
 }
 
-export async function loginUser({ email, password }, meta = {}) {
+export async function loginUser({ email, password, newsletterOptIn = false }, meta = {}) {
   const user = await User.findOne({ email }).select('+passwordHash +twoFactor.secretEncrypted');
   if (!user || !user.isActive) {
     throw ApiError.unauthorized('Invalid email or password', 'INVALID_CREDENTIALS');
+  }
+  if (!user.passwordHash) {
+    throw ApiError.unauthorized(
+      'This account uses Google Sign-In or Email OTP. Sign in with Google or request a sign-in code.',
+      'PASSWORD_NOT_SET'
+    );
   }
 
   const valid = await bcrypt.compare(password, user.passwordHash);
   if (!valid) {
     throw ApiError.unauthorized('Invalid email or password', 'INVALID_CREDENTIALS');
+  }
+
+  if (user.twoFactor?.enabled) {
+    return {
+      requiresTwoFactor: true,
+      tempToken: signTwoFactorPendingToken(user._id),
+    };
+  }
+
+  const authSettings = await getAuthSettings();
+  if (authSettings.requireEmailVerification && !user.emailVerified) {
+    const otpMeta = await issueEmailOtp({
+      email: user.email,
+      userId: user._id,
+      name: user.name,
+      purpose: 'register_verify',
+      ipAddress: meta.ipAddress || '',
+    }).catch(() => null);
+    return {
+      requiresEmailVerification: true,
+      email: user.email,
+      expiresAt: otpMeta?.expiresAt || null,
+    };
+  }
+
+  if (newsletterOptIn === true) {
+    await optInAuthenticatedUserNewsletter(user, { source: 'login' }).catch(() => {});
+  }
+
+  const sessionData = await createAuthSession(user, meta);
+  return { requiresTwoFactor: false, ...sessionData };
+}
+
+export async function verifyGoogleIdTokenPayload(idToken, expectedClientId) {
+  let payload;
+  if (googleTestVerifier && !env.isProduction) {
+    try {
+      const raw = await googleTestVerifier(idToken, expectedClientId);
+      payload = { iss: 'https://accounts.google.com', ...raw };
+    } catch (err) {
+      if (err instanceof ApiError) throw err;
+      throw ApiError.unauthorized('Invalid or expired Google Sign-In token', 'INVALID_GOOGLE_TOKEN');
+    }
+  } else {
+    if (!expectedClientId) {
+      throw ApiError.serviceUnavailable(
+        'Google Sign-In Client ID is not configured yet.',
+        'GOOGLE_SIGNIN_UNCONFIGURED'
+      );
+    }
+
+    const client = new OAuth2Client(expectedClientId);
+    let ticket;
+    try {
+      ticket = await client.verifyIdToken({
+        idToken,
+        audience: expectedClientId,
+      });
+    } catch {
+      throw ApiError.unauthorized('Invalid or expired Google Sign-In token', 'INVALID_GOOGLE_TOKEN');
+    }
+    payload = ticket?.getPayload();
+  }
+
+  if (!payload || !payload.sub) {
+    throw ApiError.unauthorized('Malformed Google ID token payload', 'INVALID_GOOGLE_TOKEN');
+  }
+  const validIssuer = payload.iss === 'https://accounts.google.com' || payload.iss === 'accounts.google.com';
+  if (!validIssuer) {
+    throw ApiError.unauthorized('Untrusted Google token issuer', 'INVALID_GOOGLE_TOKEN');
+  }
+  if (payload.email_verified !== true || !payload.email) {
+    throw ApiError.forbidden(
+      'Google account email must be verified before signing in.',
+      'GOOGLE_EMAIL_UNVERIFIED'
+    );
+  }
+  return payload;
+}
+
+export async function authenticateWithGoogle(
+  {
+    idToken,
+    signupToken,
+    acceptedTerms = false,
+    acknowledgedPrivacy = false,
+    acceptedTermsVersion,
+    acknowledgedPrivacyVersion,
+    newsletterOptIn = false,
+  },
+  meta = {}
+) {
+  const authSettings = await getAuthSettings();
+  if (!authSettings.googleSignInEnabled) {
+    throw ApiError.forbidden('Google Sign-In is disabled by the administrator.', 'GOOGLE_SIGNIN_DISABLED');
+  }
+
+  let googlePayload;
+  if (signupToken) {
+    let decoded;
+    try {
+      decoded = jwt.verify(String(signupToken), env.jwt.accessSecret);
+    } catch {
+      throw ApiError.unauthorized('Google signup session expired. Try signing in again.', 'SIGNUP_TOKEN_EXPIRED');
+    }
+    if (decoded?.type !== 'google_signup_consent' || !decoded.sub || !decoded.email) {
+      throw ApiError.unauthorized('Invalid Google signup challenge', 'INVALID_GOOGLE_TOKEN');
+    }
+    googlePayload = {
+      sub: decoded.sub,
+      email: decoded.email,
+      name: decoded.name || decoded.email.split('@')[0],
+      picture: decoded.picture || '',
+      email_verified: true,
+    };
+  } else {
+    if (!idToken) {
+      throw ApiError.badRequest('Google ID token is required', 'MISSING_GOOGLE_TOKEN');
+    }
+    googlePayload = await verifyGoogleIdTokenPayload(idToken, authSettings.googleClientId);
+  }
+
+  const normalizedEmail = String(googlePayload.email).trim().toLowerCase();
+  const googleSub = String(googlePayload.sub).trim();
+
+  // 1. Existing user already linked by stable Google `sub`
+  let user = await User.findOne({ 'authProviders.google.sub': googleSub });
+  if (user) {
+    if (!user.isActive) {
+      throw ApiError.unauthorized('Account has been deactivated', 'ACCOUNT_INACTIVE');
+    }
+    if (!user.emailVerified) {
+      user.emailVerified = true;
+      user.emailVerifiedAt = user.emailVerifiedAt || new Date();
+      await user.save();
+    }
+    if (newsletterOptIn === true) {
+      await optInAuthenticatedUserNewsletter(user, { source: 'login' }).catch(() => {});
+    }
+    return createAuthSession(user, meta);
+  }
+
+  // 2. Existing user with matching email (NOT linked to Google yet -> NEVER blindly merge!)
+  const existingByEmail = await User.findOne({ email: normalizedEmail });
+  if (existingByEmail) {
+    if (!existingByEmail.isActive) {
+      throw ApiError.unauthorized('Account has been deactivated', 'ACCOUNT_INACTIVE');
+    }
+    const linkToken = jwt.sign(
+      {
+        type: 'google_link_challenge',
+        userId: String(existingByEmail._id),
+        sub: googleSub,
+        email: normalizedEmail,
+        picture: googlePayload.picture || '',
+      },
+      env.jwt.accessSecret,
+      { expiresIn: '10m' }
+    );
+    return {
+      requiresAccountLinking: true,
+      linkToken,
+      email: normalizedEmail,
+      googleName: googlePayload.name || existingByEmail.name,
+      hasPassword: Boolean(existingByEmail.hasPassword),
+    };
+  }
+
+  // 3. Brand new account via Google Sign-In
+  const userCount = await User.countDocuments();
+  const regAllowed = authSettings.allowRegistration ?? env.allowRegistration;
+  if (userCount > 0 && (!regAllowed || !authSettings.allowAutoSignupWithGoogle)) {
+    throw ApiError.forbidden(
+      'New registrations are restricted on this private instance.',
+      'REGISTRATION_DISABLED'
+    );
+  }
+
+  if (!acceptedTerms || !acknowledgedPrivacy) {
+    const newSignupToken = jwt.sign(
+      {
+        type: 'google_signup_consent',
+        sub: googleSub,
+        email: normalizedEmail,
+        name: googlePayload.name || normalizedEmail.split('@')[0],
+        picture: googlePayload.picture || '',
+      },
+      env.jwt.accessSecret,
+      { expiresIn: '15m' }
+    );
+    return {
+      requiresConsent: true,
+      signupToken: newSignupToken,
+      email: normalizedEmail,
+      name: googlePayload.name || normalizedEmail.split('@')[0],
+    };
+  }
+
+  const activeVersions = await getActiveRequiredVersions();
+  const termsVersion = acceptedTermsVersion || activeVersions.terms;
+  const privacyVersion = acknowledgedPrivacyVersion || activeVersions.privacy;
+  const personalMeetingCode = await generateUniquePersonalCode();
+  const avatarColor = AVATAR_PALETTE[userCount % AVATAR_PALETTE.length];
+
+  user = await User.create({
+    name: String(googlePayload.name || normalizedEmail.split('@')[0]).slice(0, 80),
+    email: normalizedEmail,
+    passwordHash: '',
+    hasPassword: false,
+    emailVerified: true,
+    emailVerifiedAt: new Date(),
+    avatarUrl: googlePayload.picture || '',
+    avatarColor,
+    personalMeetingCode,
+    role: userCount === 0 ? 'owner' : 'member',
+    authProviders: {
+      google: {
+        sub: googleSub,
+        email: normalizedEmail,
+        emailVerified: true,
+        picture: googlePayload.picture || '',
+        linkedAt: new Date(),
+      },
+    },
+    legalAcceptance: {
+      termsVersion,
+      privacyVersion,
+      acceptedAt: new Date(),
+    },
+  });
+
+  await recordPolicyAcceptance({
+    user,
+    documentSlug: 'registration_bundle',
+    termsVersion,
+    privacyVersion,
+    recordingPolicyVersion: activeVersions.recording,
+    source: 'google_signin',
+    ipAddress: meta.ipAddress || '',
+    userAgent: meta.userAgent || '',
+  });
+
+  if (newsletterOptIn === true) {
+    await optInAuthenticatedUserNewsletter(user, { source: 'register' }).catch(() => {});
+  }
+
+  return createAuthSession(user, meta);
+}
+
+export async function completeGoogleAccountLink(
+  { linkToken, password = '', twoFactorCode = '', otpCode = '', newsletterOptIn = false },
+  meta = {}
+) {
+  let payload;
+  try {
+    payload = jwt.verify(String(linkToken || ''), env.jwt.accessSecret);
+  } catch {
+    throw ApiError.unauthorized('Google linking challenge expired. Start Google Sign-In again.', 'LINK_TOKEN_EXPIRED');
+  }
+  if (payload?.type !== 'google_link_challenge' || !payload.userId || !payload.sub) {
+    throw ApiError.unauthorized('Invalid account linking challenge', 'INVALID_LINK_TOKEN');
+  }
+
+  const user = await User.findById(payload.userId).select('+passwordHash +twoFactor.secretEncrypted');
+  if (!user || !user.isActive) {
+    throw ApiError.unauthorized('Account not found or inactive', 'ACCOUNT_INACTIVE');
+  }
+  if (user.email !== payload.email) {
+    throw ApiError.forbidden('Account email mismatch during linking', 'EMAIL_MISMATCH');
+  }
+  if (user.authProviders?.google?.sub && user.authProviders.google.sub !== payload.sub) {
+    throw ApiError.conflict(
+      'This account is already linked to a different Google identity.',
+      'GOOGLE_SUB_CONFLICT'
+    );
+  }
+
+  let verifiedControl = false;
+  if (otpCode) {
+    await verifyEmailOtp({ email: user.email, purpose: 'google_link', code: otpCode });
+    verifiedControl = true;
+  } else if (password && user.passwordHash) {
+    const ok = await bcrypt.compare(password, user.passwordHash);
+    if (!ok) throw ApiError.unauthorized('Incorrect account password', 'INVALID_CREDENTIALS');
+    if (user.twoFactor?.enabled) {
+      const secret = decryptSecret(user.twoFactor.secretEncrypted);
+      if (!verifyTotpCode(secret, twoFactorCode)) {
+        throw ApiError.unauthorized('Valid two-factor code required to link Google Sign-In', 'INVALID_TWO_FACTOR_CODE');
+      }
+    }
+    verifiedControl = true;
+  }
+
+  if (!verifiedControl) {
+    throw ApiError.badRequest(
+      'Confirm ownership of your existing account using your password or an Email OTP before linking Google Sign-In.',
+      'PROOF_OF_CONTROL_REQUIRED'
+    );
+  }
+
+  user.authProviders = user.authProviders || {};
+  user.authProviders.google = {
+    sub: payload.sub,
+    email: payload.email,
+    emailVerified: true,
+    picture: payload.picture || '',
+    linkedAt: new Date(),
+  };
+  user.emailVerified = true;
+  user.emailVerifiedAt = user.emailVerifiedAt || new Date();
+  await user.save();
+
+  const alertEmail = buildSecurityAlertEmail({
+    name: user.name,
+    eventTitle: 'Google Sign-In linked to account',
+    eventDetails: `Google account (${payload.email}) was explicitly linked to your Meridian login.`,
+  });
+  await enqueueJob({
+    type: JOB_TYPE.SEND_EMAIL,
+    priority: JOB_PRIORITY.HIGH,
+    payload: { to: user.email, category: 'security', priority: 'high', ...alertEmail },
+  }).catch(() => {});
+
+  if (newsletterOptIn === true) {
+    await optInAuthenticatedUserNewsletter(user, { source: 'login' }).catch(() => {});
+  }
+
+  return createAuthSession(user, meta);
+}
+
+export async function requestOtpChallenge({ email, newEmail, purpose, actorUser = null, ipAddress = '' }) {
+  const settings = await getAuthSettings();
+
+  if (purpose === 'login_otp') {
+    if (!settings.emailOtpLoginEnabled) {
+      throw ApiError.forbidden('Email OTP sign-in is disabled by administrator.', 'OTP_LOGIN_DISABLED');
+    }
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const user = await User.findOne({ email: cleanEmail, isActive: true });
+    // Prevent account enumeration: only actually dispatch if user exists, always return identical response
+    if (user) {
+      return issueEmailOtp({
+        email: cleanEmail,
+        userId: user._id,
+        name: user.name,
+        purpose: 'login_otp',
+        ipAddress,
+      });
+    }
+    return {
+      requested: true,
+      expiryMinutes: settings.otpExpiryMinutes || 10,
+      cooldownSeconds: settings.otpCooldownSeconds || 60,
+    };
+  }
+
+  if (purpose === 'email_change') {
+    if (!actorUser) throw ApiError.unauthorized('Sign in first to change email', 'AUTH_REQUIRED');
+    const cleanNew = String(newEmail || email || '').trim().toLowerCase();
+    if (!cleanNew || cleanNew === actorUser.email) {
+      throw ApiError.badRequest('Enter a different new email address', 'INVALID_NEW_EMAIL');
+    }
+    const taken = await User.exists({ email: cleanNew });
+    if (taken) throw ApiError.conflict('That email address is already in use', 'EMAIL_IN_USE');
+    return issueEmailOtp({
+      email: cleanNew,
+      userId: actorUser._id,
+      name: actorUser.name,
+      purpose: 'email_change',
+      metadata: { pendingEmail: cleanNew, previousEmail: actorUser.email },
+      ipAddress,
+    });
+  }
+
+  if (purpose === 'sensitive_action') {
+    if (!actorUser) throw ApiError.unauthorized('Sign in required', 'AUTH_REQUIRED');
+    return issueEmailOtp({
+      email: actorUser.email,
+      userId: actorUser._id,
+      name: actorUser.name,
+      purpose: 'sensitive_action',
+      ipAddress,
+    });
+  }
+
+  if (purpose === 'google_link') {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const user = await User.findOne({ email: cleanEmail, isActive: true });
+    if (user) {
+      return issueEmailOtp({
+        email: cleanEmail,
+        userId: user._id,
+        name: user.name,
+        purpose: 'google_link',
+        ipAddress,
+      });
+    }
+    return {
+      requested: true,
+      expiryMinutes: settings.otpExpiryMinutes || 10,
+      cooldownSeconds: settings.otpCooldownSeconds || 60,
+    };
+  }
+
+  // register_verify
+  const targetEmail = String(actorUser?.email || email || '').trim().toLowerCase();
+  const user = await User.findOne({ email: targetEmail, isActive: true });
+  if (user && !user.emailVerified) {
+    return issueEmailOtp({
+      email: targetEmail,
+      userId: user._id,
+      name: user.name,
+      purpose: 'register_verify',
+      ipAddress,
+    });
+  }
+  return {
+    requested: true,
+    expiryMinutes: settings.otpExpiryMinutes || 10,
+    cooldownSeconds: settings.otpCooldownSeconds || 60,
+  };
+}
+
+export async function verifyOtpChallenge({ email, purpose, code, newEmail, actorUser = null }) {
+  const targetEmail =
+    purpose === 'email_change'
+      ? String(newEmail || email || '').trim().toLowerCase()
+      : String(actorUser?.email || email || '').trim().toLowerCase();
+
+  const res = await verifyEmailOtp({ email: targetEmail, purpose, code });
+
+  if (purpose === 'register_verify') {
+    const user = await User.findOne({ email: targetEmail, isActive: true });
+    if (user) {
+      user.emailVerified = true;
+      user.emailVerifiedAt = new Date();
+      await user.save();
+    }
+    return { verified: true, emailVerified: true, user };
+  }
+
+  if (purpose === 'email_change') {
+    if (!actorUser) throw ApiError.unauthorized('Sign in required', 'AUTH_REQUIRED');
+    const pendingEmail = String(res.metadata?.pendingEmail || targetEmail).toLowerCase();
+    const taken = await User.exists({ email: pendingEmail, _id: { $ne: actorUser._id } });
+    if (taken) throw ApiError.conflict('Email address was claimed by another account', 'EMAIL_IN_USE');
+
+    const prevEmail = actorUser.email;
+    actorUser.email = pendingEmail;
+    actorUser.emailVerified = true;
+    actorUser.emailVerifiedAt = new Date();
+    await actorUser.save();
+
+    const alert = buildSecurityAlertEmail({
+      name: actorUser.name,
+      eventTitle: 'Account email updated',
+      eventDetails: `Your Meridian email was updated from ${prevEmail} to ${pendingEmail}.`,
+    });
+    await enqueueJob({
+      type: JOB_TYPE.SEND_EMAIL,
+      priority: JOB_PRIORITY.HIGH,
+      payload: { to: prevEmail, category: 'security', priority: 'high', ...alert },
+    }).catch(() => {});
+
+    return { verified: true, emailChanged: true, user: actorUser };
+  }
+
+  if (purpose === 'sensitive_action') {
+    if (!actorUser) throw ApiError.unauthorized('Sign in required', 'AUTH_REQUIRED');
+    const actionProofToken = jwt.sign(
+      { type: 'sensitive_action_proof', sub: String(actorUser._id) },
+      env.jwt.accessSecret,
+      { expiresIn: '5m' }
+    );
+    return { verified: true, actionProofToken };
+  }
+
+  return { verified: true };
+}
+
+export async function loginWithEmailOtp({ email, code, newsletterOptIn = false }, meta = {}) {
+  const settings = await getAuthSettings();
+  if (!settings.emailOtpLoginEnabled) {
+    throw ApiError.forbidden('Email OTP sign-in is disabled', 'OTP_LOGIN_DISABLED');
+  }
+
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  await verifyEmailOtp({ email: cleanEmail, purpose: 'login_otp', code });
+
+  const user = await User.findOne({ email: cleanEmail, isActive: true }).select('+twoFactor.secretEncrypted');
+  if (!user) {
+    throw ApiError.unauthorized('Account not found or disabled', 'ACCOUNT_INACTIVE');
+  }
+
+  if (!user.emailVerified) {
+    user.emailVerified = true;
+    user.emailVerifiedAt = new Date();
+    await user.save();
+  }
+
+  if (newsletterOptIn === true) {
+    await optInAuthenticatedUserNewsletter(user, { source: 'login' }).catch(() => {});
   }
 
   if (user.twoFactor?.enabled) {
@@ -189,7 +733,6 @@ export async function verifyTwoFactorLogin({ tempToken, code }, meta = {}) {
   let verified = verifyTotpCode(secret, code);
 
   if (!verified) {
-    // Check single-use backup codes
     const normalized = code.trim().toUpperCase();
     const hashed = sha256(normalized);
     const idx = (user.twoFactor.backupCodesHash || []).indexOf(hashed);
@@ -326,7 +869,8 @@ export async function enableTwoFactor(userId, code) {
   });
   await enqueueJob({
     type: JOB_TYPE.SEND_EMAIL,
-    payload: { to: user.email, ...alertEmail },
+    priority: JOB_PRIORITY.HIGH,
+    payload: { to: user.email, category: 'security', priority: 'high', ...alertEmail },
   }).catch(() => {});
 
   return { backupCodes };
@@ -338,9 +882,11 @@ export async function disableTwoFactor(userId, { password, code }) {
   );
   if (!user) throw ApiError.notFound('User not found');
 
-  const passwordValid = await bcrypt.compare(password, user.passwordHash);
-  if (!passwordValid) {
-    throw ApiError.unauthorized('Current password is incorrect', 'INVALID_PASSWORD');
+  if (user.passwordHash) {
+    const passwordValid = await bcrypt.compare(password, user.passwordHash);
+    if (!passwordValid) {
+      throw ApiError.unauthorized('Current password is incorrect', 'INVALID_PASSWORD');
+    }
   }
 
   const secret = decryptSecret(user.twoFactor.secretEncrypted);
@@ -361,7 +907,8 @@ export async function disableTwoFactor(userId, { password, code }) {
   });
   await enqueueJob({
     type: JOB_TYPE.SEND_EMAIL,
-    payload: { to: user.email, ...alertEmail },
+    priority: JOB_PRIORITY.HIGH,
+    payload: { to: user.email, category: 'security', priority: 'high', ...alertEmail },
   }).catch(() => {});
 }
 
@@ -369,15 +916,17 @@ export async function changeUserPassword(userId, { currentPassword, newPassword 
   const user = await User.findById(userId).select('+passwordHash');
   if (!user) throw ApiError.notFound('User not found');
 
-  const valid = await bcrypt.compare(currentPassword, user.passwordHash);
-  if (!valid) {
-    throw ApiError.unauthorized('Current password is incorrect', 'INVALID_PASSWORD');
+  if (user.passwordHash) {
+    const valid = await bcrypt.compare(currentPassword, user.passwordHash);
+    if (!valid) {
+      throw ApiError.unauthorized('Current password is incorrect', 'INVALID_PASSWORD');
+    }
   }
 
   user.passwordHash = await bcrypt.hash(newPassword, 12);
+  user.hasPassword = true;
   await user.save();
 
-  // Revoke other active sessions while keeping current one intact
   const currentHash = currentRefreshToken ? sha256(currentRefreshToken) : null;
   await Session.updateMany(
     {
@@ -395,7 +944,8 @@ export async function changeUserPassword(userId, { currentPassword, newPassword 
   });
   await enqueueJob({
     type: JOB_TYPE.SEND_EMAIL,
-    payload: { to: user.email, ...alertEmail },
+    priority: JOB_PRIORITY.HIGH,
+    payload: { to: user.email, category: 'security', priority: 'high', ...alertEmail },
   }).catch(() => {});
 }
 
@@ -404,7 +954,6 @@ export async function requestPasswordReset(email) {
     '+passwordReset.tokenHash +passwordReset.expiresAt'
   );
   if (!user) {
-    // Never reveal account existence
     return { requested: true };
   }
 
@@ -424,7 +973,8 @@ export async function requestPasswordReset(email) {
 
   await enqueueJob({
     type: JOB_TYPE.SEND_EMAIL,
-    payload: { to: user.email, ...emailContent },
+    priority: JOB_PRIORITY.HIGH,
+    payload: { to: user.email, category: 'security', priority: 'high', ...emailContent },
   }).catch(() => {});
 
   return { requested: true };
@@ -443,6 +993,7 @@ export async function resetPasswordWithToken({ token, newPassword }) {
   }
 
   user.passwordHash = await bcrypt.hash(newPassword, 12);
+  user.hasPassword = true;
   user.passwordReset = { tokenHash: '', expiresAt: null };
   await user.save();
 
@@ -458,7 +1009,8 @@ export async function resetPasswordWithToken({ token, newPassword }) {
   });
   await enqueueJob({
     type: JOB_TYPE.SEND_EMAIL,
-    payload: { to: user.email, ...alertEmail },
+    priority: JOB_PRIORITY.HIGH,
+    payload: { to: user.email, category: 'security', priority: 'high', ...alertEmail },
   }).catch(() => {});
 
   return { reset: true };

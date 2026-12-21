@@ -54,30 +54,26 @@ services:
         sync: false
       - key: GOOGLE_REDIRECT_URI
         sync: false
+      - key: GOOGLE_SIGNIN_CLIENT_ID
+        sync: false
+      - key: GOOGLE_SIGNIN_CLIENT_SECRET
+        sync: false
       - key: GOOGLE_TOKEN_ENCRYPTION_KEY
         sync: false
       - key: BREVO_API_KEY
-        sync: false
-      - key: BREVO_SMTP_HOST
-        value: smtp-relay.brevo.com
-      - key: BREVO_SMTP_PORT
-        value: "587"
-      - key: BREVO_SMTP_USER
-        sync: false
-      - key: BREVO_SMTP_KEY
         sync: false
       - key: BREVO_SENDER_EMAIL
         sync: false
       - key: BREVO_SENDER_NAME
         value: Meridian
-      - key: GMAIL_SMTP_HOST
-        value: smtp.gmail.com
-      - key: GMAIL_SMTP_PORT
-        value: "587"
-      - key: GMAIL_SMTP_USER
+      - key: BREVO_REPLY_TO_EMAIL
         sync: false
-      - key: GMAIL_SMTP_APP_PASSWORD
+      - key: BREVO_WEBHOOK_SECRET
         sync: false
+      - key: GMAIL_API_SENDER_EMAIL
+        sync: false
+      - key: GMAIL_SENDER_NAME
+        value: Meridian
       - key: GMAIL_OAUTH_CLIENT_ID
         sync: false
       - key: GMAIL_OAUTH_CLIENT_SECRET
@@ -89,7 +85,7 @@ services:
       - key: GROQ_API_KEY
         sync: false
       - key: GROQ_MODEL
-        value: llama-3.3-70b-versatile
+        value: openai/gpt-oss-20b
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_MODEL
@@ -154,30 +150,26 @@ services:
         sync: false
       - key: GOOGLE_REDIRECT_URI
         sync: false
+      - key: GOOGLE_SIGNIN_CLIENT_ID
+        sync: false
+      - key: GOOGLE_SIGNIN_CLIENT_SECRET
+        sync: false
       - key: GOOGLE_TOKEN_ENCRYPTION_KEY
         sync: false
       - key: BREVO_API_KEY
-        sync: false
-      - key: BREVO_SMTP_HOST
-        value: smtp-relay.brevo.com
-      - key: BREVO_SMTP_PORT
-        value: "587"
-      - key: BREVO_SMTP_USER
-        sync: false
-      - key: BREVO_SMTP_KEY
         sync: false
       - key: BREVO_SENDER_EMAIL
         sync: false
       - key: BREVO_SENDER_NAME
         value: Meridian
-      - key: GMAIL_SMTP_HOST
-        value: smtp.gmail.com
-      - key: GMAIL_SMTP_PORT
-        value: "587"
-      - key: GMAIL_SMTP_USER
+      - key: BREVO_REPLY_TO_EMAIL
         sync: false
-      - key: GMAIL_SMTP_APP_PASSWORD
+      - key: BREVO_WEBHOOK_SECRET
         sync: false
+      - key: GMAIL_API_SENDER_EMAIL
+        sync: false
+      - key: GMAIL_SENDER_NAME
+        value: Meridian
       - key: GMAIL_OAUTH_CLIENT_ID
         sync: false
       - key: GMAIL_OAUTH_CLIENT_SECRET
@@ -189,7 +181,7 @@ services:
       - key: GROQ_API_KEY
         sync: false
       - key: GROQ_MODEL
-        value: llama-3.3-70b-versatile
+        value: openai/gpt-oss-20b
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_MODEL

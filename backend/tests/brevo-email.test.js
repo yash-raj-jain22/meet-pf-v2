@@ -5,8 +5,7 @@ import request from 'supertest';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 
 process.env.NODE_ENV = 'test';
-process.env.BREVO_SMTP_USER = 'test-smtp-user';
-process.env.BREVO_SMTP_KEY = 'test-smtp-key';
+process.env.BREVO_API_KEY = 'xkeysib-test-api-key';
 process.env.BREVO_SENDER_EMAIL = 'noreply@meridian.local';
 
 const { connectDatabase, disconnectDatabase } = await import('../src/database/connect.js');

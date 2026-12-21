@@ -3,9 +3,10 @@ import cors from 'cors';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import mongoose from 'mongoose';
-import { env, isBrevoConfigured, isCloudinaryConfigured, isEgressS3Configured, isGoogleDriveConfigured, isLiveKitConfigured } from './config/env.js';
+import { env, isBrevoConfigured, isCloudinaryConfigured, isEgressS3Configured, isGmailApiConfigured, isGoogleDriveConfigured, isLiveKitConfigured } from './config/env.js';
 import { apiRateLimiter } from './middleware/rateLimit.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
+import { processBrevoWebhookEvents } from './services/emailService.js';
 import authRoutes from './modules/auth/auth.routes.js';
 import usersRoutes from './modules/users/users.routes.js';
 import meetingsRoutes from './modules/meetings/meetings.routes.js';
@@ -82,14 +83,33 @@ export function createApp() {
           cloudinary: isCloudinaryConfigured(),
           googleDrive: isGoogleDriveConfigured(),
           brevo: isBrevoConfigured(),
-          aiProvider: env.ai.openaiApiKey
-            ? 'openai'
-            : env.ai.geminiApiKey
-              ? 'gemini'
-              : 'extractive-local',
+          gmailApi: isGmailApiConfigured(),
+          aiProvider: env.ai.groqApiKey
+            ? 'groq'
+            : env.ai.openaiApiKey
+              ? 'openai'
+              : env.ai.geminiApiKey
+                ? 'gemini'
+                : 'extractive-local',
         },
       },
     });
+  });
+
+  app.post('/api/v1/webhooks/brevo', async (req, res) => {
+    try {
+      const secret = env.brevo.webhookSecret;
+      if (secret) {
+        const provided = req.headers['x-brevo-webhook-secret'] || req.query?.token || '';
+        if (provided !== secret) {
+          return res.status(401).json({ ok: false, message: 'Invalid webhook secret' });
+        }
+      }
+      const result = await processBrevoWebhookEvents(req.body);
+      return res.json({ ok: true, data: result });
+    } catch (err) {
+      return res.status(400).json({ ok: false, message: err?.message || 'Webhook error' });
+    }
   });
 
   app.use('/api/v1/auth', authRoutes);

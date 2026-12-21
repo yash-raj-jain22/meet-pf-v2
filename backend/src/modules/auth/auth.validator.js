@@ -15,11 +15,13 @@ export const registerSchema = z.object({
   }),
   acceptedTermsVersion: z.string().trim().max(40).optional(),
   acknowledgedPrivacyVersion: z.string().trim().max(40).optional(),
+  newsletterOptIn: z.boolean().optional().default(false),
 });
 
 export const loginSchema = z.object({
   email: z.string().trim().email('Valid email is required').toLowerCase(),
   password: z.string().min(1, 'Password is required'),
+  newsletterOptIn: z.boolean().optional().default(false),
 });
 
 export const verifyTwoFactorLoginSchema = z.object({
@@ -37,7 +39,7 @@ export const disableTwoFactorSchema = z.object({
 });
 
 export const changePasswordSchema = z.object({
-  currentPassword: z.string().min(1),
+  currentPassword: z.string().min(1).optional().default(''),
   newPassword: z.string().min(8).max(128),
 });
 
@@ -48,4 +50,41 @@ export const forgotPasswordSchema = z.object({
 export const resetPasswordSchema = z.object({
   token: z.string().trim().min(20),
   newPassword: z.string().min(8).max(128),
+});
+
+export const googleSignInSchema = z.object({
+  idToken: z.string().trim().min(10).optional(),
+  signupToken: z.string().trim().min(10).optional(),
+  acceptedTerms: z.boolean().optional().default(false),
+  acknowledgedPrivacy: z.boolean().optional().default(false),
+  acceptedTermsVersion: z.string().trim().max(40).optional(),
+  acknowledgedPrivacyVersion: z.string().trim().max(40).optional(),
+  newsletterOptIn: z.boolean().optional().default(false),
+});
+
+export const googleLinkSchema = z.object({
+  linkToken: z.string().trim().min(10),
+  password: z.string().optional().default(''),
+  twoFactorCode: z.string().trim().optional().default(''),
+  otpCode: z.string().trim().optional().default(''),
+  newsletterOptIn: z.boolean().optional().default(false),
+});
+
+export const otpRequestSchema = z.object({
+  email: z.string().trim().email('Valid email is required').toLowerCase().optional(),
+  newEmail: z.string().trim().email('Valid new email is required').toLowerCase().optional(),
+  purpose: z.enum(['register_verify', 'login_otp', 'email_change', 'sensitive_action', 'google_link']),
+});
+
+export const otpVerifySchema = z.object({
+  email: z.string().trim().email('Valid email is required').toLowerCase().optional(),
+  purpose: z.enum(['register_verify', 'email_change', 'sensitive_action']),
+  code: z.string().trim().regex(/^\d{6}$/, 'Enter a 6-digit verification code'),
+  newEmail: z.string().trim().email().toLowerCase().optional(),
+});
+
+export const otpLoginSchema = z.object({
+  email: z.string().trim().email('Valid email is required').toLowerCase(),
+  code: z.string().trim().regex(/^\d{6}$/, 'Enter a 6-digit verification code'),
+  newsletterOptIn: z.boolean().optional().default(false),
 });

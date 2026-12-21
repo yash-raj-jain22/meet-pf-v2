@@ -58,7 +58,7 @@ For privacy inquiries or data requests, contact {{privacyEmail}} (or general con
 
 - Authenticating users, preventing unauthorized room access, and maintaining active sessions.
 - Establishing WebRTC media rooms via LiveKit Cloud and syncing real-time chat, polls, Q&A, whiteboard, waiting room admissions, and host controls over Socket.IO.
-- Sending scheduled meeting invitations (including .ics calendar attachments), meeting reminders, password reset links, security alerts, and recording status notifications via Brevo SMTP (respecting your email notification settings).
+- Sending scheduled meeting invitations (including .ics calendar attachments), meeting reminders, Email OTP verification codes, password reset links, security alerts, and recording status notifications via HTTPS email APIs (Brevo Transactional REST API v3 or Gmail REST API v1, respecting your notification preferences).
 - Processing recording uploads to your chosen destination (your Google Drive or, if enabled, authenticated Cloudinary application storage) via our MongoDB-backed background worker queue.
 - Generating meeting summaries and transcript Q&A responses asynchronously when requested.
 - Maintaining security and operational audit logs (AdminAuditLog and MeetingAuditEvent) to investigate abuse or unauthorized administrative actions.`,
@@ -72,7 +72,7 @@ For privacy inquiries or data requests, contact {{privacyEmail}} (or general con
 - MongoDB Atlas: Persistent database storage for user accounts, sessions, meetings, chat, transcripts, legal records, notifications, and background job queues.
 - Google Drive API (Google LLC): Optional per-user OAuth connection for saving meeting recordings into the recording owner's chosen Drive folder. Use of Google user data adheres to the limited purpose of recording storage and management requested by the user.
 - Cloudinary: Signed private/authenticated storage for in-meeting chat attachments and, when explicitly configured and chosen, application-managed recording storage (with 900-second time-limited signed access URLs).
-- Brevo (SMTP Relay): Transactional email delivery for meeting invites, reminders, password resets, and security alerts.
+- Brevo REST API v3 / Gmail API v1 (HTTPS): Transactional email delivery for meeting invites, reminders, Email OTP verification, password resets, and security alerts (and opt-in newsletters where explicitly consented).
 - OpenAI / Google Gemini (Optional): If API keys are configured by the operator and a meeting summary or transcript Q&A is triggered, transcript text (truncated up to 28,000 characters) is sent to the configured AI provider; if neither key is configured or external requests fail, {{applicationName}} falls back to an on-server deterministic extractive summary with zero external AI calls.
 - Application Hosting: Frontend delivery via Vercel and backend API / worker hosting via Render (or operator-configured servers).`,
       },

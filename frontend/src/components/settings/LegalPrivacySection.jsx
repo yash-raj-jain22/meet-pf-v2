@@ -14,9 +14,10 @@ import {
   Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { legalApi, usersApi } from '@/api/endpoints';
+import { authApi, legalApi, usersApi } from '@/api/endpoints';
 import { clearStoredAuthTokens, getApiErrorMessage } from '@/api/client';
 import { clearUser } from '@/store/authSlice';
+import { EmailOtpCard } from '@/components/auth/EmailOtpCard';
 import { LEGAL_LINKS } from '@/components/legal/LegalFooter';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -29,7 +30,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 
-export function LegalPrivacySection({ driveStatus, onNavigateSettingsTab }) {
+export function LegalPrivacySection({ user, driveStatus, onNavigateSettingsTab }) {
   const dispatch = useDispatch();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -38,6 +39,9 @@ export function LegalPrivacySection({ driveStatus, onNavigateSettingsTab }) {
   const [reacceptPrivacy, setReacceptPrivacy] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [deletePassword, setDeletePassword] = useState('');
+  const [deleteActionProofToken, setDeleteActionProofToken] = useState('');
+  const [deleteOtpChallenge, setDeleteOtpChallenge] = useState(null);
+  const [sendingDeleteOtp, setSendingDeleteOtp] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
 
   const { data: acceptanceData, isLoading: loadingAcceptances } = useQuery({
@@ -67,7 +71,9 @@ export function LegalPrivacySection({ driveStatus, onNavigateSettingsTab }) {
   const deleteAccountMutation = useMutation({
     mutationFn: () =>
       usersApi.deleteAccount({
-        password: deletePassword,
+        ...(deleteActionProofToken
+          ? { actionProofToken: deleteActionProofToken }
+          : { password: deletePassword }),
         confirmText: deleteConfirmText.trim(),
       }),
     onSuccess: () => {
@@ -320,6 +326,8 @@ export function LegalPrivacySection({ driveStatus, onNavigateSettingsTab }) {
           setDeleteDialogOpen(open);
           if (!open) {
             setDeletePassword('');
+            setDeleteActionProofToken('');
+            setDeleteOtpChallenge(null);
             setDeleteConfirmText('');
           }
         }}
@@ -334,54 +342,113 @@ export function LegalPrivacySection({ driveStatus, onNavigateSettingsTab }) {
             </DialogDescription>
           </DialogHeader>
 
-          <form
-            className="space-y-3 pt-1"
-            onSubmit={(e) => {
-              e.preventDefault();
-              deleteAccountMutation.mutate();
-            }}
-          >
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-[var(--text-secondary)]">
-                Current password
-              </label>
-              <Input
-                type="password"
-                required
-                value={deletePassword}
-                onChange={(e) => setDeletePassword(e.target.value)}
-                placeholder="Enter your password"
-              />
+          {user?.hasPassword === false && !deleteActionProofToken ? (
+            <div className="space-y-3 pt-1">
+              <p className="text-xs text-[var(--text-secondary)]">
+                Your account signs in with Google / Email OTP without a password. Verify a 6-digit security OTP sent to{' '}
+                <strong>{user?.email}</strong> to authorize permanent account deletion.
+              </p>
+              {!deleteOtpChallenge ? (
+                <div className="flex justify-end gap-2">
+                  <Button type="button" variant="outline" onClick={() => setDeleteDialogOpen(false)}>
+                    Cancel
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    loading={sendingDeleteOtp}
+                    onClick={async () => {
+                      setSendingDeleteOtp(true);
+                      try {
+                        const res = await authApi.requestOtp({ purpose: 'sensitive_action' });
+                        setDeleteOtpChallenge(res);
+                        toast.success(`Security OTP sent to ${user?.email}`);
+                      } catch (err) {
+                        toast.error(getApiErrorMessage(err));
+                      } finally {
+                        setSendingDeleteOtp(false);
+                      }
+                    }}
+                  >
+                    Send security OTP
+                  </Button>
+                </div>
+              ) : (
+                <EmailOtpCard
+                  email={user?.email}
+                  purpose="sensitive_action"
+                  title="Verify deletion code"
+                  initialExpiresAt={deleteOtpChallenge.expiresAt}
+                  initialResendAt={deleteOtpChallenge.resendAvailableAt}
+                  onVerified={(res) => {
+                    if (res?.actionProofToken) {
+                      setDeleteActionProofToken(res.actionProofToken);
+                      toast.success('Deletion authorized. Type DELETE below to finish.');
+                    }
+                  }}
+                  onCancel={() => setDeleteDialogOpen(false)}
+                />
+              )}
             </div>
+          ) : (
+            <form
+              className="space-y-3 pt-1"
+              onSubmit={(e) => {
+                e.preventDefault();
+                deleteAccountMutation.mutate();
+              }}
+            >
+              {deleteActionProofToken ? (
+                <div className="rounded-lg bg-[var(--success-soft)]/50 px-3 py-2 text-xs text-[var(--success)]">
+                  Email OTP verified for account deletion.
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-[var(--text-secondary)]">
+                    Current password
+                  </label>
+                  <Input
+                    type="password"
+                    required
+                    value={deletePassword}
+                    onChange={(e) => setDeletePassword(e.target.value)}
+                    placeholder="Enter your password"
+                  />
+                </div>
+              )}
 
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-[var(--text-secondary)]">
-                Type <span className="font-mono font-semibold text-[var(--text-primary)]">DELETE</span>{' '}
-                to confirm
-              </label>
-              <Input
-                required
-                value={deleteConfirmText}
-                onChange={(e) => setDeleteConfirmText(e.target.value)}
-                placeholder="DELETE"
-                className="font-mono"
-              />
-            </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-[var(--text-secondary)]">
+                  Type <span className="font-mono font-semibold text-[var(--text-primary)]">DELETE</span>{' '}
+                  to confirm
+                </label>
+                <Input
+                  required
+                  value={deleteConfirmText}
+                  onChange={(e) => setDeleteConfirmText(e.target.value)}
+                  placeholder="DELETE"
+                  className="font-mono"
+                />
+              </div>
 
-            <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="outline" onClick={() => setDeleteDialogOpen(false)}>
-                Cancel
-              </Button>
-              <Button
-                type="submit"
-                variant="destructive"
-                disabled={!deletePassword || deleteConfirmText.trim() !== 'DELETE'}
-                loading={deleteAccountMutation.isPending}
-              >
-                Permanently delete account
-              </Button>
-            </div>
-          </form>
+              <div className="flex justify-end gap-2 pt-2">
+                <Button type="button" variant="outline" onClick={() => setDeleteDialogOpen(false)}>
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  variant="destructive"
+                  disabled={
+                    (!deletePassword && !deleteActionProofToken) ||
+                    deleteConfirmText.trim() !== 'DELETE'
+                  }
+                  loading={deleteAccountMutation.isPending}
+                >
+                  Permanently delete account
+                </Button>
+              </div>
+            </form>
+          )}
         </DialogContent>
       </Dialog>
     </div>

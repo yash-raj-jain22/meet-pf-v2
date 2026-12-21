@@ -1,13 +1,18 @@
 import { Router } from 'express';
 import { optionalAuth, requireAuth } from '../../middleware/auth.js';
-import { authRateLimiter } from '../../middleware/rateLimit.js';
+import { authRateLimiter, emailOtpRateLimiter } from '../../middleware/rateLimit.js';
 import { validate } from '../../middleware/validate.js';
 import * as authController from './auth.controller.js';
 import {
   changePasswordSchema,
   disableTwoFactorSchema,
   forgotPasswordSchema,
+  googleLinkSchema,
+  googleSignInSchema,
   loginSchema,
+  otpLoginSchema,
+  otpRequestSchema,
+  otpVerifySchema,
   registerSchema,
   resetPasswordSchema,
   twoFactorCodeSchema,
@@ -19,6 +24,31 @@ const router = Router();
 router.get('/status', authController.getAuthStatus);
 router.post('/register', authRateLimiter, validate(registerSchema), authController.register);
 router.post('/login', authRateLimiter, validate(loginSchema), authController.login);
+router.post('/google', authRateLimiter, validate(googleSignInSchema), authController.googleSignIn);
+router.post('/google/link', authRateLimiter, validate(googleLinkSchema), authController.googleLink);
+router.post(
+  '/otp/request',
+  optionalAuth,
+  authRateLimiter,
+  emailOtpRateLimiter,
+  validate(otpRequestSchema),
+  authController.requestOtp
+);
+router.post(
+  '/otp/verify',
+  optionalAuth,
+  authRateLimiter,
+  emailOtpRateLimiter,
+  validate(otpVerifySchema),
+  authController.verifyOtp
+);
+router.post(
+  '/otp/login',
+  authRateLimiter,
+  emailOtpRateLimiter,
+  validate(otpLoginSchema),
+  authController.loginWithOtp
+);
 router.post(
   '/2fa/verify-login',
   authRateLimiter,

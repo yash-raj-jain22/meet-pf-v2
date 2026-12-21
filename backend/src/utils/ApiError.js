@@ -32,6 +32,10 @@ export class ApiError extends Error {
     return new ApiError(502, message, code, details);
   }
 
+  static tooManyRequests(message = 'Too many requests', code = 'TOO_MANY_REQUESTS', details = null) {
+    return new ApiError(429, message, code, details);
+  }
+
   static serviceUnavailable(message, code = 'SERVICE_UNAVAILABLE', details = null) {
     return new ApiError(503, message, code, details);
   }

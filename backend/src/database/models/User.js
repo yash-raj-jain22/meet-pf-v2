@@ -12,8 +12,34 @@ const userSchema = new mongoose.Schema(
     },
     passwordHash: {
       type: String,
-      required: true,
+      default: '',
       select: false,
+    },
+    hasPassword: {
+      type: Boolean,
+      default: true,
+    },
+    emailVerified: {
+      type: Boolean,
+      default: false,
+    },
+    emailVerifiedAt: {
+      type: Date,
+      default: null,
+    },
+    authProviders: {
+      google: {
+        sub: { type: String },
+        email: { type: String, default: '' },
+        emailVerified: { type: Boolean, default: false },
+        picture: { type: String, default: '' },
+        linkedAt: { type: Date, default: null },
+      },
+    },
+    newsletter: {
+      optedIn: { type: Boolean, default: false },
+      consentTimestamp: { type: Date, default: null },
+      promptDismissedAt: { type: Date, default: null },
     },
     name: {
       type: String,
@@ -187,6 +213,11 @@ const userSchema = new mongoose.Schema(
       },
     },
   }
+);
+
+userSchema.index(
+  { 'authProviders.google.sub': 1 },
+  { unique: true, partialFilterExpression: { 'authProviders.google.sub': { $type: 'string', $gt: '' } } }
 );
 
 export const User = mongoose.model('User', userSchema);

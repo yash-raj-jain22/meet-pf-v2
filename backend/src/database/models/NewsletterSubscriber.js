@@ -33,8 +33,14 @@ const newsletterSubscriberSchema = new mongoose.Schema(
     },
     consentSource: {
       type: String,
-      enum: ['homepage', 'preference_center', 'admin'],
+      enum: ['homepage', 'register', 'login', 'dashboard', 'preference_center', 'admin'],
       default: 'homepage',
+    },
+    userId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+      index: true,
     },
     verificationTokenHash: {
       type: String,

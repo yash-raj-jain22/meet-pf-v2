@@ -1,21 +1,60 @@
 import os from 'os';
 import crypto from 'crypto';
 import { BackgroundJob } from '../database/models/index.js';
-import { JOB_STATUS } from '../constants/index.js';
+import { JOB_PRIORITY, JOB_STATUS, JOB_TYPE } from '../constants/index.js';
 import { logger } from '../config/logger.js';
 
 export const WORKER_ID = `${os.hostname()}-${process.pid}-${crypto.randomBytes(3).toString('hex')}`;
 const DEFAULT_LEASE_MS = 2 * 60 * 1000;
 
-export async function enqueueJob({ type, payload = {}, runAt = new Date(), maxAttempts = 5, idempotencyKey = undefined }) {
+export function inferJobPriority(type, payload = {}, explicitPriority = null) {
+  if (typeof explicitPriority === 'number') return explicitPriority;
+  if (explicitPriority === 'high') return JOB_PRIORITY.HIGH;
+  if (explicitPriority === 'low') return JOB_PRIORITY.LOW;
+  if (explicitPriority === 'normal') return JOB_PRIORITY.NORMAL;
+
+  if (type === JOB_TYPE.SEND_EMAIL) {
+    const p = payload?.priority;
+    if (p === 'high' || ['otp', 'security'].includes(payload?.category)) {
+      return JOB_PRIORITY.HIGH;
+    }
+    if (p === 'low' || ['newsletter', 'marketing', 'app_update'].includes(payload?.category)) {
+      return JOB_PRIORITY.LOW;
+    }
+    return JOB_PRIORITY.NORMAL;
+  }
+
+  if (
+    type === JOB_TYPE.EMAIL_CAMPAIGN ||
+    type === JOB_TYPE.EMAIL_CAMPAIGN_BATCH ||
+    type === JOB_TYPE.EMAIL_AUTOMATION ||
+    type === JOB_TYPE.CLEANUP_EXPIRED
+  ) {
+    return JOB_PRIORITY.LOW;
+  }
+
+  return JOB_PRIORITY.NORMAL;
+}
+
+export async function enqueueJob({
+  type,
+  payload = {},
+  priority = null,
+  runAt = new Date(),
+  maxAttempts = 5,
+  idempotencyKey = undefined,
+}) {
   if (idempotencyKey) {
     const existing = await BackgroundJob.findOne({ idempotencyKey });
     if (existing) return existing;
   }
 
+  const resolvedPriority = inferJobPriority(type, payload, priority);
+
   try {
     return await BackgroundJob.create({
       type,
+      priority: resolvedPriority,
       payload,
       runAt,
       maxAttempts,
@@ -55,7 +94,8 @@ export async function claimNextJob(allowedTypes = null, workerId = WORKER_ID) {
       $inc: { attempts: 1 },
     },
     {
-      sort: { runAt: 1, createdAt: 1 },
+      // Strict priority ordering: high (1) before normal (5) before low (10)
+      sort: { priority: 1, runAt: 1, createdAt: 1 },
       new: true,
     }
   );
@@ -85,13 +125,28 @@ export async function completeJob(jobId, result = null, workerId = WORKER_ID) {
   );
 }
 
-export async function failJob(job, err, workerId = WORKER_ID) {
+export async function deferJob(jobId, runAt, workerId = WORKER_ID) {
+  return BackgroundJob.findOneAndUpdate(
+    { _id: jobId, lockedBy: workerId },
+    {
+      $set: {
+        status: JOB_STATUS.PENDING,
+        runAt,
+        leaseExpiresAt: null,
+      },
+      $inc: { attempts: -1 },
+    },
+    { new: true }
+  );
+}
+
+export async function failJob(job, err, workerId = WORKER_ID, backoffBaseMs = 5000) {
   const errorMsg = err?.message || String(err);
   const canRetry = job.attempts < job.maxAttempts;
 
   if (canRetry) {
-    // Exponential backoff with small jitter: 5s, 20s, 45s, 80s...
-    const delaySec = Math.min(900, 5 * job.attempts * job.attempts + Math.floor(Math.random() * 5));
+    const baseSec = Math.max(1, Math.round(Number(backoffBaseMs || 5000) / 1000));
+    const delaySec = Math.min(900, baseSec * job.attempts * job.attempts + Math.floor(Math.random() * 5));
     const nextRun = new Date(Date.now() + delaySec * 1000);
     logger.warn(
       { jobId: job._id, workerId, type: job.type, attempt: job.attempts, nextRun },

@@ -60,6 +60,15 @@ export const DEFAULT_RATE_LIMIT_RULES = {
     minAllowedMax: 3,
     maxAllowedMax: 120,
   },
+  email_otp: {
+    label: 'Email OTP requests & verification attempts',
+    enabled: true,
+    windowMs: 10 * 60 * 1000,
+    max: env.isTest ? 200 : 12,
+    lockedSecurityFloor: true,
+    minAllowedMax: 3,
+    maxAllowedMax: 60,
+  },
   uploads: {
     label: 'Avatars, chat uploads & storage actions',
     enabled: true,

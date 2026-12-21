@@ -1,9 +1,9 @@
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { COOKIE_NAMES } from '../../constants/index.js';
+import { getAuthSettings } from '../../services/authSettingsService.js';
 import { clearAuthCookies, setAuthCookies } from '../../services/tokenService.js';
 import { attachResolvedPermissions } from '../../services/rbacService.js';
-import { env } from '../../config/env.js';
 import { User } from '../../database/models/index.js';
 import * as authService from './auth.service.js';
 
@@ -15,29 +15,132 @@ function getReqMeta(req) {
 }
 
 export const getAuthStatus = asyncHandler(async (_req, res) => {
-  const userCount = await User.countDocuments();
+  const [userCount, authSettings] = await Promise.all([User.countDocuments(), getAuthSettings()]);
   res.json({
     ok: true,
     data: {
       hasUsers: userCount > 0,
-      allowRegistration: userCount === 0 || env.allowRegistration,
+      allowRegistration: userCount === 0 || authSettings.allowRegistration,
+      googleSignInEnabled: Boolean(authSettings.googleSignInEnabled && authSettings.googleClientId),
+      googleClientId: authSettings.googleSignInEnabled ? authSettings.googleClientId : '',
+      emailOtpLoginEnabled: Boolean(authSettings.emailOtpLoginEnabled),
+      requireEmailVerification: Boolean(authSettings.requireEmailVerification),
     },
   });
 });
 
 export const register = asyncHandler(async (req, res) => {
-  const { user, accessToken, refreshToken } = await authService.registerUser(
+  const { user, accessToken, refreshToken, verificationRecommended } = await authService.registerUser(
     req.body,
     getReqMeta(req)
   );
   setAuthCookies(res, { accessToken, refreshToken }, req);
-  res
-    .status(201)
-    .json({ ok: true, data: { user: await attachResolvedPermissions(user), accessToken, refreshToken } });
+  res.status(201).json({
+    ok: true,
+    data: {
+      user: await attachResolvedPermissions(user),
+      accessToken,
+      refreshToken,
+      verificationRecommended: Boolean(verificationRecommended),
+    },
+  });
 });
 
 export const login = asyncHandler(async (req, res) => {
   const result = await authService.loginUser(req.body, getReqMeta(req));
+  if (result.requiresTwoFactor) {
+    return res.json({
+      ok: true,
+      data: { requiresTwoFactor: true, tempToken: result.tempToken },
+    });
+  }
+  if (result.requiresEmailVerification) {
+    return res.json({
+      ok: true,
+      data: {
+        requiresEmailVerification: true,
+        email: result.email,
+        expiresAt: result.expiresAt,
+      },
+    });
+  }
+  setAuthCookies(res, { accessToken: result.accessToken, refreshToken: result.refreshToken }, req);
+  return res.json({
+    ok: true,
+    data: {
+      requiresTwoFactor: false,
+      user: await attachResolvedPermissions(result.user),
+      accessToken: result.accessToken,
+      refreshToken: result.refreshToken,
+    },
+  });
+});
+
+export const googleSignIn = asyncHandler(async (req, res) => {
+  const result = await authService.authenticateWithGoogle(req.body, getReqMeta(req));
+  if (result.requiresAccountLinking) {
+    return res.json({ ok: true, data: result });
+  }
+  if (result.requiresConsent) {
+    return res.json({ ok: true, data: result });
+  }
+  setAuthCookies(res, { accessToken: result.accessToken, refreshToken: result.refreshToken }, req);
+  return res.json({
+    ok: true,
+    data: {
+      user: await attachResolvedPermissions(result.user),
+      accessToken: result.accessToken,
+      refreshToken: result.refreshToken,
+    },
+  });
+});
+
+export const googleLink = asyncHandler(async (req, res) => {
+  const result = await authService.completeGoogleAccountLink(req.body, getReqMeta(req));
+  setAuthCookies(res, { accessToken: result.accessToken, refreshToken: result.refreshToken }, req);
+  res.json({
+    ok: true,
+    data: {
+      user: await attachResolvedPermissions(result.user),
+      accessToken: result.accessToken,
+      refreshToken: result.refreshToken,
+    },
+  });
+});
+
+export const requestOtp = asyncHandler(async (req, res) => {
+  const result = await authService.requestOtpChallenge({
+    email: req.body.email,
+    newEmail: req.body.newEmail,
+    purpose: req.body.purpose,
+    actorUser: req.user || null,
+    ipAddress: req.ip || '',
+  });
+  res.json({ ok: true, data: { requested: true, ...result } });
+});
+
+export const verifyOtp = asyncHandler(async (req, res) => {
+  const result = await authService.verifyOtpChallenge({
+    email: req.body.email,
+    newEmail: req.body.newEmail,
+    purpose: req.body.purpose,
+    code: req.body.code,
+    actorUser: req.user || null,
+  });
+  res.json({
+    ok: true,
+    data: {
+      verified: result.verified,
+      emailVerified: Boolean(result.emailVerified),
+      emailChanged: Boolean(result.emailChanged),
+      actionProofToken: result.actionProofToken || undefined,
+      user: result.user ? await attachResolvedPermissions(result.user) : undefined,
+    },
+  });
+});
+
+export const loginWithOtp = asyncHandler(async (req, res) => {
+  const result = await authService.loginWithEmailOtp(req.body, getReqMeta(req));
   if (result.requiresTwoFactor) {
     return res.json({
       ok: true,

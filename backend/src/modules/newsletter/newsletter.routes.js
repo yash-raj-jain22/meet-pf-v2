@@ -1,12 +1,17 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { requireAuth } from '../../middleware/auth.js';
 import { emailRateLimiter } from '../../middleware/rateLimit.js';
 import { validate } from '../../middleware/validate.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import {
+  dismissDashboardNewsletterInvite,
+  getUserNewsletterStatus,
+  optInAuthenticatedUserNewsletter,
   sanitizeSubscriber,
   subscribeToNewsletter,
   unsubscribeSubscriber,
+  updateAuthenticatedUserNewsletterPreferences,
   updateSubscriberPreferences,
   verifyNewsletterManageToken,
   verifyNewsletterToken,
@@ -101,6 +106,51 @@ router.post(
   asyncHandler(async (req, res) => {
     const result = await unsubscribeSubscriber(req.body.token, req.body.reason);
     res.json({ ok: true, data: result });
+  })
+);
+
+router.get(
+  '/my-status',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const status = await getUserNewsletterStatus(req.user);
+    res.json({ ok: true, data: status });
+  })
+);
+
+router.post(
+  '/my-subscribe',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    if (req.body?.consent !== true) {
+      return res.status(400).json({
+        ok: false,
+        error: { code: 'CONSENT_REQUIRED', message: 'Explicit newsletter opt-in consent is required' },
+      });
+    }
+    const status = await optInAuthenticatedUserNewsletter(req.user, {
+      source: req.body?.source || 'dashboard',
+      preferences: req.body?.preferences,
+    });
+    return res.json({ ok: true, data: status });
+  })
+);
+
+router.post(
+  '/my-dismiss',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const result = await dismissDashboardNewsletterInvite(req.user._id);
+    res.json({ ok: true, data: result });
+  })
+);
+
+router.patch(
+  '/my-preferences',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const status = await updateAuthenticatedUserNewsletterPreferences(req.user, req.body || {});
+    res.json({ ok: true, data: status });
   })
 );
 

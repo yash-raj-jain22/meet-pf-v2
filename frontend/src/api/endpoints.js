@@ -6,6 +6,11 @@ export const authApi = {
   me: () => api.get('/auth/me').then((r) => r.data.data),
   register: (payload) => api.post('/auth/register', payload).then((r) => r.data.data),
   login: (payload) => api.post('/auth/login', payload).then((r) => r.data.data),
+  googleSignIn: (payload) => api.post('/auth/google', payload).then((r) => r.data.data),
+  googleLink: (payload) => api.post('/auth/google/link', payload).then((r) => r.data.data),
+  requestOtp: (payload) => api.post('/auth/otp/request', payload).then((r) => r.data.data),
+  verifyOtp: (payload) => api.post('/auth/otp/verify', payload).then((r) => r.data.data),
+  loginWithOtp: (payload) => api.post('/auth/otp/login', payload).then((r) => r.data.data),
   verify2faLogin: (payload) => api.post('/auth/2fa/verify-login', payload).then((r) => r.data.data),
   logout: () => api.post('/auth/logout').then((r) => r.data.data),
   sessions: () => api.get('/auth/sessions').then((r) => r.data.data),
@@ -325,6 +330,10 @@ export const adminApi = {
   assignUserRole: (id, adminRoleKey) =>
     api.patch(`/admin/users/${id}/role`, { adminRoleKey }).then((r) => r.data.data),
   supportSessions: () => api.get('/admin/support/sessions').then((r) => r.data.data),
+  supportPolicy: () => api.get('/admin/support/policy').then((r) => r.data.data),
+  saveSupportPolicy: (payload) => api.patch('/admin/support/policy', payload).then((r) => r.data.data),
+  accountSupportProfile: (id) =>
+    api.get(`/admin/support/users/${encodeURIComponent(id)}`).then((r) => r.data.data),
   requestObserverAccess: (code, reason, durationMinutes = 30) =>
     api
       .post(`/admin/support/meetings/${encodeURIComponent(code)}/request`, {
@@ -336,18 +345,43 @@ export const adminApi = {
     api.post(`/admin/support/sessions/${sessionId}/join`).then((r) => r.data.data),
   endSupportSession: (sessionId) =>
     api.post(`/admin/support/sessions/${sessionId}/end`).then((r) => r.data.data),
+  startIntervention: (code, payload) =>
+    api
+      .post(`/admin/support/interventions/${encodeURIComponent(code)}/start`, payload)
+      .then((r) => r.data.data),
+  interventionDiagnostics: (sessionId) =>
+    api.get(`/admin/support/interventions/${sessionId}/diagnostics`).then((r) => r.data.data),
+  interventionAction: (sessionId, payload) =>
+    api.post(`/admin/support/interventions/${sessionId}/action`, payload).then((r) => r.data.data),
+  authSettings: () => api.get('/admin/auth/settings').then((r) => r.data.data),
+  saveAuthSettings: (payload) => api.patch('/admin/auth/settings', payload).then((r) => r.data.data),
   emailOverview: (days = 30) =>
     api.get('/admin/email/overview', { params: { days } }).then((r) => r.data.data),
   saveEmailConfig: (payload) => api.patch('/admin/email/config', payload).then((r) => r.data.data),
+  saveEmailQueueConfig: (payload) => api.patch('/admin/email/queue', payload).then((r) => r.data.data),
+  previewEmailSender: (payload) => api.post('/admin/email/sender-preview', payload).then((r) => r.data.data),
+  emailBranding: () => api.get('/admin/email/branding').then((r) => r.data.data),
+  saveEmailBranding: (payload) => api.patch('/admin/email/branding', payload).then((r) => r.data.data),
   verifyEmailProviders: () => api.post('/admin/email/verify').then((r) => r.data.data),
   sendTestEmail: (payload) => api.post('/admin/email/test', payload).then((r) => r.data.data),
   gmailConnectUrl: (returnTo = '/admin?section=email') =>
     api.get('/admin/email/gmail/connect-url', { params: { returnTo } }).then((r) => r.data.data),
-  emailTemplates: () => api.get('/admin/email/templates').then((r) => r.data.data),
+  emailTemplates: (params = {}) =>
+    api.get('/admin/email/templates', { params }).then((r) => r.data.data),
+  createEmailTemplate: (payload) =>
+    api.post('/admin/email/templates', payload).then((r) => r.data.data),
+  duplicateEmailTemplate: (key) =>
+    api.post(`/admin/email/templates/${encodeURIComponent(key)}/duplicate`).then((r) => r.data.data),
+  deleteEmailTemplate: (key) =>
+    api.delete(`/admin/email/templates/${encodeURIComponent(key)}`).then((r) => r.data.data),
   updateEmailTemplate: (key, payload) =>
     api.patch(`/admin/email/templates/${encodeURIComponent(key)}`, payload).then((r) => r.data.data),
   restoreEmailTemplate: (key) =>
     api.post(`/admin/email/templates/${encodeURIComponent(key)}/restore`).then((r) => r.data.data),
+  restoreEmailTemplateVersion: (key, version) =>
+    api
+      .post(`/admin/email/templates/${encodeURIComponent(key)}/versions/${version}/restore`)
+      .then((r) => r.data.data),
   previewEmailTemplate: (key, payload) =>
     api.post(`/admin/email/templates/${encodeURIComponent(key)}/preview`, payload).then((r) => r.data.data),
   emailAutomations: () => api.get('/admin/email/automations').then((r) => r.data.data),
@@ -359,6 +393,12 @@ export const adminApi = {
     api.post('/admin/email/campaigns', payload).then((r) => r.data.data),
   queueCampaign: (id, scheduledFor) =>
     api.post(`/admin/email/campaigns/${id}/queue`, { scheduledFor }).then((r) => r.data.data),
+  pauseCampaign: (id) =>
+    api.post(`/admin/email/campaigns/${id}/pause`).then((r) => r.data.data),
+  resumeCampaign: (id) =>
+    api.post(`/admin/email/campaigns/${id}/resume`).then((r) => r.data.data),
+  duplicateCampaign: (id) =>
+    api.post(`/admin/email/campaigns/${id}/duplicate`).then((r) => r.data.data),
   cancelCampaign: (id) =>
     api.post(`/admin/email/campaigns/${id}/cancel`).then((r) => r.data.data),
   newsletterSubscribers: (params = {}) =>
@@ -399,4 +439,8 @@ export const newsletterApi = {
     api.patch('/newsletter/preferences', payload).then((r) => r.data.data),
   unsubscribe: (payload) =>
     api.post('/newsletter/unsubscribe', payload).then((r) => r.data.data),
+  myStatus: () => api.get('/newsletter/my-status').then((r) => r.data.data),
+  mySubscribe: (payload) => api.post('/newsletter/my-subscribe', payload).then((r) => r.data.data),
+  myDismiss: () => api.post('/newsletter/my-dismiss').then((r) => r.data.data),
+  myPreferences: (payload) => api.patch('/newsletter/my-preferences', payload).then((r) => r.data.data),
 };

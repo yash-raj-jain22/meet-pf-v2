@@ -47,7 +47,7 @@ const policyAcceptanceSchema = new mongoose.Schema(
     },
     source: {
       type: String,
-      enum: ['register', 'settings', 'reacceptance'],
+      enum: ['register', 'google_signin', 'settings', 'reacceptance'],
       default: 'register',
     },
     ipAddress: {

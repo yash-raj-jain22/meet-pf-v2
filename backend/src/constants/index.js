@@ -76,11 +76,18 @@ export const JOB_TYPE = {
   SEND_EMAIL: 'send_email',
   MEETING_REMINDER: 'meeting_reminder',
   EMAIL_CAMPAIGN: 'email_campaign',
+  EMAIL_CAMPAIGN_BATCH: 'email_campaign_batch',
   EMAIL_AUTOMATION: 'email_automation',
   PROCESS_RECORDING: 'process_recording',
   UPLOAD_RECORDING_DRIVE: 'upload_recording_drive',
   GENERATE_AI_SUMMARY: 'generate_ai_summary',
   CLEANUP_EXPIRED: 'cleanup_expired',
+};
+
+export const JOB_PRIORITY = {
+  HIGH: 1,
+  NORMAL: 5,
+  LOW: 10,
 };
 
 export const JOB_STATUS = {

@@ -19,8 +19,11 @@ export const ADMIN_PERMISSIONS = [
   'manage_recording_policies',
   'access_recordings_with_consent',
   'manage_email_config',
+  'create_email_campaigns',
+  'approve_email_campaigns',
   'send_email_campaigns',
   'manage_subscribers',
+  'manage_auth_settings',
   'configure_ai',
   'view_ai_usage',
   'manage_storage_providers',
@@ -30,6 +33,7 @@ export const ADMIN_PERMISSIONS = [
   'manage_roles',
   'view_audit_logs',
   'enter_support_observer_mode',
+  'admin_intervention',
 ];
 
 // Permissions strictly reserved to the protected Owner role
@@ -101,12 +105,14 @@ export const SYSTEM_ROLES = [
   {
     key: 'email_manager',
     name: 'Email Manager',
-    description: 'Email SMTP provider setup, templates, campaigns, and subscribers.',
+    description: 'Email API provider setup, Email Studio templates, campaigns, and subscribers.',
     isSystem: true,
     isProtectedOwner: false,
     permissions: [
       'view_overview',
       'manage_email_config',
+      'create_email_campaigns',
+      'approve_email_campaigns',
       'send_email_campaigns',
       'manage_subscribers',
     ],

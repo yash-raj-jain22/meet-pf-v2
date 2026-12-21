@@ -1,24 +1,13 @@
-import {
-  buildSmtpTransportOptions,
-  isTransientEmailError,
-  normalizeSendResult,
-} from './emailProvider.interface.js';
+const BREVO_API_BASE = 'https://api.brevo.com/v3';
 
-function resolveBrevoHttpApiKey(cfg) {
+function resolveBrevoApiKey(cfg) {
   const b = cfg?.brevo || {};
-  if (b.apiKey && String(b.apiKey).trim()) {
-    return String(b.apiKey).trim();
-  }
+  if (b.apiKey && String(b.apiKey).trim()) return String(b.apiKey).trim();
+  // Backward compatibility if an xkeysib- key was previously saved in legacy smtpKey
   if (typeof b.smtpKey === 'string' && b.smtpKey.trim().startsWith('xkeysib-')) {
     return b.smtpKey.trim();
   }
   return '';
-}
-
-function resolveBrevoSmtpKey(cfg) {
-  const raw = String(cfg?.brevo?.smtpKey || '').trim();
-  if (!raw || raw.startsWith('xkeysib-')) return '';
-  return raw;
 }
 
 export const BrevoProvider = {
@@ -27,127 +16,167 @@ export const BrevoProvider = {
   isConfigured(cfg) {
     const b = cfg?.brevo;
     if (!b?.enabled) return false;
-    const sender = b.senderEmail || cfg.senderEmail;
-    if (!sender) return false;
-    if (resolveBrevoHttpApiKey(cfg)) return true;
-    return Boolean(b.smtpHost && b.smtpUser && resolveBrevoSmtpKey(cfg));
+    return Boolean(resolveBrevoApiKey(cfg));
   },
 
-  createTransporter(cfg) {
-    const b = cfg.brevo;
-    return buildSmtpTransportOptions({
-      host: b.smtpHost || 'smtp-relay.brevo.com',
-      port: Number(b.smtpPort || 587),
-      encryption: b.encryption || 'starttls',
-      auth: {
-        user: b.smtpUser,
-        pass: b.smtpKey,
-      },
-    });
-  },
+  async verifyConnection(cfg, resolvedSenderEmail = '') {
+    const apiKey = resolveBrevoApiKey(cfg);
+    const senderEmail =
+      resolvedSenderEmail || cfg?.brevo?.senderEmail || cfg?.senderEmail || '';
 
-  async verifyConnection(cfg) {
-    const senderEmail = cfg?.brevo?.senderEmail || cfg?.senderEmail || '';
-    if (!this.isConfigured(cfg)) {
+    if (!cfg?.brevo?.enabled || !apiKey) {
       return {
         provider: 'brevo',
-        mode: 'unconfigured',
-        configured: Boolean(
-          resolveBrevoHttpApiKey(cfg) || (cfg?.brevo?.smtpUser && cfg?.brevo?.smtpKey)
-        ),
+        mode: 'rest_api',
+        configured: Boolean(apiKey),
         enabled: Boolean(cfg?.brevo?.enabled),
         reachable: false,
         status: cfg?.brevo?.enabled ? 'unconfigured' : 'disabled',
+        host: 'api.brevo.com',
+        port: 443,
         senderEmail,
+        senderVerified: null,
+        verifiedSenders: [],
       };
     }
 
-    const apiKey = resolveBrevoHttpApiKey(cfg);
-    if (apiKey) {
-      try {
-        const res = await fetch('https://api.brevo.com/v3/account', {
+    try {
+      const [accRes, sendersRes] = await Promise.all([
+        fetch(`${BREVO_API_BASE}/account`, {
           headers: { 'api-key': apiKey, accept: 'application/json' },
           signal: AbortSignal.timeout(10000),
-        });
-        if (!res.ok) {
-          const body = await res.text().catch(() => '');
-          return {
-            provider: 'brevo',
-            mode: 'http_api',
-            configured: true,
-            enabled: true,
-            reachable: false,
-            status: 'error',
-            error: `Brevo API HTTP ${res.status}: ${body.slice(0, 180)}`,
-            senderEmail,
-          };
-        }
+        }),
+        fetch(`${BREVO_API_BASE}/senders`, {
+          headers: { 'api-key': apiKey, accept: 'application/json' },
+          signal: AbortSignal.timeout(10000),
+        }).catch(() => null),
+      ]);
+
+      if (!accRes.ok) {
+        const body = await accRes.text().catch(() => '');
         return {
           provider: 'brevo',
-          mode: 'http_api',
-          configured: true,
-          enabled: true,
-          reachable: true,
-          status: 'connected',
-          host: 'api.brevo.com',
-          port: 443,
-          senderEmail,
-        };
-      } catch (err) {
-        return {
-          provider: 'brevo',
-          mode: 'http_api',
+          mode: 'rest_api',
           configured: true,
           enabled: true,
           reachable: false,
-          status: 'error',
-          error: err?.message || 'Brevo HTTPS API verification failed',
+          status: accRes.status === 401 || accRes.status === 403 ? 'auth_error' : 'error',
+          host: 'api.brevo.com',
+          port: 443,
+          error: `Brevo REST API HTTP ${accRes.status}: ${body.slice(0, 180)}`,
           senderEmail,
+          senderVerified: false,
+          verifiedSenders: [],
         };
       }
-    }
 
-    try {
-      const client = this.createTransporter(cfg);
-      await client.verify();
+      const accJson = await accRes.json().catch(() => ({}));
+      const sendersJson = sendersRes?.ok ? await sendersRes.json().catch(() => ({})) : {};
+      const verifiedSenders = (sendersJson?.senders || [])
+        .filter((s) => s?.active)
+        .map((s) => ({
+          id: s.id,
+          name: s.name || '',
+          email: String(s.email || '').toLowerCase(),
+        }));
+
+      const normalizedSender = String(senderEmail || '').trim().toLowerCase();
+      const senderVerified = normalizedSender
+        ? verifiedSenders.length > 0
+          ? verifiedSenders.some((s) => s.email === normalizedSender)
+          : null
+        : false;
+
       return {
         provider: 'brevo',
-        mode: 'smtp',
+        mode: 'rest_api',
         configured: true,
         enabled: true,
         reachable: true,
         status: 'connected',
-        host: cfg.brevo.smtpHost,
-        port: cfg.brevo.smtpPort,
+        host: 'api.brevo.com',
+        port: 443,
+        accountEmail: accJson?.email || '',
         senderEmail,
+        senderVerified,
+        verifiedSenders,
       };
     } catch (err) {
       return {
         provider: 'brevo',
-        mode: 'smtp',
+        mode: 'rest_api',
         configured: true,
         enabled: true,
         reachable: false,
         status: 'error',
-        host: cfg.brevo.smtpHost,
-        port: cfg.brevo.smtpPort,
-        error: err?.message || 'Brevo SMTP verification failed',
+        host: 'api.brevo.com',
+        port: 443,
+        error: err?.message || 'Brevo HTTPS REST API check failed',
         senderEmail,
+        senderVerified: null,
+        verifiedSenders: [],
       };
     }
   },
 
-  async sendViaHttpApi(apiKey, { senderEmail, senderName, to, subject, html, text, attachments = [] }) {
+  async send(
+    cfg,
+    {
+      senderEmail,
+      senderName,
+      replyToEmail = '',
+      replyToName = '',
+      to,
+      subject,
+      html,
+      text,
+      attachments = [],
+      tags = [],
+      headers = {},
+      timeoutMs = 15000,
+    }
+  ) {
+    const apiKey = resolveBrevoApiKey(cfg);
+    if (!cfg?.brevo?.enabled || !apiKey) {
+      throw Object.assign(
+        new Error('Brevo REST API provider is disabled or missing a valid Brevo API key.'),
+        { status: 400, responseCode: 530 }
+      );
+    }
+
+    if (!senderEmail) {
+      throw Object.assign(
+        new Error('Cannot send via Brevo: no verified sender email address is configured.'),
+        { status: 400, responseCode: 530 }
+      );
+    }
+
     const recipients = (Array.isArray(to) ? to : String(to || '').split(','))
       .map((s) => s.trim())
       .filter(Boolean);
 
+    if (!recipients.length) {
+      throw Object.assign(new Error('Recipient email address is required'), {
+        status: 400,
+        responseCode: 550,
+      });
+    }
+
+    const cleanSenderName = String(senderName || 'Meridian').replace(/"/g, '').trim() || 'Meridian';
     const payload = {
       sender: {
-        name: senderName || 'Meridian',
+        name: cleanSenderName,
         email: senderEmail,
       },
       to: recipients.map((email) => ({ email })),
+      ...(replyToEmail
+        ? {
+            replyTo: {
+              email: replyToEmail,
+              ...(replyToName ? { name: replyToName } : {}),
+            },
+          }
+        : {}),
       subject,
       htmlContent: html,
       ...(text ? { textContent: text } : {}),
@@ -161,27 +190,50 @@ export const BrevoProvider = {
             })),
           }
         : {}),
+      ...(tags.length ? { tags } : {}),
+      ...(Object.keys(headers || {}).length ? { headers } : {}),
     };
 
-    const res = await fetch('https://api.brevo.com/v3/smtp/email', {
-      method: 'POST',
-      signal: AbortSignal.timeout(15000),
-      headers: {
-        'Content-Type': 'application/json',
-        accept: 'application/json',
-        'api-key': apiKey,
-      },
-      body: JSON.stringify(payload),
-    });
+    let res;
+    try {
+      res = await fetch(`${BREVO_API_BASE}/smtp/email`, {
+        method: 'POST',
+        signal: AbortSignal.timeout(Math.max(3000, Number(timeoutMs) || 15000)),
+        headers: {
+          'Content-Type': 'application/json',
+          accept: 'application/json',
+          'api-key': apiKey,
+        },
+        body: JSON.stringify(payload),
+      });
+    } catch (networkErr) {
+      const name = String(networkErr?.name || '');
+      const msg = String(networkErr?.message || '');
+      // Abort/Timeout after POST transmission may mean Brevo accepted the email while response timed out.
+      const ambiguousDelivery =
+        name === 'TimeoutError' ||
+        name === 'AbortError' ||
+        msg.toLowerCase().includes('aborted') ||
+        msg.toLowerCase().includes('timeout');
+      throw Object.assign(
+        new Error(`Brevo API request failed: ${msg || 'Network error'}`),
+        {
+          ambiguousDelivery,
+          status: 504,
+          responseCode: 421,
+        }
+      );
+    }
 
     if (!res.ok) {
       const errBody = await res.text().catch(() => '');
       const status = res.status;
       throw Object.assign(
-        new Error(`Brevo API HTTP ${status}: ${errBody.slice(0, 240)}`),
+        new Error(`Brevo API HTTP ${status}: ${errBody.slice(0, 260)}`),
         {
-          responseCode: status === 401 || status === 403 ? 535 : status >= 500 ? 421 : 550,
           status,
+          responseCode: status === 401 || status === 403 ? 535 : status >= 500 || status === 429 ? 421 : 550,
+          ambiguousDelivery: false,
         }
       );
     }
@@ -193,68 +245,9 @@ export const BrevoProvider = {
       accepted: recipients,
       rejected: [],
       status: 'accepted',
-      providerResponse: '201 Brevo REST API v3',
+      providerResponse: `${res.status} Brevo REST API v3`,
       from: senderEmail,
+      replyTo: replyToEmail || '',
     };
-  },
-
-  async send(cfg, { to, subject, html, text, attachments = [] }) {
-    if (!this.isConfigured(cfg)) {
-      throw Object.assign(new Error('Brevo email provider is not enabled or missing credentials'), {
-        responseCode: 530,
-      });
-    }
-    const senderEmail = cfg.brevo.senderEmail || cfg.senderEmail;
-    const senderName = (cfg.brevo.senderName || cfg.senderName || 'Meridian').replace(/"/g, '');
-    const apiKey = resolveBrevoHttpApiKey(cfg);
-    const hasSmtp = Boolean(cfg.brevo.smtpHost && cfg.brevo.smtpUser && resolveBrevoSmtpKey(cfg));
-
-    // Prefer HTTPS REST API v3 whenever an xkeysib- API key is configured (immune to Render port-587 blocks)
-    if (apiKey) {
-      return this.sendViaHttpApi(apiKey, {
-        senderEmail,
-        senderName,
-        to,
-        subject,
-        html,
-        text,
-        attachments,
-      });
-    }
-
-    if (!hasSmtp) {
-      throw Object.assign(new Error('Brevo requires either an HTTP API key (xkeysib-...) or SMTP Relay credentials'), {
-        responseCode: 530,
-      });
-    }
-
-    try {
-      const client = this.createTransporter(cfg);
-      const info = await client.sendMail({
-        from: `"${senderName}" <${senderEmail}>`,
-        to: Array.isArray(to) ? to.join(', ') : to,
-        subject,
-        html,
-        ...(text ? { text } : {}),
-        ...(attachments.length ? { attachments } : {}),
-      });
-      return {
-        ...normalizeSendResult(info, 'brevo'),
-        from: senderEmail,
-      };
-    } catch (smtpErr) {
-      if (apiKey && isTransientEmailError(smtpErr)) {
-        return this.sendViaHttpApi(apiKey, {
-          senderEmail,
-          senderName,
-          to,
-          subject,
-          html,
-          text,
-          attachments,
-        });
-      }
-      throw smtpErr;
-    }
   },
 };

@@ -10,10 +10,7 @@ process.env.NODE_ENV = 'test';
 process.env.LIVEKIT_URL = 'wss://test-upgrade.livekit.cloud';
 process.env.LIVEKIT_API_KEY = 'devkeyupgrade123';
 process.env.LIVEKIT_API_SECRET = 'secretupgrade123456789012345678901234';
-process.env.BREVO_SMTP_HOST = 'smtp-relay.brevo.com';
-process.env.BREVO_SMTP_PORT = '587';
-process.env.BREVO_SMTP_USER = 'brevo-test-user';
-process.env.BREVO_SMTP_KEY = 'brevo-test-smtp-key';
+process.env.BREVO_API_KEY = 'xkeysib-test-upgrade-key';
 process.env.BREVO_SENDER_EMAIL = 'noreply@meridian.local';
 
 const { connectDatabase, disconnectDatabase } = await import('../src/database/connect.js');
@@ -33,7 +30,7 @@ const {
   UserStorageConnection,
 } = await import('../src/database/models/index.js');
 const { BrevoProvider } = await import('../src/services/email/brevoProvider.js');
-const { GmailSmtpProvider } = await import('../src/services/email/gmailSmtpProvider.js');
+const { GmailApiProvider } = await import('../src/services/email/gmailApiProvider.js');
 const { sendEmail } = await import('../src/services/emailService.js');
 const { setAiProviderTestOverrides } = await import('../src/services/aiSummaryService.js');
 const { setCloudinaryTestOverrides } = await import('../src/services/cloudinaryService.js');
@@ -44,8 +41,9 @@ const { runRecordingRetentionSweep } = await import('../src/services/storage/sto
 const { consumeRateLimit } = await import('../src/services/rateLimitService.js');
 const { processSingleJob } = await import('../src/workers/jobRunner.js');
 
-const origBrevoCreate = BrevoProvider.createTransporter;
-const origGmailCreate = GmailSmtpProvider.createTransporter;
+const origGmailSend = GmailApiProvider.send;
+const origGmailVerify = GmailApiProvider.verifyConnection;
+const origFetchGlobal = globalThis.fetch;
 
 let mongod;
 let httpServer;
@@ -63,8 +61,9 @@ before(async () => {
 });
 
 after(async () => {
-  BrevoProvider.createTransporter = origBrevoCreate;
-  GmailSmtpProvider.createTransporter = origGmailCreate;
+  globalThis.fetch = origFetchGlobal;
+  GmailApiProvider.send = origGmailSend;
+  GmailApiProvider.verifyConnection = origGmailVerify;
   setAiProviderTestOverrides(null);
   setCloudinaryTestOverrides(null);
   setLiveKitTestHandlers(null);
@@ -130,88 +129,115 @@ describe('Upgrade Master Suite: Email, Newsletter, RBAC, Support, AI, Multi-Clou
     assert.equal(subCount, 0);
   });
 
-  it('manages Brevo + Gmail SMTP config (encrypted), routing, transient fallback vs permanent stop, idempotency, templates XSS & campaigns', async () => {
+  it('manages Brevo REST API + Gmail API config (encrypted), routing, transient fallback vs permanent stop, idempotency, templates XSS & campaigns', async () => {
     const dispatches = [];
     let brevoBehavior = 'ok';
     let gmailBehavior = 'ok';
 
-    BrevoProvider.createTransporter = () => ({
-      async verify() {
-        return true;
-      },
-      async sendMail(mail) {
+    globalThis.fetch = async (url, init = {}) => {
+      const urlStr = String(url);
+      if (urlStr === 'https://api.brevo.com/v3/account') {
+        return new Response(JSON.stringify({ email: 'hello@meridian.local' }), { status: 200 });
+      }
+      if (urlStr === 'https://api.brevo.com/v3/senders') {
+        return new Response(
+          JSON.stringify({ senders: [{ id: 1, name: 'Meridian', email: 'hello@meridian.local', active: true }] }),
+          { status: 200 }
+        );
+      }
+      if (urlStr === 'https://api.brevo.com/v3/smtp/email') {
         if (brevoBehavior === 'transient_fail') {
-          throw Object.assign(new Error('ETIMEDOUT upstream timeout'), { responseCode: 421, code: 'ETIMEDOUT' });
+          return new Response(JSON.stringify({ message: 'Upstream 503 overloaded' }), { status: 503 });
         }
         if (brevoBehavior === 'permanent_fail') {
-          throw Object.assign(new Error('535 Authentication failed: Invalid login'), { responseCode: 535 });
+          return new Response(JSON.stringify({ message: 'Invalid API key (401)' }), { status: 401 });
         }
-        dispatches.push({ via: 'brevo', mail });
-        return { messageId: `brevo-${dispatches.length}`, accepted: [mail.to], response: '250 Ok' };
-      },
+        const parsed = init.body ? JSON.parse(init.body) : {};
+        dispatches.push({ via: 'brevo', headers: init.headers, body: parsed });
+        return new Response(JSON.stringify({ messageId: `<brevo-${dispatches.length}@api>` }), { status: 201 });
+      }
+      return origFetchGlobal(url, init);
+    };
+
+    GmailApiProvider.verifyConnection = async (cfg) => ({
+      provider: 'gmail_api',
+      mode: 'rest_api',
+      configured: Boolean(cfg?.gmail?.oauthRefreshToken),
+      enabled: Boolean(cfg?.gmail?.enabled),
+      reachable: true,
+      status: 'connected',
+      senderEmail: cfg?.gmail?.userEmail || 'alerts@gmail.com',
     });
 
-    GmailSmtpProvider.createTransporter = () => ({
-      async verify() {
-        return true;
-      },
-      async sendMail(mail) {
-        if (gmailBehavior === 'fail') {
-          throw Object.assign(new Error('535 Invalid credentials'), { responseCode: 535 });
-        }
-        dispatches.push({ via: 'gmail_smtp', mail });
-        return { messageId: `gmail-${dispatches.length}`, accepted: [mail.to], response: '250 2.0.0 OK' };
-      },
-    });
+    GmailApiProvider.send = async (cfg, opts) => {
+      if (
+        (opts.isBulkCampaign || opts.category === 'newsletter' || opts.category === 'app_update') &&
+        !cfg.gmail.allowBulkNewsletter
+      ) {
+        throw Object.assign(
+          new Error('Gmail API is restricted from bulk newsletter/marketing campaign sending by policy.'),
+          { status: 403, responseCode: 554 }
+        );
+      }
+      if (gmailBehavior === 'fail') {
+        throw Object.assign(new Error('401 Invalid Gmail credentials'), { status: 401, responseCode: 535 });
+      }
+      dispatches.push({ via: 'gmail_api', opts });
+      return {
+        provider: 'gmail_api',
+        messageId: `gmail-${dispatches.length}`,
+        accepted: Array.isArray(opts.to) ? opts.to : [opts.to],
+        rejected: [],
+        status: 'accepted',
+        providerResponse: '200 Gmail REST API v1',
+        from: opts.senderEmail,
+      };
+    };
 
     const saveCfgRes = await ownerAgent.patch('/api/v1/admin/email/config').send({
       primaryProvider: 'brevo',
-      fallbackProvider: 'gmail_smtp',
+      fallbackProvider: 'gmail_api',
       senderName: 'Meridian Private',
       senderEmail: 'hello@meridian.local',
       routing: {
         transactional: 'primary',
         newsletter: 'brevo',
-        meeting_reminder: 'gmail_smtp',
+        meeting_reminder: 'gmail_api',
         security: 'primary',
         app_update: 'brevo',
       },
       brevo: {
         enabled: true,
-        smtpHost: 'smtp-relay.brevo.com',
-        smtpPort: 587,
-        smtpUser: 'brevo-login',
-        smtpKey: 'super-secret-brevo-key',
+        apiKey: 'xkeysib-super-secret-brevo-key',
         senderEmail: 'hello@meridian.local',
       },
       gmail: {
         enabled: true,
-        authMethod: 'app_password',
-        smtpHost: 'smtp.gmail.com',
-        smtpPort: 587,
         userEmail: 'alerts@gmail.com',
-        appPassword: 'super-secret-gmail-app-pw',
+        oauthClientId: 'gmail-client-id',
+        oauthClientSecret: 'gmail-client-secret-test',
+        oauthRefreshToken: 'super-secret-gmail-refresh-token',
         allowBulkNewsletter: false,
       },
     });
     assert.equal(saveCfgRes.status, 200);
     const bodyText = JSON.stringify(saveCfgRes.body);
-    assert.equal(bodyText.includes('super-secret-brevo-key'), false);
-    assert.equal(bodyText.includes('super-secret-gmail-app-pw'), false);
-    assert.equal(saveCfgRes.body.data.config.brevo.hasSmtpKey, true);
-    assert.equal(saveCfgRes.body.data.config.gmail.hasAppPassword, true);
+    assert.equal(bodyText.includes('xkeysib-super-secret-brevo-key'), false);
+    assert.equal(bodyText.includes('super-secret-gmail-refresh-token'), false);
+    assert.equal(saveCfgRes.body.data.config.brevo.hasApiKey, true);
+    assert.equal(saveCfgRes.body.data.config.gmail.hasOauthRefreshToken, true);
 
-    // 1. Category routing to Gmail for meeting_reminder
+    // 1. Category routing to Gmail API for meeting_reminder
     const remRes = await sendEmail({
       to: 'recipient1@example.com',
-      subject: 'Reminder via Gmail',
+      subject: 'Reminder via Gmail API',
       html: '<p>Meeting in 1 hour</p>',
       category: 'meeting_reminder',
     });
-    assert.equal(remRes.provider, 'gmail_smtp');
+    assert.equal(remRes.provider, 'gmail_api');
     assert.equal(remRes.fallbackUsed, false);
 
-    // 2. Transient failure on Brevo triggers Gmail fallback cleanly
+    // 2. Transient 503 on Brevo triggers Gmail API fallback cleanly
     brevoBehavior = 'transient_fail';
     const fallbackRes = await sendEmail({
       to: 'recipient2@example.com',
@@ -220,7 +246,7 @@ describe('Upgrade Master Suite: Email, Newsletter, RBAC, Support, AI, Multi-Clou
       category: 'transactional',
       idempotencyKey: 'upgrade-idem-1',
     });
-    assert.equal(fallbackRes.provider, 'gmail_smtp');
+    assert.equal(fallbackRes.provider, 'gmail_api');
     assert.equal(fallbackRes.fallbackUsed, true);
 
     // 3. Duplicate idempotencyKey does NOT resend
@@ -234,7 +260,7 @@ describe('Upgrade Master Suite: Email, Newsletter, RBAC, Support, AI, Multi-Clou
     assert.equal(dedupRes.duplicate, true);
     assert.equal(dispatches.length, 2);
 
-    // 4. Permanent 535 auth error on Brevo MUST NOT blindly fail over across fallback
+    // 4. Permanent 401 auth error on Brevo MUST NOT blindly fail over across fallback
     brevoBehavior = 'permanent_fail';
     await assert.rejects(
       () =>
@@ -244,15 +270,15 @@ describe('Upgrade Master Suite: Email, Newsletter, RBAC, Support, AI, Multi-Clou
           html: '<p>Fail</p>',
           category: 'transactional',
         }),
-      /535/
+      /401/
     );
     assert.equal(dispatches.length, 2);
 
     brevoBehavior = 'ok';
 
-    // 5. Gmail bulk marketing block for newsletter campaigns
+    // 5. Gmail API bulk marketing block for newsletter campaigns
     await ownerAgent.patch('/api/v1/admin/email/config').send({
-      routing: { app_update: 'gmail_smtp' },
+      routing: { app_update: 'gmail_api' },
     });
     await assert.rejects(
       () =>
@@ -263,7 +289,7 @@ describe('Upgrade Master Suite: Email, Newsletter, RBAC, Support, AI, Multi-Clou
           category: 'app_update',
           isBulkCampaign: true,
         }),
-      /restricted from bulk newsletter/
+      /restricted from bulk/
     );
     await ownerAgent.patch('/api/v1/admin/email/config').send({
       routing: { app_update: 'brevo', newsletter: 'brevo' },
@@ -290,52 +316,25 @@ describe('Upgrade Master Suite: Email, Newsletter, RBAC, Support, AI, Multi-Clou
     const restoreRes = await ownerAgent.post('/api/v1/admin/email/templates/welcome/restore');
     assert.equal(restoreRes.status, 200);
 
-    // 7. Brevo xkeysib- key auto-routes via Brevo HTTPS REST API v3 (port 443, avoids Render SMTP port-587 blocks)
-    const origFetch = globalThis.fetch;
-    const brevoApiCalls = [];
-    try {
-      await ownerAgent.patch('/api/v1/admin/email/config').send({
-        brevo: {
-          enabled: true,
-          smtpKey: 'xkeysib-test-rest-api-key-0001',
-          senderEmail: 'hello@meridian.local',
-        },
-      });
-      globalThis.fetch = async (url, init = {}) => {
-        if (String(url).startsWith('https://api.brevo.com/v3/')) {
-          brevoApiCalls.push({ url: String(url), headers: init.headers, body: init.body ? JSON.parse(init.body) : null });
-          return new Response(JSON.stringify({ messageId: '<api-v3-1@brevo>' }), { status: 201 });
-        }
-        return origFetch(url, init);
-      };
-      const apiSend = await sendEmail({
-        to: 'restapi@example.com',
-        subject: 'HTTPS API v3 Check',
-        html: '<p>Hello via REST v3</p>',
-        category: 'transactional',
-        attachments: [{ filename: 'invite.ics', content: 'BEGIN:VCALENDAR\nEND:VCALENDAR' }],
-      });
-      assert.equal(apiSend.provider, 'brevo');
-      assert.equal(apiSend.status, 'accepted');
-      assert.equal(brevoApiCalls.length, 1);
-      assert.equal(brevoApiCalls[0].headers['api-key'], 'xkeysib-test-rest-api-key-0001');
-      assert.equal(brevoApiCalls[0].body.attachment[0].name, 'invite.ics');
+    // 7. Brevo REST API v3 payload + attachment dispatch + verify
+    dispatches.length = 0;
+    const apiSend = await sendEmail({
+      to: 'restapi@example.com',
+      subject: 'HTTPS API v3 Check',
+      html: '<p>Hello via REST v3</p>',
+      category: 'transactional',
+      attachments: [{ filename: 'invite.ics', content: 'BEGIN:VCALENDAR\nEND:VCALENDAR' }],
+    });
+    assert.equal(apiSend.provider, 'brevo');
+    assert.equal(apiSend.status, 'accepted');
+    assert.equal(dispatches[0].via, 'brevo');
+    assert.equal(dispatches[0].headers['api-key'], 'xkeysib-super-secret-brevo-key');
+    assert.equal(dispatches[0].body.attachment[0].name, 'invite.ics');
 
-      const verifyRes = await ownerAgent.post('/api/v1/admin/email/verify');
-      assert.equal(verifyRes.status, 200);
-      assert.equal(verifyRes.body.data.status.brevo.mode, 'http_api');
-      assert.equal(verifyRes.body.data.status.brevo.reachable, true);
-    } finally {
-      globalThis.fetch = origFetch;
-      await ownerAgent.patch('/api/v1/admin/email/config').send({
-        brevo: {
-          enabled: true,
-          clearApiKey: true,
-          smtpKey: 'super-secret-brevo-key',
-          senderEmail: 'hello@meridian.local',
-        },
-      });
-    }
+    const verifyRes = await ownerAgent.post('/api/v1/admin/email/verify');
+    assert.equal(verifyRes.status, 200);
+    assert.equal(verifyRes.body.data.status.brevo.mode, 'rest_api');
+    assert.equal(verifyRes.body.data.status.brevo.reachable, true);
 
     // Verify real email dashboard logs
     const emailDash = await ownerAgent.get('/api/v1/admin/email/overview?days=30');
@@ -345,15 +344,16 @@ describe('Upgrade Master Suite: Email, Newsletter, RBAC, Support, AI, Multi-Clou
 
   it('enforces explicit newsletter consent, double opt-in verify, preference updates, unsubscribe & campaign suppression', async () => {
     const sent = [];
-    BrevoProvider.createTransporter = () => ({
-      async verify() {
-        return true;
-      },
-      async sendMail(mail) {
-        sent.push(mail);
-        return { messageId: `news-${sent.length}`, accepted: [mail.to] };
-      },
-    });
+    globalThis.fetch = async (url, init = {}) => {
+      const urlStr = String(url);
+      if (urlStr === 'https://api.brevo.com/v3/smtp/email') {
+        const parsed = init.body ? JSON.parse(init.body) : {};
+        sent.push({ to: parsed.to?.map((t) => t.email).join(','), subject: parsed.subject });
+        return new Response(JSON.stringify({ messageId: `<news-${sent.length}@api>` }), { status: 201 });
+      }
+      return origFetchGlobal(url, init);
+    };
+    await ownerAgent.patch('/api/v1/admin/email/queue').send({ batchDelayMs: 0 });
 
     // Without consent=true rejected
     const noConsent = await request(baseUrl).post('/api/v1/newsletter/subscribe').send({

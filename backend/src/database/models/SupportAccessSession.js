@@ -22,6 +22,12 @@ const supportAccessSessionSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    mode: {
+      type: String,
+      enum: ['observer', 'emergency_intervention'],
+      default: 'observer',
+      index: true,
+    },
     targetId: {
       type: String,
       required: true,
@@ -40,8 +46,12 @@ const supportAccessSessionSchema = new mongoose.Schema(
     },
     permissionBasis: {
       type: String,
-      enum: ['host_consent', 'owner_consent', 'admin_metadata_only'],
+      enum: ['host_consent', 'owner_consent', 'admin_metadata_only', 'emergency_policy'],
       required: true,
+    },
+    verifiedAuthAt: {
+      type: Date,
+      default: null,
     },
     status: {
       type: String,

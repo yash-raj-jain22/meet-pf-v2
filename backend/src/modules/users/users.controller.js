@@ -1,5 +1,7 @@
 import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import { env } from '../../config/env.js';
 import {
   MeetingNote,
   MeetingTemplate,
@@ -151,9 +153,30 @@ export const deleteAccount = asyncHandler(async (req, res) => {
     throw ApiError.unauthorized('Account not found or inactive');
   }
 
-  const passwordValid = await bcrypt.compare(req.body.password, userDoc.passwordHash);
-  if (!passwordValid) {
-    throw ApiError.unauthorized('Incorrect password', 'INVALID_PASSWORD');
+  let authorized = false;
+  if (req.body.actionProofToken) {
+    try {
+      const payload = jwt.verify(String(req.body.actionProofToken), env.jwt.accessSecret);
+      if (payload?.type === 'sensitive_action_proof' && String(payload.sub) === String(userDoc._id)) {
+        authorized = true;
+      }
+    } catch {
+      throw ApiError.unauthorized('Email verification proof expired. Request a new OTP code.', 'OTP_PROOF_EXPIRED');
+    }
+  } else if (userDoc.passwordHash && req.body.password) {
+    const passwordValid = await bcrypt.compare(req.body.password, userDoc.passwordHash);
+    if (!passwordValid) {
+      throw ApiError.unauthorized('Incorrect password', 'INVALID_PASSWORD');
+    }
+    authorized = true;
+  }
+
+  if (!authorized) {
+    throw ApiError.badRequest(
+      userDoc.passwordHash
+        ? 'Current password or Email OTP verification proof is required'
+        : 'Email OTP verification proof is required to delete your Google-linked account'
+    );
   }
 
   const userId = userDoc._id;

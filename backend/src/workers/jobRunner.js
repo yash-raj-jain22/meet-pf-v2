@@ -26,13 +26,19 @@ import {
   WORKER_ID,
   claimNextJob,
   completeJob,
+  deferJob,
   enqueueJob,
   extendJobLease,
   failJob,
 } from '../services/jobQueueService.js';
 import { createNotification } from '../services/notificationService.js';
 import { sweepStalePresence } from '../services/presenceService.js';
-import { executeCampaignJob, sweepDueEmailAutomations } from '../services/email/emailAutomationService.js';
+import { getEmailQueueConfig } from '../services/email/emailConfigService.js';
+import {
+  executeCampaignBatchJob,
+  executeCampaignJob,
+  sweepDueEmailAutomations,
+} from '../services/email/emailAutomationService.js';
 import {
   deleteRecordingFromStorageProvider,
   getCloudProviderImpl,
@@ -47,6 +53,14 @@ async function executeJob(job) {
 
     case JOB_TYPE.EMAIL_CAMPAIGN: {
       return executeCampaignJob(job.payload.campaignId);
+    }
+
+    case JOB_TYPE.EMAIL_CAMPAIGN_BATCH: {
+      const res = await executeCampaignBatchJob(job.payload);
+      if (res?.paused) {
+        await deferJob(job._id, new Date(Date.now() + 30_000), WORKER_ID);
+      }
+      return res;
     }
 
     case JOB_TYPE.EMAIL_AUTOMATION: {
@@ -447,10 +461,13 @@ export async function processSingleJob() {
 
   try {
     const result = await executeJob(job);
-    await completeJob(job._id, result, WORKER_ID);
+    if (!result?.paused) {
+      await completeJob(job._id, result, WORKER_ID);
+    }
     logger.debug({ jobId: job._id, workerId: WORKER_ID, type: job.type }, 'Background job completed');
   } catch (err) {
-    await failJob(job, err, WORKER_ID);
+    const queueCfg = await getEmailQueueConfig().catch(() => ({ retryBackoffBaseMs: 5000 }));
+    await failJob(job, err, WORKER_ID, queueCfg.retryBackoffBaseMs);
   } finally {
     clearInterval(leaseHeartbeat);
   }
@@ -467,8 +484,11 @@ export function startEmbeddedWorkerLoop() {
     running = true;
     inFlightPromise = (async () => {
       try {
-        while (active && (await processSingleJob())) {
-          // Drain pending jobs promptly
+        const queueCfg = await getEmailQueueConfig().catch(() => ({ workerProcessingLimit: 25 }));
+        const maxPerTick = Math.max(1, Number(queueCfg.workerProcessingLimit || 25));
+        let processed = 0;
+        while (active && processed < maxPerTick && (await processSingleJob())) {
+          processed += 1;
         }
         if (active) {
           await sweepStalePresence();

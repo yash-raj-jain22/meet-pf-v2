@@ -43,9 +43,11 @@ import {
   SlidersHorizontal as IconSliders,
   Sparkles as IconSparkles,
 } from 'lucide-react';
+import { ShieldAlert as AdminAuthIcon } from 'lucide-react';
 import { UserAvatar } from '@/components/ui/UserAvatar';
 import { AdminAiSection } from '@/components/admin/AdminAiSection';
 import { AdminAnalyticsSection } from '@/components/admin/AdminAnalyticsSection';
+import { AdminAuthSection } from '@/components/admin/AdminAuthSection';
 import { AdminEmailSection } from '@/components/admin/AdminEmailSection';
 import { AdminNewsletterSection } from '@/components/admin/AdminNewsletterSection';
 import { AdminRateLimitsSection } from '@/components/admin/AdminRateLimitsSection';
@@ -100,6 +102,12 @@ const ALL_NAV_ITEMS = [
     label: 'Newsletter',
     icon: IconMailCheck,
     permissions: ['manage_subscribers'],
+  },
+  {
+    id: 'auth',
+    label: 'Auth & OTP',
+    icon: AdminAuthIcon,
+    permissions: ['manage_auth_settings', 'manage_settings'],
   },
   {
     id: 'ai',
@@ -170,6 +178,13 @@ export function AdminPage() {
     queryKey: ['admin-user-detail', selectedUserId],
     queryFn: () => adminApi.userDetails(selectedUserId),
     enabled: Boolean(selectedUserId),
+  });
+
+  const { data: userSupportData } = useQuery({
+    queryKey: ['admin-account-support-profile', selectedUserId],
+    queryFn: () => adminApi.accountSupportProfile(selectedUserId),
+    enabled: Boolean(selectedUserId),
+    retry: false,
   });
 
   const { data: meetingsData, isLoading: loadingMeetings } = useQuery({
@@ -979,6 +994,9 @@ export function AdminPage() {
           {/* EMAIL INFRASTRUCTURE, TEMPLATES & AUTOMATION */}
           {section === 'email' && <AdminEmailSection />}
 
+          {/* AUTHENTICATION & EMAIL OTP SETTINGS */}
+          {section === 'auth' && <AdminAuthSection />}
+
           {/* NEWSLETTER SUBSCRIBERS */}
           {section === 'newsletter' && <AdminNewsletterSection />}
 
@@ -1130,6 +1148,28 @@ export function AdminPage() {
                   {userDetailData.user.twoFactor?.enabled ? 'Enabled' : 'Off'} · Drive:{' '}
                   {userDetailData.storageSummary?.googleDriveConnected ? 'Connected' : 'Not connected'}
                 </div>
+                {userSupportData?.account && (
+                  <div className="pt-1.5 flex flex-wrap gap-2 text-[11px] text-[var(--text-secondary)]">
+                    <span>
+                      Email verified: {userSupportData.account.emailVerified ? 'Yes' : 'No'}
+                    </span>
+                    <span>·</span>
+                    <span>
+                      Google Sign-In:{' '}
+                      {userSupportData.account.googleSignInLinked
+                        ? `Linked (${userSupportData.account.googleSignInEmail || 'verified'})`
+                        : 'Not linked'}
+                    </span>
+                    <span>·</span>
+                    <span>
+                      Failed emails: {userSupportData.recentEmailFailures?.length || 0}
+                    </span>
+                    <span>·</span>
+                    <span>
+                      Recent recordings: {userSupportData.recentRecordings?.length || 0}
+                    </span>
+                  </div>
+                )}
               </div>
               {userDetailData.storageSummary && (
                 <div className="grid grid-cols-2 gap-2">
