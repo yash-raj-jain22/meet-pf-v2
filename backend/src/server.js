@@ -4,6 +4,7 @@ import { logger } from './config/logger.js';
 import { connectDatabase, disconnectDatabase } from './database/connect.js';
 import { createApp } from './app.js';
 import { initSocketServer } from './socket/index.js';
+import { startPresenceSweeperLoop } from './services/presenceService.js';
 import { startEmbeddedWorkerLoop } from './workers/jobRunner.js';
 
 async function bootstrap() {
@@ -20,9 +21,13 @@ async function bootstrap() {
   const io = initSocketServer(httpServer);
 
   let stopWorker = null;
+  let stopPresenceSweeper = null;
   if (env.worker.runEmbedded && env.mongoUri) {
     stopWorker = startEmbeddedWorkerLoop();
     logger.info('Embedded MongoDB background job worker active');
+  }
+  if (env.mongoUri) {
+    stopPresenceSweeper = startPresenceSweeperLoop();
   }
 
   httpServer.listen(env.port, () => {
@@ -31,7 +36,8 @@ async function bootstrap() {
 
   const shutdown = async () => {
     logger.info('Graceful shutdown initiated...');
-    if (stopWorker) stopWorker();
+    if (stopWorker) await stopWorker();
+    if (stopPresenceSweeper) stopPresenceSweeper();
     io.close();
     httpServer.close(async () => {
       await disconnectDatabase();

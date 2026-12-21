@@ -18,11 +18,20 @@ import {
 } from '../services/emailService.js';
 import {
   deleteDriveFile,
+  findDriveFileByRecordingId,
   getUserDriveStatus,
   streamRemoteUrlToGoogleDrive,
 } from '../services/googleDriveService.js';
-import { claimNextJob, completeJob, enqueueJob, failJob } from '../services/jobQueueService.js';
+import {
+  WORKER_ID,
+  claimNextJob,
+  completeJob,
+  enqueueJob,
+  extendJobLease,
+  failJob,
+} from '../services/jobQueueService.js';
 import { createNotification } from '../services/notificationService.js';
+import { sweepStalePresence } from '../services/presenceService.js';
 
 async function executeJob(job) {
   switch (job.type) {
@@ -92,7 +101,8 @@ async function executeJob(job) {
       return { sentCount };
     }
 
-    case JOB_TYPE.PROCESS_RECORDING: {
+    case JOB_TYPE.PROCESS_RECORDING:
+    case JOB_TYPE.UPLOAD_RECORDING_DRIVE: {
       const rec = await Recording.findById(job.payload.recordingId).select('+sourceFileUrl');
       if (!rec) return { skipped: true };
 
@@ -103,6 +113,19 @@ async function executeJob(job) {
       ]);
       const hostUser = driveStatusRes.user;
       const location = job.payload.location || rec.sourceFileUrl;
+
+      logger.info(
+        {
+          jobId: String(job._id),
+          workerId: WORKER_ID,
+          recordingId: String(rec._id),
+          meetingId: String(rec.meetingId),
+          egressId: rec.egressId || '',
+          destination: rec.destination,
+          attempt: job.attempts,
+        },
+        'Processing background recording upload job'
+      );
 
       rec.processingStatus = RECORDING_STATUS.READY;
 
@@ -115,6 +138,26 @@ async function executeJob(job) {
           rec.uploadedAt = rec.uploadedAt || new Date();
           await rec.save();
           return { recordingId: rec._id, status: rec.status, deduplicated: true };
+        }
+
+        // Crash-recovery deduplication: verify whether an earlier interrupted upload already reached Drive
+        const existingDriveFile = await findDriveFileByRecordingId({
+          userId: ownerUserId,
+          recordingId: String(rec._id),
+        }).catch(() => null);
+        if (existingDriveFile?.id) {
+          rec.driveFileId = existingDriveFile.id;
+          rec.googleDriveFileId = existingDriveFile.id;
+          rec.driveWebViewLink = existingDriveFile.webViewLink;
+          if (existingDriveFile.sizeBytes > 0) rec.sizeBytes = existingDriveFile.sizeBytes;
+          rec.uploadStatus = 'completed';
+          rec.uploadProgress = 100;
+          rec.uploadError = '';
+          rec.errorDetails = '';
+          rec.uploadedAt = new Date();
+          rec.status = RECORDING_STATUS.READY;
+          await rec.save();
+          return { recordingId: rec._id, status: rec.status, recoveredFromDrive: true };
         }
 
         const driveSummary = driveStatusRes.summary;
@@ -144,11 +187,13 @@ async function executeJob(job) {
 
         rec.uploadStatus = 'uploading';
         rec.uploadAttempts = (rec.uploadAttempts || 0) + 1;
+        rec.retryCount = rec.uploadAttempts;
         await rec.save();
 
         try {
           const uploaded = await streamRemoteUrlToGoogleDrive({
             userId: ownerUserId,
+            recordingId: String(rec._id),
             sourceUrl: location,
             fileName: `${rec.title || meeting?.title || 'Recording'}.${rec.format || 'mp4'}`,
             mimeType: rec.mode === 'audio_only' ? 'audio/ogg' : 'video/mp4',
@@ -170,12 +215,28 @@ async function executeJob(job) {
           rec.uploadedAt = new Date();
           rec.status = RECORDING_STATUS.READY;
           await rec.save();
+
+          logger.info(
+            {
+              jobId: String(job._id),
+              workerId: WORKER_ID,
+              recordingId: String(rec._id),
+              driveFileId: rec.driveFileId,
+              uploadAttempts: rec.uploadAttempts,
+            },
+            'Background recording upload to Google Drive completed'
+          );
         } catch (err) {
-          rec.uploadStatus = 'failed';
+          const revoked = err?.code === 'GOOGLE_DRIVE_REVOKED';
+          rec.uploadStatus = revoked ? 'action_required' : 'failed';
           rec.uploadError = err.message;
           rec.errorDetails = err.message;
           rec.status = RECORDING_STATUS.FAILED;
           await rec.save();
+
+          if (revoked) {
+            return { recordingId: rec._id, uploadStatus: 'action_required' };
+          }
 
           if (job.attempts >= job.maxAttempts) {
             await createNotification({
@@ -333,12 +394,21 @@ async function executeJob(job) {
 export async function processSingleJob() {
   const job = await claimNextJob();
   if (!job) return false;
+
+  // Keep long-running recording uploads locked cleanly by renewing the lease every 30s
+  const leaseHeartbeat = setInterval(() => {
+    extendJobLease(job._id, WORKER_ID).catch(() => {});
+  }, 30_000);
+  leaseHeartbeat.unref?.();
+
   try {
     const result = await executeJob(job);
-    await completeJob(job._id, result);
-    logger.debug({ jobId: job._id, type: job.type }, 'Background job completed');
+    await completeJob(job._id, result, WORKER_ID);
+    logger.debug({ jobId: job._id, workerId: WORKER_ID, type: job.type }, 'Background job completed');
   } catch (err) {
-    await failJob(job, err);
+    await failJob(job, err, WORKER_ID);
+  } finally {
+    clearInterval(leaseHeartbeat);
   }
   return true;
 }
@@ -346,23 +416,37 @@ export async function processSingleJob() {
 export function startEmbeddedWorkerLoop() {
   let active = true;
   let running = false;
+  let inFlightPromise = null;
 
-  const timer = setInterval(async () => {
+  const runTick = async () => {
     if (!active || running) return;
     running = true;
-    try {
-      while (active && (await processSingleJob())) {
-        // Drain pending jobs promptly
+    inFlightPromise = (async () => {
+      try {
+        while (active && (await processSingleJob())) {
+          // Drain pending jobs promptly
+        }
+        if (active) {
+          await sweepStalePresence();
+        }
+      } catch (err) {
+        logger.error({ err, workerId: WORKER_ID }, 'Worker tick error');
+      } finally {
+        running = false;
+        inFlightPromise = null;
       }
-    } catch (err) {
-      logger.error({ err }, 'Worker tick error');
-    } finally {
-      running = false;
-    }
-  }, env.worker.pollIntervalMs);
+    })();
+    await inFlightPromise;
+  };
 
-  return () => {
+  const timer = setInterval(runTick, env.worker.pollIntervalMs);
+  timer.unref?.();
+
+  return async () => {
     active = false;
     clearInterval(timer);
+    if (inFlightPromise) {
+      await inFlightPromise.catch(() => {});
+    }
   };
 }

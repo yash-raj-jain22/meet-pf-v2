@@ -43,7 +43,10 @@ export async function admitParticipants(meeting, actor, { participantIdentity, a
   const now = new Date();
   for (const p of waiting) {
     p.status = PARTICIPANT_STATUS.ADMITTED;
+    p.presenceState = 'joining';
     p.joinedAt = p.joinedAt || now;
+    p.lastConnectedAt = p.lastConnectedAt || now;
+    p.lastHeartbeatAt = now;
     await p.save();
 
     emitToParticipant(meeting.meetingCode, p.participantIdentity, 'participant:admitted', {

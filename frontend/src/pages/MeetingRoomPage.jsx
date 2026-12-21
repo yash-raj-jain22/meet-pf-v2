@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ConnectionQuality, Room, RoomEvent, Track } from 'livekit-client';
+import { ConnectionQuality, DisconnectReason, Room, RoomEvent, Track } from 'livekit-client';
 import {
   AlertTriangle,
   Disc,
@@ -14,6 +14,7 @@ import {
 import { toast } from 'sonner';
 import { breakoutsApi, meetingsApi, participantsApi, recordingsApi } from '@/api/endpoints';
 import {
+  API_BASE_URL,
   clearStoredMeetingToken,
   getApiErrorMessage,
   getStoredMeetingToken,
@@ -34,6 +35,7 @@ import {
   setActiveSpeakerIdentity,
   setBreakoutBroadcast,
   setBreakoutRooms,
+  setHostReconnecting,
   setMeetingMetadata,
   setParticipantsList,
   setPinnedIdentity,
@@ -51,13 +53,22 @@ import {
   connectMeetingSocket,
   disconnectMeetingSocket,
   emitWithAck,
+  getMeetingSocket,
+  getTabSessionId,
 } from '@/services/socket';
 import {
-  applyLocalAudioSettings,
-  applyLocalVideoQuality,
-  applyRemoteQualityPreferences,
   applyVideoBackgroundEffect,
+  applyRemoteQualityPreferences,
+  enableLocalCameraSafe,
+  enableLocalMicrophoneSafe,
+  readLocalMediaTruth,
+  readTabMediaIntent,
+  writeTabMediaIntent,
 } from '@/services/mediaEngine';
+import {
+  classifyMediaError,
+  subscribeDeviceChanges,
+} from '@/services/deviceDiagnosticsService';
 import { ClientMeetingRecorder } from '@/services/clientRecorder';
 import { MeridianLogo } from '@/components/brand/MeridianLogo';
 import { Button } from '@/components/ui/button';
@@ -114,12 +125,21 @@ export function MeetingRoomPage() {
   const [recordingModalOpen, setRecordingModalOpen] = useState(false);
   const [shareApprovalQueue, setShareApprovalQueue] = useState([]);
   const [endedNotice, setEndedNotice] = useState('');
+  const [audioPlaybackBlocked, setAudioPlaybackBlocked] = useState(false);
+  const [duplicateTabConflict, setDuplicateTabConflict] = useState(false);
+  const [mediaErrors, setMediaErrors] = useState({ audio: null, video: null });
 
   const roomRef = useRef(null);
   const clientRecorderRef = useRef(null);
   const stageContainerRef = useRef(null);
   const pipStageRef = useRef(null);
   const pttActiveRef = useRef(false);
+  const explicitLeaveRef = useRef(false);
+  const livekitUrlTokenRef = useRef(null);
+  const lastSyncedTruthRef = useRef('');
+  const initialMediaIntentRef = useRef(
+    location.state?.initialMediaIntent || readTabMediaIntent(code, prefs)
+  );
 
   useEffect(() => {
     if (!isPresenting) setFloatingScreenShare(false);
@@ -164,13 +184,73 @@ export function MeetingRoomPage() {
     };
   }, [meetingToken, authInitialized, user, code, navigate]);
 
+  const stopRoomTracksAndDisconnect = useCallback(async (targetRoom) => {
+    if (!targetRoom) return;
+    try {
+      targetRoom.localParticipant?.trackPublications?.forEach((pub) => {
+        try {
+          pub.track?.stopProcessor?.().catch(() => {});
+          pub.track?.stop?.();
+        } catch {
+          // ignore
+        }
+      });
+    } catch {
+      // ignore
+    }
+    targetRoom.removeAllListeners();
+    await targetRoom.disconnect().catch(() => {});
+  }, []);
+
+  const syncLocalMediaTruthToServer = useCallback(
+    async (roomInstance, { forceEmit = false } = {}) => {
+      if (!roomInstance || roomRef.current !== roomInstance) return null;
+      const truth = readLocalMediaTruth(roomInstance);
+      const currentSelf = store.getState().meeting.self;
+      writeTabMediaIntent(code, { micMuted: truth.micMuted, camOff: truth.camOff });
+
+      const sig = `${truth.micMuted ? 1 : 0}:${truth.camOff ? 1 : 0}:${truth.screenSharing ? 1 : 0}`;
+      const prefsBefore = store.getState().mediaPrefs;
+      if (prefsBefore.micMuted !== truth.micMuted || prefsBefore.camOff !== truth.camOff) {
+        dispatch(updateMediaPrefs({ micMuted: truth.micMuted, camOff: truth.camOff }));
+      }
+
+      if (
+        currentSelf &&
+        (currentSelf.isMuted !== truth.micMuted ||
+          currentSelf.isCameraOff !== truth.camOff ||
+          currentSelf.isScreenSharing !== truth.screenSharing)
+      ) {
+        dispatch(
+          upsertParticipant({
+            ...currentSelf,
+            isMuted: truth.micMuted,
+            isCameraOff: truth.camOff,
+            isScreenSharing: truth.screenSharing,
+          })
+        );
+      }
+
+      if (forceEmit || lastSyncedTruthRef.current !== sig) {
+        lastSyncedTruthRef.current = sig;
+        emitWithAck('participant:media_state', {
+          meetingCode: code,
+          isMuted: truth.micMuted,
+          isCameraOff: truth.camOff,
+        }).catch(() => {});
+      }
+      return truth;
+    },
+    [code, dispatch]
+  );
+
   // Connect / Switch LiveKit Room
   const connectLiveKit = useCallback(
     async ({ url, token }) => {
       if (roomRef.current) {
-        roomRef.current.removeAllListeners();
-        await roomRef.current.disconnect();
+        const old = roomRef.current;
         roomRef.current = null;
+        await stopRoomTracksAndDisconnect(old);
       }
 
       if (!url || !token) {
@@ -178,6 +258,8 @@ export function MeetingRoomPage() {
         return;
       }
       setLivekitConfigured(true);
+      livekitUrlTokenRef.current = { url, token };
+      setDuplicateTabConflict(false);
 
       const room = new Room({
         adaptiveStream: true,
@@ -187,15 +269,94 @@ export function MeetingRoomPage() {
 
       const bump = () => setTrackVersion((v) => v + 1);
 
+      const attachScreenShareEndedHandler = (pub) => {
+        const msTrack = pub?.track?.mediaStreamTrack;
+        if (!msTrack) return;
+        const onEnded = () => {
+          setIsPresenting(false);
+          if (roomRef.current === room) {
+            room.localParticipant.setScreenShareEnabled(false).catch(() => {});
+            emitWithAck('screenshare:state', {
+              meetingCode: code,
+              sharing: false,
+              connectionId: getTabSessionId(),
+            }).catch(() => {});
+            bump();
+          }
+        };
+        msTrack.addEventListener('ended', onEnded, { once: true });
+      };
+
       room
-        .on(RoomEvent.TrackSubscribed, () => {
+        .on(RoomEvent.TrackPublished, (pub, participant) => {
+          console.debug('[Meridian Media] TrackPublished', {
+            room: room.name,
+            identity: participant?.identity,
+            source: pub?.source,
+            trackSid: pub?.trackSid,
+          });
+          bump();
+        })
+        .on(RoomEvent.TrackUnpublished, (pub, participant) => {
+          console.debug('[Meridian Media] TrackUnpublished', {
+            room: room.name,
+            identity: participant?.identity,
+            source: pub?.source,
+            trackSid: pub?.trackSid,
+          });
+          bump();
+        })
+        .on(RoomEvent.TrackSubscribed, (track, pub, participant) => {
+          console.debug('[Meridian Media] TrackSubscribed', {
+            room: room.name,
+            identity: participant?.identity,
+            source: pub?.source,
+            trackSid: pub?.trackSid,
+          });
           applyRemoteQualityPreferences(room, store.getState().mediaPrefs);
           bump();
         })
-        .on(RoomEvent.TrackUnsubscribed, bump)
+        .on(RoomEvent.TrackUnsubscribed, (track, pub, participant) => {
+          console.debug('[Meridian Media] TrackUnsubscribed', {
+            room: room.name,
+            identity: participant?.identity,
+            source: pub?.source,
+            trackSid: pub?.trackSid,
+          });
+          bump();
+        })
+        .on(RoomEvent.TrackSubscriptionStatusChanged, (pub, status, participant) => {
+          console.debug('[Meridian Media] TrackSubscriptionStatusChanged', {
+            identity: participant?.identity,
+            trackSid: pub?.trackSid,
+            source: pub?.source,
+            status,
+          });
+          bump();
+        })
+        .on(RoomEvent.TrackStreamStateChanged, (pub, streamState, participant) => {
+          console.debug('[Meridian Media] TrackStreamStateChanged', {
+            identity: participant?.identity,
+            trackSid: pub?.trackSid,
+            source: pub?.source,
+            streamState,
+          });
+          bump();
+        })
+        .on(RoomEvent.TrackSubscriptionFailed, (trackSid, participant, reason) => {
+          console.warn('[Meridian Media] TrackSubscriptionFailed', {
+            identity: participant?.identity,
+            trackSid,
+            reason,
+          });
+          bump();
+        })
         .on(RoomEvent.LocalTrackPublished, (pub) => {
           const latestPrefs = store.getState().mediaPrefs;
-          if (pub.source === Track.Source.ScreenShare) setIsPresenting(true);
+          if (pub.source === Track.Source.ScreenShare) {
+            setIsPresenting(true);
+            attachScreenShareEndedHandler(pub);
+          }
           if (
             pub.source === Track.Source.Camera &&
             pub.videoTrack &&
@@ -207,14 +368,57 @@ export function MeetingRoomPage() {
               latestPrefs.virtualBackgroundId
             ).catch(() => {});
           }
+          if (pub.source === Track.Source.Camera) {
+            setMediaErrors((prev) => (prev.video ? { ...prev, video: null } : prev));
+          }
+          if (pub.source === Track.Source.Microphone) {
+            setMediaErrors((prev) => (prev.audio ? { ...prev, audio: null } : prev));
+          }
+          syncLocalMediaTruthToServer(room);
           bump();
         })
         .on(RoomEvent.LocalTrackUnpublished, (pub) => {
-          if (pub.source === Track.Source.ScreenShare) setIsPresenting(false);
+          if (pub.source === Track.Source.ScreenShare) {
+            setIsPresenting(false);
+            emitWithAck('screenshare:state', {
+              meetingCode: code,
+              sharing: false,
+              connectionId: getTabSessionId(),
+            }).catch(() => {});
+          }
+          syncLocalMediaTruthToServer(room);
           bump();
         })
-        .on(RoomEvent.TrackMuted, bump)
-        .on(RoomEvent.TrackUnmuted, bump)
+        .on(RoomEvent.TrackMuted, (pub, participant) => {
+          if (participant?.isLocal) syncLocalMediaTruthToServer(room);
+          bump();
+        })
+        .on(RoomEvent.TrackUnmuted, (pub, participant) => {
+          if (participant?.isLocal) syncLocalMediaTruthToServer(room);
+          bump();
+        })
+        .on(RoomEvent.AudioPlaybackStatusChanged, (playing) => {
+          setAudioPlaybackBlocked(!playing);
+          bump();
+        })
+        .on(RoomEvent.MediaDevicesError, (err, kind) => {
+          const mediaKind = kind === 'videoinput' ? 'video' : 'audio';
+          const classified = classifyMediaError(err, mediaKind);
+          setMediaErrors((prev) => ({ ...prev, [mediaKind]: classified }));
+          toast.error(`${classified.message} ${classified.suggestion}`);
+        })
+        .on(RoomEvent.ParticipantConnected, bump)
+        .on(RoomEvent.ParticipantDisconnected, bump)
+        .on(RoomEvent.ConnectionStateChanged, bump)
+        .on(RoomEvent.Disconnected, (reason) => {
+          bump();
+          if (reason === DisconnectReason.PARTICIPANT_REMOVED) {
+            toast.error('Disconnected from media room by moderator');
+          } else if (reason === DisconnectReason.DUPLICATE_IDENTITY) {
+            setDuplicateTabConflict(true);
+            toast.warning('Your media session moved to another tab or window');
+          }
+        })
         .on(RoomEvent.ActiveSpeakersChanged, (speakers) => {
           dispatch(setActiveSpeakerIdentity(speakers[0]?.identity || null));
         })
@@ -227,34 +431,71 @@ export function MeetingRoomPage() {
           }
         })
         .on(RoomEvent.Reconnecting, () => toast.info('Reconnecting audio & video...'))
-        .on(RoomEvent.Reconnected, () => toast.success('Media connection restored'));
+        .on(RoomEvent.Reconnected, async () => {
+          toast.success('Media connection restored');
+          // Never auto-enable muted devices on reconnect; reconcile actual published tracks
+          await syncLocalMediaTruthToServer(room, { forceEmit: true });
+          bump();
+        });
 
       await room.connect(url, token);
       roomRef.current = room;
+      setAudioPlaybackBlocked(!room.canPlaybackAudio);
 
+      // Apply the user's explicit pre-join / tab-session media selections ONCE after connect
       const livePrefs = store.getState().mediaPrefs;
-      try {
-        if (!livePrefs.micMuted) {
-          await room.localParticipant.setMicrophoneEnabled(true);
-          await applyLocalAudioSettings(room, livePrefs);
+      const latestMeeting = store.getState().meeting;
+      const isMod = latestMeeting.isModerator;
+      const canSpeak = isMod || latestMeeting.self?.canSpeak !== false;
+      const canShareVideo = isMod || latestMeeting.self?.canShareVideo !== false;
+
+      const intent = initialMediaIntentRef.current || readTabMediaIntent(code, livePrefs);
+      const wantMicOn = !intent.micMuted && canSpeak;
+      const wantCamOn = !intent.camOff && canShareVideo;
+
+      if (!wantMicOn) {
+        await room.localParticipant.setMicrophoneEnabled(false).catch(() => {});
+      } else {
+        try {
+          await enableLocalMicrophoneSafe(room, livePrefs);
+          setMediaErrors((prev) => ({ ...prev, audio: null }));
+        } catch (err) {
+          const classified = err?.classified || classifyMediaError(err, 'audio');
+          setMediaErrors((prev) => ({ ...prev, audio: classified }));
+          toast.warning(`${classified.message} ${classified.suggestion}`);
         }
-      } catch (err) {
-        toast.warning(`Microphone unavailable: ${err.message}`);
       }
 
-      try {
-        if (!livePrefs.camOff) {
-          await room.localParticipant.setCameraEnabled(true);
-          await applyLocalVideoQuality(room, livePrefs);
+      if (!wantCamOn) {
+        await room.localParticipant.setCameraEnabled(false).catch(() => {});
+      } else {
+        try {
+          const camRes = await enableLocalCameraSafe(room, livePrefs);
+          setMediaErrors((prev) => ({ ...prev, video: null }));
+          if (camRes?.missingPreferred) {
+            toast.info('Saved camera unavailable — switched to an available camera.');
+          }
+        } catch (err) {
+          const classified = err?.classified || classifyMediaError(err, 'video');
+          setMediaErrors((prev) => ({ ...prev, video: classified }));
+          toast.warning(`${classified.message} ${classified.suggestion}`);
         }
-      } catch (err) {
-        toast.warning(`Camera unavailable: ${err.message}`);
       }
 
+      // If this participant reloaded while stale screen-share flag existed on server, clear it safely
+      if (
+        latestMeeting.meeting?.screenSharePolicy?.activeSharerIdentity ===
+          room.localParticipant.identity &&
+        !room.localParticipant.getTrackPublication(Track.Source.ScreenShare)?.track
+      ) {
+        emitWithAck('screenshare:state', { meetingCode: code, sharing: false }).catch(() => {});
+      }
+
+      await syncLocalMediaTruthToServer(room, { forceEmit: true });
       bump();
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [code, dispatch]
+    [code, dispatch, stopRoomTracksAndDisconnect, syncLocalMediaTruthToServer]
   );
 
   const handleSwitchLiveKitRoom = useCallback(
@@ -288,7 +529,11 @@ export function MeetingRoomPage() {
     const joinAndSync = async () => {
       dispatch(setSocketConnected(true));
       try {
-        const ack = await emitWithAck('meeting:join_room', { meetingCode: code, meetingToken });
+        const ack = await emitWithAck('meeting:join_room', {
+          meetingCode: code,
+          meetingToken,
+          connectionId: getTabSessionId(),
+        });
         if (ack?.data?.status === 'waiting') {
           setWaitingStatus('waiting');
           return;
@@ -297,7 +542,7 @@ export function MeetingRoomPage() {
           dispatch(hydrateMeetingState(ack.data.state));
           setWaitingStatus('admitted');
 
-          // Connect LiveKit if we don't have an active room yet
+          // Connect LiveKit if we don't have an active room yet, else reconcile local tracks with server
           if (!roomRef.current) {
             const initial = location.state?.joinResult;
             if (initial?.livekitToken && initial?.livekitUrl) {
@@ -309,11 +554,16 @@ export function MeetingRoomPage() {
                 await connectLiveKit({ url: tk.livekitUrl, token: tk.livekitToken });
               }
             }
+          } else {
+            await syncLocalMediaTruthToServer(roomRef.current, { forceEmit: true });
           }
         }
       } catch (err) {
-        toast.error(err.message || 'Unable to connect to meeting');
-        navigate(`/join/${code}`, { replace: true });
+        const msg = err?.message || 'Unable to connect to meeting';
+        toast.error(msg);
+        if (/unauthor|not found|ended|blocked|removed|invalid/i.test(msg)) {
+          navigate(`/join/${code}`, { replace: true });
+        }
       }
     };
 
@@ -363,19 +613,35 @@ export function MeetingRoomPage() {
     });
 
     socket.on('participant:updated', ({ participant }) => {
-      dispatch(upsertParticipant(participant));
       const latestSelf = store.getState().meeting.self;
       if (latestSelf?.participantIdentity === participant.participantIdentity) {
         const isMod = participant.role === 'host' || participant.role === 'cohost';
         if (!isMod && !participant.canSpeak) {
           roomRef.current?.localParticipant?.setMicrophoneEnabled(false).catch(() => {});
           dispatch(updateMediaPrefs({ micMuted: true }));
+          writeTabMediaIntent(code, { micMuted: true });
         }
         if (!isMod && !participant.canShareVideo) {
           roomRef.current?.localParticipant?.setCameraEnabled(false).catch(() => {});
           dispatch(updateMediaPrefs({ camOff: true }));
+          writeTabMediaIntent(code, { camOff: true });
+        }
+
+        // Preserve local LiveKit track truth for self when LiveKit room is active
+        if (roomRef.current?.localParticipant && livekitUrlTokenRef.current?.token) {
+          const truth = readLocalMediaTruth(roomRef.current);
+          dispatch(
+            upsertParticipant({
+              ...participant,
+              isMuted: truth.micMuted,
+              isCameraOff: truth.camOff,
+              isScreenSharing: truth.screenSharing,
+            })
+          );
+          return;
         }
       }
+      dispatch(upsertParticipant(participant));
     });
 
     socket.on('participant:left', ({ participantIdentity }) => {
@@ -396,8 +662,23 @@ export function MeetingRoomPage() {
     });
 
     socket.on('meeting:host_transferred', ({ participants }) => {
+      dispatch(setHostReconnecting(null));
       dispatch(setParticipantsList(participants));
       toast.info('Host ownership was transferred');
+    });
+
+    socket.on('meeting:host_reconnecting', (payload) => {
+      dispatch(setHostReconnecting(payload));
+    });
+
+    socket.on('meeting:host_reconnected', ({ hostName }) => {
+      dispatch(setHostReconnecting(null));
+      toast.info(`${hostName || 'Host'} reconnected to the meeting`);
+    });
+
+    socket.on('meeting:host_absent', () => {
+      dispatch(setHostReconnecting(null));
+      toast.warning('Host did not reconnect within the grace window.');
     });
 
     socket.on('host:muted_you', ({ by }) => {
@@ -510,14 +791,108 @@ export function MeetingRoomPage() {
 
     return () => {
       if (roomRef.current) {
-        roomRef.current.removeAllListeners();
-        roomRef.current.disconnect();
+        const currentRoom = roomRef.current;
         roomRef.current = null;
+        stopRoomTracksAndDisconnect(currentRoom).catch(() => {});
       }
       disconnectMeetingSocket();
       dispatch(resetMeetingState());
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [code, meetingToken]);
+
+  // Monitor device hot-plug / unplug events while in meeting
+  useEffect(() => {
+    return subscribeDeviceChanges(async () => {
+      const activeRoom = roomRef.current;
+      if (!activeRoom?.localParticipant) return;
+      const micPub = activeRoom.localParticipant.getTrackPublication(Track.Source.Microphone);
+      const camPub = activeRoom.localParticipant.getTrackPublication(Track.Source.Camera);
+
+      if (micPub?.track && micPub.track.mediaStreamTrack?.readyState === 'ended' && !micPub.isMuted) {
+        toast.warning('Active microphone disconnected. Switching to an available microphone...');
+        try {
+          await enableLocalMicrophoneSafe(activeRoom, store.getState().mediaPrefs);
+        } catch (err) {
+          const classified = classifyMediaError(err, 'audio');
+          setMediaErrors((prev) => ({ ...prev, audio: classified }));
+          toast.error(classified.message);
+        }
+        await syncLocalMediaTruthToServer(activeRoom, { forceEmit: true });
+      }
+      if (camPub?.track && camPub.track.mediaStreamTrack?.readyState === 'ended' && !camPub.isMuted) {
+        toast.warning('Active camera disconnected. Attempting fallback camera...');
+        try {
+          await enableLocalCameraSafe(activeRoom, store.getState().mediaPrefs);
+        } catch (err) {
+          const classified = classifyMediaError(err, 'video');
+          setMediaErrors((prev) => ({ ...prev, video: classified }));
+          toast.error(classified.message);
+        }
+        await syncLocalMediaTruthToServer(activeRoom, { forceEmit: true });
+      }
+    });
+  }, [syncLocalMediaTruthToServer]);
+
+  // Periodic presence heartbeat (Socket primary + HTTP fallback) & tab-close beacon
+  useEffect(() => {
+    if (!meetingToken || !code) return undefined;
+
+    const sendHeartbeat = () => {
+      const sock = getMeetingSocket();
+      if (sock?.connected) {
+        emitWithAck('presence:heartbeat', { meetingCode: code }).catch(() => {
+          meetingsApi.heartbeat(code, {}, meetingToken).catch(() => {});
+        });
+      } else {
+        meetingsApi.heartbeat(code, {}, meetingToken).catch(() => {});
+      }
+    };
+
+    const hbTimer = setInterval(sendHeartbeat, 15_000);
+
+    const sendTabCloseBeacon = () => {
+      if (explicitLeaveRef.current) return;
+      const url = `${API_BASE_URL}/meetings/${encodeURIComponent(code)}/beacon-leave`;
+      const payload = JSON.stringify({
+        meetingToken,
+        reason: 'tab_closed',
+        socketId: getMeetingSocket()?.id || '',
+        connectionId: getTabSessionId(),
+      });
+
+      let sent = false;
+      if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+        try {
+          sent = navigator.sendBeacon(url, new Blob([payload], { type: 'text/plain' }));
+        } catch {
+          sent = false;
+        }
+      }
+      if (!sent && typeof fetch === 'function') {
+        fetch(url, {
+          method: 'POST',
+          keepalive: true,
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Meeting-Token': meetingToken,
+          },
+          body: payload,
+        }).catch(() => {});
+      }
+      if (roomRef.current) {
+        roomRef.current.disconnect().catch(() => {});
+      }
+    };
+
+    window.addEventListener('pagehide', sendTabCloseBeacon);
+    window.addEventListener('beforeunload', sendTabCloseBeacon);
+    return () => {
+      clearInterval(hbTimer);
+      window.removeEventListener('pagehide', sendTabCloseBeacon);
+      window.removeEventListener('beforeunload', sendTabCloseBeacon);
+    };
   }, [code, meetingToken]);
 
   // Push-to-Talk Spacebar Listener
@@ -530,19 +905,28 @@ export function MeetingRoomPage() {
     const onKeyDown = async (e) => {
       if (e.code !== 'Space' || e.repeat || isInputFocused(document.activeElement)) return;
       if (!meetingState.self?.canSpeak && !meetingState.isModerator) return;
-      if (!prefs.micMuted) return;
+      const truth = roomRef.current ? readLocalMediaTruth(roomRef.current) : null;
+      if (truth ? !truth.micMuted : !prefs.micMuted) return;
       e.preventDefault();
       pttActiveRef.current = true;
-      await roomRef.current?.localParticipant?.setMicrophoneEnabled(true).catch(() => {});
-      emitWithAck('participant:media_state', { meetingCode: code, isMuted: false }).catch(() => {});
+      if (roomRef.current) {
+        await enableLocalMicrophoneSafe(roomRef.current, store.getState().mediaPrefs).catch(() => {});
+        await syncLocalMediaTruthToServer(roomRef.current, { forceEmit: true });
+      } else {
+        emitWithAck('participant:media_state', { meetingCode: code, isMuted: false }).catch(() => {});
+      }
     };
 
     const onKeyUp = async (e) => {
       if (e.code !== 'Space' || !pttActiveRef.current) return;
       e.preventDefault();
       pttActiveRef.current = false;
-      await roomRef.current?.localParticipant?.setMicrophoneEnabled(false).catch(() => {});
-      emitWithAck('participant:media_state', { meetingCode: code, isMuted: true }).catch(() => {});
+      if (roomRef.current) {
+        await roomRef.current.localParticipant.setMicrophoneEnabled(false).catch(() => {});
+        await syncLocalMediaTruthToServer(roomRef.current, { forceEmit: true });
+      } else {
+        emitWithAck('participant:media_state', { meetingCode: code, isMuted: true }).catch(() => {});
+      }
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -554,7 +938,9 @@ export function MeetingRoomPage() {
   }, [prefs.pushToTalk, prefs.micMuted, code, meetingState.self?.canSpeak, meetingState.isModerator]);
 
   const handleToggleMic = async () => {
-    const currentlyMuted = meetingState.self?.isMuted ?? prefs.micMuted;
+    const activeRoom = roomRef.current;
+    const truth = livekitConfigured && activeRoom ? readLocalMediaTruth(activeRoom) : null;
+    const currentlyMuted = truth ? truth.micMuted : (meetingState.self?.isMuted ?? prefs.micMuted);
     const nextMuted = !currentlyMuted;
 
     if (!nextMuted && !meetingState.self?.canSpeak && !meetingState.isModerator) {
@@ -562,19 +948,38 @@ export function MeetingRoomPage() {
       return;
     }
 
-    dispatch(updateMediaPrefs({ micMuted: nextMuted }));
     try {
-      if (roomRef.current) {
-        await roomRef.current.localParticipant.setMicrophoneEnabled(!nextMuted);
+      if (activeRoom) {
+        if (nextMuted) {
+          await activeRoom.localParticipant.setMicrophoneEnabled(false);
+        } else {
+          await enableLocalMicrophoneSafe(activeRoom, store.getState().mediaPrefs);
+        }
+        setMediaErrors((prev) => ({ ...prev, audio: null }));
+        const confirmed = await syncLocalMediaTruthToServer(activeRoom, { forceEmit: true });
+        initialMediaIntentRef.current = {
+          ...initialMediaIntentRef.current,
+          micMuted: confirmed ? confirmed.micMuted : nextMuted,
+        };
+      } else {
+        dispatch(updateMediaPrefs({ micMuted: nextMuted }));
+        writeTabMediaIntent(code, { micMuted: nextMuted });
+        initialMediaIntentRef.current = { ...initialMediaIntentRef.current, micMuted: nextMuted };
+        await emitWithAck('participant:media_state', { meetingCode: code, isMuted: nextMuted });
       }
-      await emitWithAck('participant:media_state', { meetingCode: code, isMuted: nextMuted });
+      setTrackVersion((v) => v + 1);
     } catch (err) {
-      toast.error(err.message || 'Could not change microphone state');
+      const classified = err?.classified || classifyMediaError(err, 'audio');
+      setMediaErrors((prev) => ({ ...prev, audio: classified }));
+      if (activeRoom) await syncLocalMediaTruthToServer(activeRoom, { forceEmit: true });
+      toast.error(`${classified.message} ${classified.suggestion}`);
     }
   };
 
   const handleToggleCam = async () => {
-    const currentlyOff = meetingState.self?.isCameraOff ?? prefs.camOff;
+    const activeRoom = roomRef.current;
+    const truth = livekitConfigured && activeRoom ? readLocalMediaTruth(activeRoom) : null;
+    const currentlyOff = truth ? truth.camOff : (meetingState.self?.isCameraOff ?? prefs.camOff);
     const nextOff = !currentlyOff;
 
     if (!nextOff && !meetingState.self?.canShareVideo && !meetingState.isModerator) {
@@ -582,17 +987,34 @@ export function MeetingRoomPage() {
       return;
     }
 
-    dispatch(updateMediaPrefs({ camOff: nextOff }));
     try {
-      if (roomRef.current) {
-        await roomRef.current.localParticipant.setCameraEnabled(!nextOff);
-        if (!nextOff) {
-          await applyLocalVideoQuality(roomRef.current, prefs);
+      if (activeRoom) {
+        if (nextOff) {
+          await activeRoom.localParticipant.setCameraEnabled(false);
+        } else {
+          const camRes = await enableLocalCameraSafe(activeRoom, store.getState().mediaPrefs);
+          if (camRes?.missingPreferred) {
+            toast.info('Saved camera unavailable — switched to an available camera.');
+          }
         }
+        setMediaErrors((prev) => ({ ...prev, video: null }));
+        const confirmed = await syncLocalMediaTruthToServer(activeRoom, { forceEmit: true });
+        initialMediaIntentRef.current = {
+          ...initialMediaIntentRef.current,
+          camOff: confirmed ? confirmed.camOff : nextOff,
+        };
+      } else {
+        dispatch(updateMediaPrefs({ camOff: nextOff }));
+        writeTabMediaIntent(code, { camOff: nextOff });
+        initialMediaIntentRef.current = { ...initialMediaIntentRef.current, camOff: nextOff };
+        await emitWithAck('participant:media_state', { meetingCode: code, isCameraOff: nextOff });
       }
-      await emitWithAck('participant:media_state', { meetingCode: code, isCameraOff: nextOff });
+      setTrackVersion((v) => v + 1);
     } catch (err) {
-      toast.error(err.message || 'Could not change camera state');
+      const classified = err?.classified || classifyMediaError(err, 'video');
+      setMediaErrors((prev) => ({ ...prev, video: classified }));
+      if (activeRoom) await syncLocalMediaTruthToServer(activeRoom, { forceEmit: true });
+      toast.error(`${classified.message} ${classified.suggestion}`);
     }
   };
 
@@ -612,16 +1034,39 @@ export function MeetingRoomPage() {
 
     try {
       if (roomRef.current) {
-        await roomRef.current.localParticipant.setScreenShareEnabled(enable, {
+        const pub = await roomRef.current.localParticipant.setScreenShareEnabled(enable, {
           audio: withAudio,
           selfBrowserSurface: 'exclude',
           surfaceSwitching: 'include',
         });
+        const actualPub = pub || roomRef.current.localParticipant.getTrackPublication(Track.Source.ScreenShare);
+        const actuallySharing = Boolean(
+          enable && actualPub?.track && !actualPub.isMuted && actualPub.track.mediaStreamTrack?.readyState === 'live'
+        );
+        setIsPresenting(actuallySharing);
+        await emitWithAck('screenshare:state', {
+          meetingCode: code,
+          sharing: actuallySharing,
+          connectionId: getTabSessionId(),
+        });
+      } else {
+        setIsPresenting(enable);
+        await emitWithAck('screenshare:state', {
+          meetingCode: code,
+          sharing: enable,
+          connectionId: getTabSessionId(),
+        });
       }
-      setIsPresenting(enable);
-      await emitWithAck('screenshare:state', { meetingCode: code, sharing: enable });
     } catch (err) {
-      if (err?.name !== 'NotAllowedError') {
+      const truthSharing = roomRef.current ? readLocalMediaTruth(roomRef.current).screenSharing : false;
+      setIsPresenting(truthSharing);
+      if (!enable) {
+        await emitWithAck('screenshare:state', {
+          meetingCode: code,
+          sharing: false,
+          connectionId: getTabSessionId(),
+        }).catch(() => {});
+      } else if (err?.name !== 'NotAllowedError') {
         toast.error(err.message || 'Screen sharing failed');
       }
     }
@@ -659,6 +1104,16 @@ export function MeetingRoomPage() {
           folderId,
           folderName,
         });
+        if (res.alreadyActive) {
+          dispatch(
+            updateRecordingStatus({
+              recordingState: res.recording?.status === 'paused' ? 'paused' : 'recording',
+              recording: res.recording,
+            })
+          );
+          toast.info('A recording is already running in this meeting');
+          return;
+        }
         if (res.recording.source === 'client_capture') {
           try {
             const recorder = new ClientMeetingRecorder({
@@ -728,6 +1183,12 @@ export function MeetingRoomPage() {
   };
 
   const handleLeave = async () => {
+    explicitLeaveRef.current = true;
+    if (roomRef.current) {
+      const currentRoom = roomRef.current;
+      roomRef.current = null;
+      await stopRoomTracksAndDisconnect(currentRoom);
+    }
     try {
       await meetingsApi.leave(code);
     } catch {
@@ -738,6 +1199,12 @@ export function MeetingRoomPage() {
   };
 
   const handleEndForAll = async () => {
+    explicitLeaveRef.current = true;
+    if (roomRef.current) {
+      const currentRoom = roomRef.current;
+      roomRef.current = null;
+      await stopRoomTracksAndDisconnect(currentRoom);
+    }
     try {
       await meetingsApi.end(code);
     } catch (err) {
@@ -757,17 +1224,26 @@ export function MeetingRoomPage() {
       const camPub = lkParticipant.getTrackPublication(Track.Source.Camera);
       const micPub = lkParticipant.getTrackPublication(Track.Source.Microphone);
       const screenPub = lkParticipant.getTrackPublication(Track.Source.ScreenShare);
+      const camTrack = camPub?.track || null;
+      const screenTrack = screenPub?.track || null;
+
       trackMap.set(lkParticipant.identity, {
-        videoTrack: camPub?.track || null,
+        videoTrack: camTrack,
         videoPublication: camPub || null,
         audioTrack: micPub?.track || null,
-        screenTrack: screenPub?.track || null,
+        audioPublication: micPub || null,
+        screenTrack,
+        screenPublication: screenPub || null,
       });
-      if (screenPub?.track && !screenPub.isMuted) {
+      if (
+        screenTrack &&
+        !screenPub.isMuted &&
+        screenTrack.mediaStreamTrack?.readyState !== 'ended'
+      ) {
         screenShareInfo = {
           presenterIdentity: lkParticipant.identity,
           presenterName: lkParticipant.name || lkParticipant.identity,
-          track: screenPub.track,
+          track: screenTrack,
         };
       }
     };
@@ -777,15 +1253,28 @@ export function MeetingRoomPage() {
   void trackVersion;
 
   if (!screenShareInfo && meetingState.meeting?.screenSharePolicy?.activeSharerIdentity) {
-    const sharer = meetingState.participants.find(
-      (p) => p.participantIdentity === meetingState.meeting.screenSharePolicy.activeSharerIdentity
+    const sharerId = meetingState.meeting.screenSharePolicy.activeSharerIdentity;
+    const isSelfSharer = sharerId === meetingState.self?.participantIdentity;
+    const remoteLk = room?.remoteParticipants?.get(sharerId);
+    const liveRemoteHasScreen = Boolean(
+      remoteLk?.getTrackPublication(Track.Source.ScreenShare)?.track
     );
-    if (sharer) {
-      screenShareInfo = {
-        presenterIdentity: sharer.participantIdentity,
-        presenterName: sharer.displayName,
-        track: null,
-      };
+    // Avoid ghost presentation layout if LiveKit confirms the sharer no longer publishes a screen track
+    const shouldSuppressStaleFallback =
+      Boolean(livekitConfigured && room?.state === 'connected') &&
+      (isSelfSharer || (remoteLk && !liveRemoteHasScreen));
+
+    if (!shouldSuppressStaleFallback) {
+      const sharer = meetingState.participants.find(
+        (p) => p.participantIdentity === sharerId
+      );
+      if (sharer) {
+        screenShareInfo = {
+          presenterIdentity: sharer.participantIdentity,
+          presenterName: sharer.displayName,
+          track: null,
+        };
+      }
     }
   }
 
@@ -832,9 +1321,20 @@ export function MeetingRoomPage() {
   const isPrimaryHost =
     Boolean(user) && String(meetingState.meeting?.hostId) === String(user?.id || user?._id);
 
+  const liveLocalTruth = livekitConfigured && room?.localParticipant ? readLocalMediaTruth(room) : null;
+  const effectiveSelf =
+    meetingState.self && liveLocalTruth
+      ? {
+          ...meetingState.self,
+          isMuted: liveLocalTruth.micMuted,
+          isCameraOff: liveLocalTruth.camOff,
+          isScreenSharing: liveLocalTruth.screenSharing,
+        }
+      : meetingState.self;
+
   const selfTracks = trackMap.get(meetingState.self?.participantIdentity) || {};
   const showFloatingPip =
-    Boolean(meetingState.self) &&
+    Boolean(effectiveSelf) &&
     ((meetingState.participants.length >= 2 && floatSelfView) ||
       (isPresenting && floatingScreenShare));
 
@@ -871,6 +1371,73 @@ export function MeetingRoomPage() {
           <span>
             LiveKit Cloud credentials are not configured in backend/.env. Chat, polls, Q&A,
             whiteboard, and host controls work normally; add LiveKit credentials for WebRTC A/V.
+          </span>
+        </div>
+      )}
+
+      {audioPlaybackBlocked && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 bg-[var(--danger-soft)] px-4 py-2 text-xs border-b border-[var(--danger)]/25"
+        >
+          <span className="font-medium text-[var(--danger)]">
+            Your browser blocked audio playback for remote participants.
+          </span>
+          <Button
+            size="sm"
+            variant="destructive"
+            className="h-7 text-xs"
+            onClick={async () => {
+              try {
+                if (roomRef.current) {
+                  await roomRef.current.startAudio();
+                  setAudioPlaybackBlocked(!roomRef.current.canPlaybackAudio);
+                } else {
+                  setAudioPlaybackBlocked(false);
+                }
+                document.querySelectorAll('audio').forEach((a) => {
+                  a.play().catch(() => {});
+                });
+              } catch {
+                toast.error('Please allow audio playback in your browser and try again.');
+              }
+            }}
+          >
+            Enable Audio
+          </Button>
+        </div>
+      )}
+
+      {duplicateTabConflict && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 bg-[var(--warning-soft)] px-4 py-2 text-xs text-[var(--warning)] border-b border-[var(--warning)]/25"
+        >
+          <span className="font-medium">
+            This meeting is active in another browser tab — audio and video paused in this tab to avoid conflicts.
+          </span>
+          {livekitUrlTokenRef.current && (
+            <Button
+              size="sm"
+              variant="secondary"
+              className="h-7 text-xs"
+              onClick={() => connectLiveKit(livekitUrlTokenRef.current)}
+            >
+              Switch media to this tab
+            </Button>
+          )}
+        </div>
+      )}
+
+      {meetingState.hostReconnecting && (
+        <div
+          role="status"
+          className="flex items-center justify-center gap-2 bg-[var(--warning-soft)] px-4 py-1.5 text-xs text-[var(--warning)] border-b border-[var(--warning)]/25"
+        >
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+          <span>
+            Host ({meetingState.hostReconnecting.hostName || 'Host'}) temporarily disconnected.
+            Waiting for reconnection without interrupting the meeting or active recording.
           </span>
         </div>
       )}
@@ -970,7 +1537,7 @@ export function MeetingRoomPage() {
             <VideoStage
               meetingCode={code}
               participants={meetingState.participants}
-              selfIdentity={meetingState.self?.participantIdentity}
+              selfIdentity={effectiveSelf?.participantIdentity}
               trackMap={trackMap}
               screenShareInfo={screenShareInfo}
               layout={meetingState.layout}
@@ -985,6 +1552,7 @@ export function MeetingRoomPage() {
               onToggleFloatingScreenShare={setFloatingScreenShare}
               onTogglePin={(id) => dispatch(setPinnedIdentity(id))}
               onStopPresenting={handleStopAnyPresentation}
+              onAudioPlaybackBlocked={() => setAudioPlaybackBlocked(true)}
               participantActions={{
                 onMuteParticipant: (id) => participantsApi.mute(code, id),
                 onToggleCanSpeak: (id, canSpeak) =>
@@ -1000,7 +1568,7 @@ export function MeetingRoomPage() {
           <FloatingMediaPip
             meetingCode={code}
             containerRef={pipStageRef}
-            selfParticipant={meetingState.self}
+            selfParticipant={effectiveSelf}
             selfVideoTrack={selfTracks.videoTrack}
             mirrorVideo={prefs.mirrorVideo}
             lowLightEnhance={prefs.lowLightEnhance}
@@ -1016,8 +1584,8 @@ export function MeetingRoomPage() {
             meetingCode={code}
             enabled={prefs.captionsEnabled}
             language={prefs.captionLanguage}
-            self={meetingState.self}
-            isMicMuted={meetingState.self?.isMuted ?? prefs.micMuted}
+            self={effectiveSelf}
+            isMicMuted={effectiveSelf?.isMuted ?? prefs.micMuted}
           />
         </div>
 
@@ -1082,6 +1650,8 @@ export function MeetingRoomPage() {
                     meeting={meetingState.meeting}
                     room={roomRef.current}
                     socketConnected={meetingState.socketConnected}
+                    mediaErrors={mediaErrors}
+                    audioPlaybackBlocked={audioPlaybackBlocked}
                   />
                 )}
               </div>
@@ -1095,7 +1665,10 @@ export function MeetingRoomPage() {
       <MeetingToolbar
         room={roomRef.current}
         meeting={meetingState.meeting}
-        self={meetingState.self}
+        self={effectiveSelf}
+        localMediaTruth={liveLocalTruth}
+        mediaErrors={mediaErrors}
+        audioPlaybackBlocked={audioPlaybackBlocked}
         isModerator={meetingState.isModerator}
         isPrimaryHost={isPrimaryHost}
         isPresenting={isPresenting}

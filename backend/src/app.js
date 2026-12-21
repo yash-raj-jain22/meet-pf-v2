@@ -58,7 +58,7 @@ export function createApp() {
   // LiveKit webhooks require raw body before JSON parsing
   app.post(
     '/api/v1/webhooks/livekit',
-    express.raw({ type: 'application/webhook+json', limit: '2mb' }),
+    express.raw({ type: ['application/webhook+json', 'application/json'], limit: '2mb' }),
     handleLiveKitWebhook
   );
 

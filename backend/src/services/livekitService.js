@@ -19,6 +19,14 @@ function getHttpHost() {
 let roomClient = null;
 let egressClient = null;
 let webhookReceiver = null;
+let livekitTestHandlers = null;
+
+/**
+ * Optional test overrides for deterministic Egress / RoomService integration tests.
+ */
+export function setLiveKitTestHandlers(handlers = null) {
+  livekitTestHandlers = handlers;
+}
 
 function getRoomClient() {
   if (!isLiveKitConfigured()) return null;
@@ -67,6 +75,21 @@ export async function ensureLiveKitRoom(roomName, metadata = {}) {
     });
   } catch (err) {
     logger.warn({ err, roomName }, 'LiveKit createRoom warning');
+    return null;
+  }
+}
+
+export async function listLiveKitParticipants(roomName) {
+  const client = getRoomClient();
+  if (!client || !roomName) return null;
+  try {
+    return await client.listParticipants(roomName);
+  } catch (err) {
+    const code = err?.code || err?.status;
+    if (code === 'not_found' || code === 404 || /does not exist|not found/i.test(err?.message || '')) {
+      return [];
+    }
+    logger.debug({ err, roomName }, 'LiveKit listParticipants check unavailable');
     return null;
   }
 }
@@ -205,6 +228,9 @@ export async function deleteLiveKitRoom(roomName) {
 }
 
 export async function startLiveKitRoomRecording({ roomName, meetingCode, recordingId, audioOnly = false }) {
+  if (livekitTestHandlers?.startEgress) {
+    return livekitTestHandlers.startEgress({ roomName, meetingCode, recordingId, audioOnly });
+  }
   if (!isEgressS3Configured()) {
     throw ApiError.serviceUnavailable(
       'Server-side LiveKit Egress requires S3 storage credentials (EGRESS_S3_BUCKET/KEY/SECRET).',
@@ -248,9 +274,27 @@ export async function startLiveKitRoomRecording({ roomName, meetingCode, recordi
 }
 
 export async function stopLiveKitEgress(egressId) {
+  if (livekitTestHandlers?.stopEgress) {
+    return livekitTestHandlers.stopEgress(egressId);
+  }
   const client = getEgressClient();
   if (!client || !egressId) return null;
   return client.stopEgress(egressId);
+}
+
+export async function getEgressInfo(egressId) {
+  if (livekitTestHandlers?.getEgressInfo) {
+    return livekitTestHandlers.getEgressInfo(egressId);
+  }
+  const client = getEgressClient();
+  if (!client || !egressId) return null;
+  try {
+    const list = await client.listEgress({ egressId });
+    return Array.isArray(list) ? list[0] || null : null;
+  } catch (err) {
+    logger.debug({ err, egressId }, 'LiveKit listEgress lookup failed');
+    return null;
+  }
 }
 
 export async function checkLiveKitHealth() {

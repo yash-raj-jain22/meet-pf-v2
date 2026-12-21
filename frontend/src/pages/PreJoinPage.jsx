@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import { motion } from 'framer-motion';
-import { createLocalAudioTrack, createLocalVideoTrack } from 'livekit-client';
 import {
   AlertCircle,
   Check,
@@ -33,10 +32,17 @@ import {
   VIRTUAL_BACKGROUNDS,
   applyVideoBackgroundEffect,
   createMicLevelMonitor,
+  createPreJoinAudioTrackSafe,
+  createPreJoinVideoTrackSafe,
   enumerateMediaDevices,
   getMediaCapabilities,
   playSpeakerTestTone,
+  writeTabMediaIntent,
 } from '@/services/mediaEngine';
+import {
+  classifyMediaError,
+  subscribeDeviceChanges,
+} from '@/services/deviceDiagnosticsService';
 import { formatMeetingLink, getInitials } from '@/lib/utils';
 
 export function PreJoinPage() {
@@ -67,6 +73,9 @@ export function PreJoinPage() {
   const localVideoTrackRef = useRef(null);
   const localAudioTrackRef = useRef(null);
   const stopMonitorRef = useRef(null);
+  const videoRunIdRef = useRef(0);
+  const audioRunIdRef = useRef(0);
+  const unmountedRef = useRef(false);
   const capabilities = getMediaCapabilities();
 
   useEffect(() => {
@@ -98,106 +107,162 @@ export function PreJoinPage() {
     };
   }, [code, authInitialized, user]);
 
-  const cleanupTracks = useCallback(() => {
+  const cleanupVideoTrack = useCallback(() => {
+    videoRunIdRef.current += 1;
+    if (localVideoTrackRef.current) {
+      try {
+        localVideoTrackRef.current.stopProcessor?.().catch(() => {});
+        if (videoRef.current) localVideoTrackRef.current.detach(videoRef.current);
+        localVideoTrackRef.current.stop();
+      } catch {
+        // ignore stop errors
+      }
+      localVideoTrackRef.current = null;
+    }
+  }, []);
+
+  const cleanupAudioTrack = useCallback(() => {
+    audioRunIdRef.current += 1;
     if (stopMonitorRef.current) {
       stopMonitorRef.current();
       stopMonitorRef.current = null;
     }
-    if (localVideoTrackRef.current) {
-      localVideoTrackRef.current.stop();
-      localVideoTrackRef.current = null;
-    }
     if (localAudioTrackRef.current) {
-      localAudioTrackRef.current.stop();
+      try {
+        localAudioTrackRef.current.stop();
+      } catch {
+        // ignore stop errors
+      }
       localAudioTrackRef.current = null;
     }
+    setMicLevel(0);
   }, []);
 
-  const initDevicesAndPreview = useCallback(async () => {
-    cleanupTracks();
-    setPermissionError('');
+  const cleanupTracks = useCallback(() => {
+    cleanupVideoTrack();
+    cleanupAudioTrack();
+  }, [cleanupVideoTrack, cleanupAudioTrack]);
 
+  const initVideoPreview = useCallback(async () => {
+    cleanupVideoTrack();
+    if (prefs.camOff || unmountedRef.current) return;
+
+    const runId = videoRunIdRef.current;
     try {
-      if (!prefs.camOff) {
-        try {
-          const vTrack = await createLocalVideoTrack({
-            deviceId: prefs.preferredCamId || undefined,
-            resolution: { width: 1280, height: 720, frameRate: 30 },
-          });
-          localVideoTrackRef.current = vTrack;
-          if (videoRef.current) {
-            vTrack.attach(videoRef.current);
-          }
-          if (prefs.backgroundEffect !== 'none') {
-            applyVideoBackgroundEffect(
-              vTrack,
-              prefs.backgroundEffect,
-              prefs.virtualBackgroundId
-            ).catch(() => {});
-          }
-        } catch (camErr) {
-          if (camErr?.name === 'NotAllowedError' || camErr?.name === 'PermissionDeniedError') {
-            setPermissionError(
-              'Camera permission was denied. Allow camera access in your browser site settings and click Retry.'
-            );
-          } else {
-            setPermissionError(`Camera unavailable: ${camErr?.message || 'No camera detected'}`);
-          }
-        }
+      const { track, fallbackUsed, missingPreferred } = await createPreJoinVideoTrackSafe(prefs);
+      if (unmountedRef.current || runId !== videoRunIdRef.current || storeCamOffRef.current) {
+        track.stop();
+        return;
       }
-
-      if (!prefs.micMuted) {
-        try {
-          const aTrack = await createLocalAudioTrack({
-            deviceId: prefs.preferredMicId || undefined,
-            noiseSuppression: prefs.originalSound ? false : prefs.noiseSuppression,
-            echoCancellation: prefs.originalSound ? false : prefs.echoCancellation,
-            autoGainControl: prefs.originalSound ? false : prefs.autoGainControl,
-          });
-          localAudioTrackRef.current = aTrack;
-          const audioStream = new MediaStream([aTrack.mediaStreamTrack]);
-          stopMonitorRef.current = createMicLevelMonitor(audioStream, setMicLevel);
-        } catch (micErr) {
-          if (micErr?.name === 'NotAllowedError' || micErr?.name === 'PermissionDeniedError') {
-            setPermissionError(
-              'Microphone permission was denied. Allow microphone access in your browser site settings.'
-            );
-          }
-        }
-      } else {
-        setMicLevel(0);
+      localVideoTrackRef.current = track;
+      if (videoRef.current) {
+        track.attach(videoRef.current);
       }
-
-      const list = await enumerateMediaDevices();
-      setDevices(list);
-    } catch (err) {
-      setPermissionError(err?.message || 'Unable to inspect media devices.');
+      if (prefs.backgroundEffect !== 'none') {
+        applyVideoBackgroundEffect(track, prefs.backgroundEffect, prefs.virtualBackgroundId).catch(() => {});
+      }
+      setPermissionError((prev) => (prev.toLowerCase().includes('camera') ? '' : prev));
+      if (missingPreferred) {
+        toast.info('Saved camera unavailable — switched preview to an available camera.');
+      } else if (fallbackUsed) {
+        toast.info('Using supported camera resolution fallback for preview.');
+      }
+      enumerateMediaDevices().then(setDevices).catch(() => {});
+    } catch (camErr) {
+      if (unmountedRef.current || runId !== videoRunIdRef.current) return;
+      const classified = classifyMediaError(camErr, 'video');
+      setPermissionError(`${classified.message} ${classified.suggestion}`);
+      // Reflect real hardware unavailability accurately instead of showing a fake working camera
+      dispatch(updateMediaPrefs({ camOff: true }));
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    cleanupTracks,
+    cleanupVideoTrack,
     prefs.camOff,
-    prefs.micMuted,
     prefs.preferredCamId,
+    prefs.videoQuality,
+    prefs.frameRate,
+    prefs.bandwidthSaver,
+    dispatch,
+  ]);
+
+  const initAudioPreview = useCallback(async () => {
+    cleanupAudioTrack();
+    if (prefs.micMuted || unmountedRef.current) return;
+
+    const runId = audioRunIdRef.current;
+    try {
+      const { track, missingPreferred } = await createPreJoinAudioTrackSafe(prefs);
+      if (unmountedRef.current || runId !== audioRunIdRef.current || storeMicMutedRef.current) {
+        track.stop();
+        return;
+      }
+      localAudioTrackRef.current = track;
+      const audioStream = new MediaStream([track.mediaStreamTrack]);
+      stopMonitorRef.current = createMicLevelMonitor(audioStream, setMicLevel);
+      setPermissionError((prev) => (prev.toLowerCase().includes('microphone') ? '' : prev));
+      if (missingPreferred) {
+        toast.info('Saved microphone unavailable — switched preview to default input.');
+      }
+      enumerateMediaDevices().then(setDevices).catch(() => {});
+    } catch (micErr) {
+      if (unmountedRef.current || runId !== audioRunIdRef.current) return;
+      const classified = classifyMediaError(micErr, 'audio');
+      setPermissionError(`${classified.message} ${classified.suggestion}`);
+      dispatch(updateMediaPrefs({ micMuted: true }));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    cleanupAudioTrack,
+    prefs.micMuted,
     prefs.preferredMicId,
     prefs.noiseSuppression,
     prefs.echoCancellation,
     prefs.autoGainControl,
     prefs.originalSound,
-    prefs.backgroundEffect,
-    prefs.virtualBackgroundId,
+    dispatch,
   ]);
 
+  const storeCamOffRef = useRef(prefs.camOff);
+  const storeMicMutedRef = useRef(prefs.micMuted);
   useEffect(() => {
-    initDevicesAndPreview();
-    const onDeviceChange = () => {
+    storeCamOffRef.current = prefs.camOff;
+  }, [prefs.camOff]);
+  useEffect(() => {
+    storeMicMutedRef.current = prefs.micMuted;
+  }, [prefs.micMuted]);
+
+  const initDevicesAndPreview = useCallback(async () => {
+    setPermissionError('');
+    await Promise.all([initVideoPreview(), initAudioPreview()]);
+    const list = await enumerateMediaDevices().catch(() => ({
+      microphones: [],
+      cameras: [],
+      speakers: [],
+    }));
+    if (!unmountedRef.current) setDevices(list);
+  }, [initVideoPreview, initAudioPreview]);
+
+  useEffect(() => {
+    initVideoPreview();
+  }, [initVideoPreview]);
+
+  useEffect(() => {
+    initAudioPreview();
+  }, [initAudioPreview]);
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    enumerateMediaDevices().then(setDevices).catch(() => {});
+    const unsubscribe = subscribeDeviceChanges(() => {
       enumerateMediaDevices().then(setDevices).catch(() => {});
-    };
-    navigator.mediaDevices?.addEventListener?.('devicechange', onDeviceChange);
+    });
     return () => {
-      navigator.mediaDevices?.removeEventListener?.('devicechange', onDeviceChange);
+      unmountedRef.current = true;
+      unsubscribe();
       cleanupTracks();
     };
-  }, [initDevicesAndPreview, cleanupTracks]);
+  }, [cleanupTracks]);
 
   const handleToggleBg = async (effect, virtualId = prefs.virtualBackgroundId) => {
     dispatch(updateMediaPrefs({ backgroundEffect: effect, virtualBackgroundId: virtualId }));
@@ -225,11 +290,17 @@ export function PreJoinPage() {
       setTimeout(() => recorder.stop(), 3000);
       recorder.onstop = async () => {
         const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
-        const audio = new Audio(URL.createObjectURL(blob));
+        const objectUrl = URL.createObjectURL(blob);
+        const audio = new Audio(objectUrl);
+        audio.onended = () => URL.revokeObjectURL(objectUrl);
+        audio.onerror = () => URL.revokeObjectURL(objectUrl);
         if (prefs.preferredSpeakerId && typeof audio.setSinkId === 'function') {
           await audio.setSinkId(prefs.preferredSpeakerId).catch(() => {});
         }
-        await audio.play();
+        await audio.play().catch((err) => {
+          const classified = classifyMediaError(err, 'playback');
+          toast.error(classified.message);
+        });
         setTestingMic(false);
       };
     } catch (err) {
@@ -283,11 +354,17 @@ export function PreJoinPage() {
         localStorage.setItem('meridian_guest_key', res.guestKey);
       }
       setStoredMeetingToken(res.meeting.meetingCode, res.meetingSessionToken);
+      const selectedMediaIntent = {
+        micMuted: Boolean(prefs.micMuted),
+        camOff: Boolean(prefs.camOff),
+      };
+      writeTabMediaIntent(res.meeting.meetingCode, selectedMediaIntent);
       cleanupTracks();
 
       navigate(`/meet/${res.meeting.meetingCode}`, {
         state: {
           joinResult: res,
+          initialMediaIntent: selectedMediaIntent,
         },
       });
     } catch (err) {

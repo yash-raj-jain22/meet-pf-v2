@@ -53,6 +53,12 @@ export const meetingsApi = {
       })
       .then((r) => r.data.data),
   leave: (code) => api.post(`/meetings/${encodeURIComponent(code)}/leave`).then((r) => r.data.data),
+  heartbeat: (code, payload = {}, meetingToken) =>
+    api
+      .post(`/meetings/${encodeURIComponent(code)}/heartbeat`, payload, {
+        headers: meetingToken ? { 'X-Meeting-Token': meetingToken } : undefined,
+      })
+      .then((r) => r.data.data),
   end: (code) => api.post(`/meetings/${encodeURIComponent(code)}/end`).then((r) => r.data.data),
   updateControls: (code, payload) =>
     api.patch(`/meetings/${encodeURIComponent(code)}/controls`, payload).then((r) => r.data.data),

@@ -33,6 +33,23 @@ export const PARTICIPANT_STATUS = {
   BLOCKED: 'blocked',
 };
 
+export const PRESENCE_STATE = {
+  JOINING: 'joining',
+  CONNECTED: 'connected',
+  RECONNECTING: 'reconnecting',
+  DISCONNECTED: 'disconnected',
+  LEFT: 'left',
+};
+
+export const PRESENCE_DEFAULTS = {
+  HEARTBEAT_INTERVAL_MS: 15_000,
+  STALE_HEARTBEAT_MS: 45_000,
+  DISCONNECT_GRACE_MS: 20_000,
+  UNLOAD_GRACE_MS: 4_000,
+  HOST_RECONNECT_GRACE_MS: 45_000,
+  SWEEP_INTERVAL_MS: 5_000,
+};
+
 export const SCREEN_SHARE_POLICY = {
   EVERYONE: 'everyone',
   HOST_ONLY: 'host_only',
@@ -42,11 +59,15 @@ export const SCREEN_SHARE_POLICY = {
 
 export const RECORDING_STATUS = {
   REQUESTED: 'requested',
+  STARTING: 'starting',
   RECORDING: 'recording',
   IN_PROGRESS: 'in_progress',
   PAUSED: 'paused',
+  STOPPING: 'stopping',
   PROCESSING: 'processing',
+  UPLOADING: 'uploading',
   READY: 'ready',
+  COMPLETED: 'completed',
   FAILED: 'failed',
 };
 

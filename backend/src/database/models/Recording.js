@@ -105,6 +105,18 @@ const recordingSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    retryCount: {
+      type: Number,
+      default: 0,
+    },
+    webhookProcessedAt: {
+      type: Date,
+      default: null,
+    },
+    egressStatus: {
+      type: String,
+      default: '',
+    },
     uploadError: {
       type: String,
       default: '',
@@ -254,6 +266,9 @@ recordingSchema.pre('validate', function syncRecordingFields(next) {
 
   if (this.uploadError) this.errorDetails = this.uploadError;
   else if (this.errorDetails) this.uploadError = this.errorDetails;
+
+  if ((this.uploadAttempts || 0) > (this.retryCount || 0)) this.retryCount = this.uploadAttempts;
+  else if ((this.retryCount || 0) > (this.uploadAttempts || 0)) this.uploadAttempts = this.retryCount;
 
   next();
 });

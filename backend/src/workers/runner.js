@@ -10,8 +10,8 @@ async function main() {
   const stop = startEmbeddedWorkerLoop();
 
   const shutdown = async () => {
-    logger.info('Shutting down Meridian worker...');
-    stop();
+    logger.info('Shutting down Meridian worker cleanly (waiting for active jobs)...');
+    await stop();
     await disconnectDatabase();
     process.exit(0);
   };

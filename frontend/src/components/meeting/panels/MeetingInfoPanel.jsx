@@ -10,7 +10,14 @@ import { DiagnosticsPanel } from '@/components/meeting/DiagnosticsPanel';
 import { PersonalNotesPanel } from '@/components/meeting/PersonalNotesPanel';
 import { formatMeetingLink } from '@/lib/utils';
 
-export function MeetingInfoPanel({ meetingCode, meeting, room = null, socketConnected = true }) {
+export function MeetingInfoPanel({
+  meetingCode,
+  meeting,
+  room = null,
+  socketConnected = true,
+  mediaErrors = null,
+  audioPlaybackBlocked = false,
+}) {
   const [section, setSection] = useState('details'); // details | notes
   const [copied, setCopied] = useState(false);
   const [transcriptQuery, setTranscriptQuery] = useState('');
@@ -91,7 +98,13 @@ export function MeetingInfoPanel({ meetingCode, meeting, room = null, socketConn
         </div>
       </div>
 
-      <DiagnosticsPanel room={room} socketConnected={socketConnected} compact />
+      <DiagnosticsPanel
+        room={room}
+        socketConnected={socketConnected}
+        mediaErrors={mediaErrors}
+        audioPlaybackBlocked={audioPlaybackBlocked}
+        compact
+      />
 
       {/* Live Searchable Transcript Drawer */}
       <div className="flex-1 flex flex-col min-h-0 space-y-2.5">

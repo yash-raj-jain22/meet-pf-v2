@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { Track } from 'livekit-client';
-import { Activity, Sparkles } from 'lucide-react';
+import { Activity, AlertCircle, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
 import { updateMediaPrefs } from '@/store/mediaPrefsSlice';
 import {
@@ -13,31 +13,49 @@ import {
   enumerateMediaDevices,
   getMediaCapabilities,
 } from '@/services/mediaEngine';
+import {
+  classifyMediaError,
+  subscribeDeviceChanges,
+} from '@/services/deviceDiagnosticsService';
 import { DiagnosticsPanel } from '@/components/meeting/DiagnosticsPanel';
 import { Switch } from '@/components/ui/switch';
 import { Badge } from '@/components/ui/surfaces';
 
-export function VideoQualityPopover({ room }) {
+export function VideoQualityPopover({ room, videoError = null }) {
   const dispatch = useDispatch();
   const prefs = useSelector((s) => s.mediaPrefs);
   const [cameras, setCameras] = useState([]);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const caps = getMediaCapabilities();
 
-  useEffect(() => {
+  const refreshCams = () => {
     enumerateMediaDevices()
       .then((d) => setCameras(d.cameras))
       .catch(() => {});
+  };
+
+  useEffect(() => {
+    refreshCams();
+    return subscribeDeviceChanges(refreshCams);
   }, []);
 
   const applyVideoUpdate = async (patch) => {
     const next = { ...prefs, ...patch };
     dispatch(updateMediaPrefs(patch));
     try {
-      await applyLocalVideoQuality(room, next);
+      const res = await applyLocalVideoQuality(room, next, {
+        ...(patch.preferredCamId !== undefined ? { deviceIdOverride: patch.preferredCamId } : {}),
+      });
+      if (res?.fallbackUsed) {
+        toast.info(
+          `Applied supported resolution ${res.actual?.width || res.targetWidth}×${res.actual?.height || res.targetHeight}`
+        );
+      }
       applyRemoteQualityPreferences(room, next);
+      refreshCams();
     } catch (err) {
-      toast.error(err?.message || 'Unable to apply video quality setting');
+      const classified = classifyMediaError(err, 'video');
+      toast.error(`${classified.message} ${classified.suggestion}`);
     }
   };
 
@@ -60,6 +78,16 @@ export function VideoQualityPopover({ room }) {
           {VIDEO_QUALITY_PRESETS[prefs.videoQuality]?.label || 'Auto'}
         </Badge>
       </div>
+
+      {videoError && (
+        <div className="flex items-start gap-2 rounded-lg border border-[var(--danger)]/30 bg-[var(--danger-soft)] p-2.5 text-xs text-[var(--danger)]">
+          <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+          <div>
+            <div className="font-medium">{videoError.message}</div>
+            {videoError.suggestion && <div className="text-[11px] opacity-90">{videoError.suggestion}</div>}
+          </div>
+        </div>
+      )}
 
       {/* Real Quality Preset Selector */}
       <div className="space-y-1.5">
@@ -254,7 +282,7 @@ export function VideoQualityPopover({ room }) {
 
         {showDiagnostics && (
           <div className="mt-2.5">
-            <DiagnosticsPanel room={room} compact />
+            <DiagnosticsPanel room={room} mediaErrors={{ video: videoError }} compact />
           </div>
         )}
       </div>

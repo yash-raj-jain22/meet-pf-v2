@@ -1,6 +1,7 @@
 import axios from 'axios';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '/api/v1';
+export { API_BASE_URL };
 const ACCESS_TOKEN_KEY = 'meridian_access_token';
 const REFRESH_TOKEN_KEY = 'meridian_refresh_token';
 

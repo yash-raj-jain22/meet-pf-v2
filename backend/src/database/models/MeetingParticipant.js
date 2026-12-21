@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { PARTICIPANT_ROLE, PARTICIPANT_STATUS } from '../../constants/index.js';
+import { PARTICIPANT_ROLE, PARTICIPANT_STATUS, PRESENCE_STATE } from '../../constants/index.js';
 
 const meetingParticipantSchema = new mongoose.Schema(
   {
@@ -43,6 +43,49 @@ const meetingParticipantSchema = new mongoose.Schema(
       enum: Object.values(PARTICIPANT_STATUS),
       default: PARTICIPANT_STATUS.WAITING,
       index: true,
+    },
+    presenceState: {
+      type: String,
+      enum: Object.values(PRESENCE_STATE),
+      default: PRESENCE_STATE.JOINING,
+      index: true,
+    },
+    lastHeartbeatAt: {
+      type: Date,
+      default: null,
+      index: true,
+    },
+    lastConnectedAt: {
+      type: Date,
+      default: null,
+    },
+    disconnectedAt: {
+      type: Date,
+      default: null,
+    },
+    reconnectGraceUntil: {
+      type: Date,
+      default: null,
+      index: true,
+    },
+    activeSocketIds: {
+      type: [String],
+      default: [],
+    },
+    activeConnections: {
+      type: [
+        {
+          connectionId: { type: String, required: true },
+          socketId: { type: String, default: '' },
+          joinedAt: { type: Date, default: Date.now },
+          lastSeenAt: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+    },
+    leftReason: {
+      type: String,
+      default: '',
     },
     isMuted: {
       type: Boolean,
@@ -104,6 +147,8 @@ const meetingParticipantSchema = new mongoose.Schema(
 
 meetingParticipantSchema.index({ meetingId: 1, participantIdentity: 1 }, { unique: true });
 meetingParticipantSchema.index({ meetingId: 1, status: 1 });
+meetingParticipantSchema.index({ status: 1, reconnectGraceUntil: 1 });
+meetingParticipantSchema.index({ status: 1, lastHeartbeatAt: 1 });
 meetingParticipantSchema.index({ userId: 1, joinedAt: -1 });
 
 export const MeetingParticipant = mongoose.model('MeetingParticipant', meetingParticipantSchema);

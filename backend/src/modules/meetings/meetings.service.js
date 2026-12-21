@@ -39,6 +39,11 @@ import {
 } from '../../services/livekitService.js';
 import { signMeetingSessionToken } from '../../services/tokenService.js';
 import { logMeetingAudit } from '../../services/auditService.js';
+import {
+  finalizeParticipantDeparture,
+  markParticipantConnecting,
+} from '../../services/presenceService.js';
+import { reconcileActiveRecording } from '../recordings/recordings.routes.js';
 import { enqueueJob } from '../../services/jobQueueService.js';
 import {
   emitToMeeting,
@@ -440,6 +445,8 @@ export async function joinMeeting({ rawCode, user = null, payload = {} }) {
     await existingParticipant.save();
   }
 
+  await markParticipantConnecting(meeting, existingParticipant);
+
   if (targetStatus === PARTICIPANT_STATUS.ADMITTED && meeting.status !== MEETING_STATUS.LIVE) {
     if (isModerator || meeting.joinBeforeHost) {
       meeting.status = MEETING_STATUS.LIVE;
@@ -502,7 +509,15 @@ export async function joinMeeting({ rawCode, user = null, payload = {} }) {
     if (waitingList.length) {
       await MeetingParticipant.updateMany(
         { meetingId: meeting._id, status: PARTICIPANT_STATUS.WAITING },
-        { $set: { status: PARTICIPANT_STATUS.ADMITTED, joinedAt: new Date() } }
+        {
+          $set: {
+            status: PARTICIPANT_STATUS.ADMITTED,
+            presenceState: 'joining',
+            joinedAt: new Date(),
+            lastConnectedAt: new Date(),
+            lastHeartbeatAt: new Date(),
+          },
+        }
       );
       for (const w of waitingList) {
         emitToParticipant(meeting.meetingCode, w.participantIdentity, 'participant:admitted', {
@@ -574,37 +589,7 @@ export async function issueAdmittedLiveKitToken(meeting, participant) {
 }
 
 export async function leaveMeeting(meeting, participant) {
-  if (!participant) return;
-  const now = new Date();
-  const sessionSec = participant.joinedAt
-    ? Math.max(0, Math.round((now.getTime() - new Date(participant.joinedAt).getTime()) / 1000))
-    : 0;
-
-  participant.status = PARTICIPANT_STATUS.LEFT;
-  participant.leftAt = now;
-  participant.isScreenSharing = false;
-  participant.isHandRaised = false;
-  participant.totalDurationSec = (participant.totalDurationSec || 0) + sessionSec;
-  await participant.save();
-
-  if (meeting.screenSharePolicy.activeSharerIdentity === participant.participantIdentity) {
-    meeting.screenSharePolicy.activeSharerIdentity = '';
-    await meeting.save();
-    emitToMeeting(meeting.meetingCode, 'screenshare:stopped', {
-      participantIdentity: participant.participantIdentity,
-    });
-  }
-
-  emitToMeeting(meeting.meetingCode, 'participant:left', {
-    participantIdentity: participant.participantIdentity,
-  });
-
-  await logMeetingAudit({
-    meetingId: meeting._id,
-    actorIdentity: participant.participantIdentity,
-    actorName: participant.displayName,
-    action: 'participant.left',
-  });
+  return finalizeParticipantDeparture(meeting, participant, { reason: 'left_button' });
 }
 
 export async function endMeetingForAll(meeting, actorParticipant, actorUser) {
@@ -809,6 +794,7 @@ function filterVisibleRecordingsForUser(recordings = [], viewerUserId = null) {
 }
 
 export async function getAuthoritativeMeetingState(meeting, participant, isModerator) {
+  await reconcileActiveRecording(meeting).catch(() => {});
   const [participants, waitingParticipants, messages, polls, questions, breakouts, recordings, transcript] =
     await Promise.all([
       MeetingParticipant.find({

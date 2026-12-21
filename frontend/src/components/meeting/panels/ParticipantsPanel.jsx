@@ -202,9 +202,16 @@ export function ParticipantsPanel({
                     {p.role === 'host' && <Crown className="h-3.5 w-3.5 text-amber-500 shrink-0" />}
                     {p.role === 'cohost' && <Shield className="h-3.5 w-3.5 text-sky-500 shrink-0" />}
                   </div>
-                  <div className="text-[11px] text-[var(--text-muted)] capitalize">
-                    {p.role === 'cohost' ? 'Co-host' : p.role}
-                    {!p.canSpeak && ' · Speaking restricted'}
+                  <div className="text-[11px] text-[var(--text-muted)] capitalize flex items-center gap-1.5">
+                    <span>
+                      {p.role === 'cohost' ? 'Co-host' : p.role}
+                      {!p.canSpeak && ' · Speaking restricted'}
+                    </span>
+                    {(p.presenceState === 'reconnecting' || p.presenceState === 'disconnected') && (
+                      <span className="inline-flex items-center rounded-full bg-[var(--warning-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--warning)] normal-case">
+                        Reconnecting
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>

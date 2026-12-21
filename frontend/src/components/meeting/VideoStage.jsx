@@ -21,10 +21,11 @@ function ScreenShareStage({
     const el = videoRef.current;
     if (!el || !screenTrack) return undefined;
     screenTrack.attach(el);
+    el.play?.().catch(() => {});
     return () => {
       screenTrack.detach(el);
     };
-  }, [screenTrack]);
+  }, [screenTrack, screenTrack?.mediaStreamTrack?.id]);
 
   return (
     <div className="relative flex h-full w-full items-center justify-center overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-black shadow-[var(--shadow-md)]">
@@ -154,6 +155,7 @@ export function VideoStage({
   onToggleFloatingScreenShare,
   onTogglePin,
   onStopPresenting,
+  onAudioPlaybackBlocked,
   participantActions,
 }) {
   const stageRef = useRef(null);
@@ -237,6 +239,7 @@ export function VideoStage({
         isModerator={isModerator}
         compact={compact}
         onDimensionsDetected={handleDimensionsDetected}
+        onAudioPlaybackBlocked={onAudioPlaybackBlocked}
         onTogglePin={onTogglePin}
         {...participantActions}
       />

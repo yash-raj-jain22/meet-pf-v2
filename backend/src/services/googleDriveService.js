@@ -809,6 +809,7 @@ export async function findDriveFileByRecordingId({ userId, recordingId }) {
 
 export async function streamRemoteUrlToGoogleDrive({
   userId,
+  recordingId = '',
   sourceUrl,
   fileName,
   mimeType = 'video/mp4',
@@ -820,6 +821,7 @@ export async function streamRemoteUrlToGoogleDrive({
   if (testHandlers?.uploadFromUrl) {
     return testHandlers.uploadFromUrl({
       userId,
+      recordingId,
       connection,
       sourceUrl,
       fileName,
@@ -838,6 +840,7 @@ export async function streamRemoteUrlToGoogleDrive({
     const res = await drive.files.create({
       requestBody: {
         name: fileName,
+        ...(recordingId ? { appProperties: { meridianRecordingId: String(recordingId) } } : {}),
         ...(targetFolderId && targetFolderId !== 'root' ? { parents: [targetFolderId] } : {}),
       },
       media: {
@@ -858,8 +861,11 @@ export async function streamRemoteUrlToGoogleDrive({
     const parsed = parseDriveErrorReason(err);
     if (parsed.kind === 'revoked') {
       await markDriveAuthorizationError(userId, parsed.message, 'revoked');
+      throw ApiError.unauthorized(parsed.message, 'GOOGLE_DRIVE_REVOKED');
     }
-    throw new Error(parsed.message);
+    const wrapped = new Error(parsed.message);
+    if (parsed.kind === 'quota') wrapped.code = 'GOOGLE_DRIVE_QUOTA_EXCEEDED';
+    throw wrapped;
   }
 }
 

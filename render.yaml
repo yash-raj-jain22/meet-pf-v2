@@ -30,6 +30,18 @@ services:
         sync: false
       - key: LIVEKIT_API_SECRET
         sync: false
+      - key: LIVEKIT_WEBHOOK_API_KEY
+        sync: false
+      - key: EGRESS_S3_BUCKET
+        sync: false
+      - key: EGRESS_S3_REGION
+        sync: false
+      - key: EGRESS_S3_ACCESS_KEY
+        sync: false
+      - key: EGRESS_S3_SECRET_KEY
+        sync: false
+      - key: EGRESS_S3_ENDPOINT
+        sync: false
       - key: CLOUDINARY_CLOUD_NAME
         sync: false
       - key: CLOUDINARY_API_KEY
@@ -43,7 +55,7 @@ services:
       - key: GOOGLE_REDIRECT_URI
         sync: false
       - key: GOOGLE_TOKEN_ENCRYPTION_KEY
-        generateValue: true
+        sync: false
       - key: BREVO_SMTP_HOST
         value: smtp-relay.brevo.com
       - key: BREVO_SMTP_PORT
@@ -68,11 +80,27 @@ services:
         value: production
       - key: MONGODB_URI
         sync: false
+      - key: FRONTEND_URL
+        sync: false
+      - key: TOTP_ENCRYPTION_KEY
+        sync: false
       - key: LIVEKIT_URL
         sync: false
       - key: LIVEKIT_API_KEY
         sync: false
       - key: LIVEKIT_API_SECRET
+        sync: false
+      - key: LIVEKIT_WEBHOOK_API_KEY
+        sync: false
+      - key: EGRESS_S3_BUCKET
+        sync: false
+      - key: EGRESS_S3_REGION
+        sync: false
+      - key: EGRESS_S3_ACCESS_KEY
+        sync: false
+      - key: EGRESS_S3_SECRET_KEY
+        sync: false
+      - key: EGRESS_S3_ENDPOINT
         sync: false
       - key: CLOUDINARY_CLOUD_NAME
         sync: false
@@ -87,7 +115,7 @@ services:
       - key: GOOGLE_REDIRECT_URI
         sync: false
       - key: GOOGLE_TOKEN_ENCRYPTION_KEY
-        generateValue: true
+        sync: false
       - key: BREVO_SMTP_HOST
         value: smtp-relay.brevo.com
       - key: BREVO_SMTP_PORT

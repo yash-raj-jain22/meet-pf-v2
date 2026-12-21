@@ -23,6 +23,7 @@ const initialState = {
   socketConnected: false,
   breakoutBroadcast: null,
   activeBreakoutRoom: null,
+  hostReconnecting: null,
 };
 
 const meetingSlice = createSlice({
@@ -247,6 +248,9 @@ const meetingSlice = createSlice({
     setActiveSpeakerIdentity(state, action) {
       state.activeSpeakerIdentity = action.payload;
     },
+    setHostReconnecting(state, action) {
+      state.hostReconnecting = action.payload;
+    },
   },
 });
 
@@ -279,6 +283,7 @@ export const {
   setLayout,
   setPinnedIdentity,
   setActiveSpeakerIdentity,
+  setHostReconnecting,
 } = meetingSlice.actions;
 
 export default meetingSlice.reducer;

@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import express, { Router } from 'express';
 import { optionalAuth, requireAuth, requireMeetingAccess } from '../../middleware/auth.js';
 import { validate } from '../../middleware/validate.js';
 import * as meetingsController from './meetings.controller.js';
@@ -35,6 +35,18 @@ router.post(
   optionalAuth,
   requireMeetingAccess({ allowWaiting: true }),
   meetingsController.leaveMeeting
+);
+router.post(
+  '/:code/heartbeat',
+  optionalAuth,
+  requireMeetingAccess({ allowWaiting: true }),
+  meetingsController.heartbeat
+);
+router.post(
+  '/:code/beacon-leave',
+  express.text({ type: 'text/plain', limit: '16kb' }),
+  optionalAuth,
+  meetingsController.beaconLeave
 );
 router.post(
   '/:code/end',

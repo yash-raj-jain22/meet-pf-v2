@@ -5,6 +5,22 @@ const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || window.location.origin;
 
 let socket = null;
 
+export function getTabSessionId() {
+  try {
+    let existing = sessionStorage.getItem('meridian_tab_id');
+    if (!existing) {
+      existing =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+      sessionStorage.setItem('meridian_tab_id', existing);
+    }
+    return existing;
+  } catch {
+    return `tab_${Date.now().toString(36)}`;
+  }
+}
+
 export function connectMeetingSocket({ meetingToken }) {
   if (socket) {
     socket.disconnect();
@@ -16,6 +32,7 @@ export function connectMeetingSocket({ meetingToken }) {
     auth: (cb) => {
       const accessToken = getStoredAccessToken();
       cb({
+        tabSessionId: getTabSessionId(),
         ...(meetingToken ? { meetingToken } : {}),
         ...(accessToken ? { accessToken } : {}),
       });

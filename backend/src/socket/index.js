@@ -11,6 +11,11 @@ import { Meeting, MeetingParticipant, Transcript } from '../database/models/inde
 import { persistAndBroadcastChatMessage, sendChatSchema } from '../modules/chat/chat.service.js';
 import { getAuthoritativeMeetingState } from '../modules/meetings/meetings.service.js';
 import { syncLiveKitParticipantPermissions } from '../services/livekitService.js';
+import {
+  handleSocketDisconnected,
+  recordHeartbeat,
+  registerSocketConnection,
+} from '../services/presenceService.js';
 import { verifyAccessToken, verifyMeetingSessionToken } from '../services/tokenService.js';
 import { randomToken } from '../utils/crypto.js';
 import { normalizeMeetingCode } from '../utils/meetingCode.js';
@@ -141,6 +146,8 @@ export function initSocketServer(httpServer) {
 
         socket.data.meetingCode = code;
         socket.data.participantIdentity = identity;
+        socket.data.connectionId =
+          payload.connectionId || socket.handshake.auth?.tabSessionId || socket.id;
 
         await socket.join(participantChannel(code, identity));
         if (isModerator) {
@@ -156,8 +163,28 @@ export function initSocketServer(httpServer) {
         await socket.leave(waitingRoomChannel(code));
         await socket.join(meetingRoomChannel(code));
 
+        if (participant) {
+          await registerSocketConnection(meeting, participant, {
+            socketId: socket.id,
+            connectionId: socket.data.connectionId,
+          });
+        }
+
         const state = await getAuthoritativeMeetingState(meeting, participant, isModerator);
         if (ack) ack({ ok: true, data: { status: 'admitted', state } });
+      } catch (err) {
+        if (ack) ack({ ok: false, error: err.message });
+      }
+    });
+
+    socket.on('presence:heartbeat', async (payload = {}, ack) => {
+      try {
+        const ctx = await resolveSessionContext(payload.meetingCode, ack);
+        if (!ctx || !ctx.participant) return;
+        const updated = await recordHeartbeat(ctx.meeting, ctx.participant, {
+          connectionQuality: payload.connectionQuality,
+        });
+        if (ack) ack({ ok: true, data: { presenceState: updated?.presenceState || 'connected' } });
       } catch (err) {
         if (ack) ack({ ok: false, error: err.message });
       }
@@ -301,12 +328,17 @@ export function initSocketServer(httpServer) {
         participant.isScreenSharing = sharing;
         await participant.save();
 
+        const connId =
+          payload.connectionId || socket.data.connectionId || socket.handshake.auth?.tabSessionId || socket.id;
+
         if (sharing) {
           meeting.screenSharePolicy.activeSharerIdentity = participant.participantIdentity;
+          meeting.screenSharePolicy.activeSharerConnectionId = connId;
         } else if (
           meeting.screenSharePolicy.activeSharerIdentity === participant.participantIdentity
         ) {
           meeting.screenSharePolicy.activeSharerIdentity = '';
+          meeting.screenSharePolicy.activeSharerConnectionId = '';
         }
         await meeting.save();
 
@@ -513,8 +545,11 @@ export function initSocketServer(httpServer) {
       }
     });
 
-    socket.on('disconnect', () => {
+    socket.on('disconnect', async () => {
       logger.debug({ socketId: socket.id }, 'Socket disconnected');
+      await handleSocketDisconnected(io, socket).catch((err) => {
+        logger.debug({ err, socketId: socket.id }, 'Socket disconnect presence cleanup error');
+      });
     });
   });
 

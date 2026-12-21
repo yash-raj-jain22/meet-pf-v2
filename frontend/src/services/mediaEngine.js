@@ -2,12 +2,22 @@ import {
   Track,
   VideoPresets,
   VideoQuality,
+  createLocalAudioTrack,
+  createLocalVideoTrack,
   supportsAudioOutputSelection,
 } from 'livekit-client';
 import {
   BackgroundProcessor,
   supportsBackgroundProcessors,
 } from '@livekit/track-processors';
+import {
+  buildSafeAudioCaptureOptions,
+  buildVideoFallbackChain,
+  classifyMediaError,
+  getBrowserMediaCapabilities,
+  inspectDevicesWithSelection,
+  inspectTrackSettingsAndCapabilities,
+} from '@/services/deviceDiagnosticsService';
 
 export const VIDEO_QUALITY_PRESETS = {
   auto: {
@@ -116,6 +126,9 @@ export function createMicLevelMonitor(stream, onLevel) {
   if (!AudioCtx) return () => {};
 
   const ctx = new AudioCtx();
+  if (ctx.state === 'suspended') {
+    ctx.resume().catch(() => {});
+  }
   const source = ctx.createMediaStreamSource(stream);
   const analyser = ctx.createAnalyser();
   analyser.fftSize = 256;
@@ -155,8 +168,15 @@ export async function playSpeakerTestTone(sinkId = '') {
   if (!AudioCtx) throw new Error('Web Audio API unsupported in this browser');
 
   const ctx = new AudioCtx();
+  if (ctx.state === 'suspended') {
+    await ctx.resume().catch(() => {});
+  }
   if (sinkId && typeof ctx.setSinkId === 'function') {
-    await ctx.setSinkId(sinkId);
+    try {
+      await ctx.setSinkId(sinkId);
+    } catch {
+      // Fall back to default audio output if the selected speaker was unplugged
+    }
   }
 
   const now = ctx.currentTime;
@@ -181,8 +201,6 @@ export async function playSpeakerTestTone(sinkId = '') {
   }, 1200);
 }
 
-let sharedBgProcessor = null;
-
 export async function applyVideoBackgroundEffect(localVideoTrack, effect, virtualBgId) {
   if (!localVideoTrack) return { supported: false };
   if (!supportsBackgroundProcessors()) {
@@ -190,12 +208,12 @@ export async function applyVideoBackgroundEffect(localVideoTrack, effect, virtua
   }
 
   const bgItem = VIRTUAL_BACKGROUNDS.find((b) => b.id === virtualBgId) || VIRTUAL_BACKGROUNDS[0];
+  const existingProc = localVideoTrack.getProcessor?.();
 
   if (effect === 'none') {
-    if (localVideoTrack.getProcessor()) {
-      await localVideoTrack.stopProcessor();
+    if (existingProc) {
+      await localVideoTrack.stopProcessor().catch(() => {});
     }
-    sharedBgProcessor = null;
     return { supported: true, active: 'none' };
   }
 
@@ -204,56 +222,41 @@ export async function applyVideoBackgroundEffect(localVideoTrack, effect, virtua
       ? { mode: 'background-blur', blurRadius: 12 }
       : { mode: 'virtual-background', imagePath: bgItem.url };
 
-  if (!localVideoTrack.getProcessor() || !sharedBgProcessor) {
-    sharedBgProcessor = BackgroundProcessor({
-      ...targetOptions,
-      maskBlending: 'alpha',
-    });
-    await localVideoTrack.setProcessor(sharedBgProcessor);
-  } else {
-    await sharedBgProcessor.switchTo(targetOptions);
+  if (existingProc && typeof existingProc.switchTo === 'function') {
+    try {
+      await existingProc.switchTo(targetOptions);
+      return { supported: true, active: effect };
+    } catch {
+      await localVideoTrack.stopProcessor().catch(() => {});
+    }
   }
 
+  const freshProcessor = BackgroundProcessor({
+    ...targetOptions,
+    maskBlending: 'alpha',
+  });
+  await localVideoTrack.setProcessor(freshProcessor);
   return { supported: true, active: effect };
 }
 
-export async function applyLocalVideoQuality(room, prefs) {
-  if (!room?.localParticipant) return null;
-  if (prefs.preferredCamId) {
-    try {
-      await room.switchActiveDevice('videoinput', prefs.preferredCamId);
-    } catch {
-      // Fallback to track.restartTrack below
-    }
-  }
-  const pub = room.localParticipant.getTrackPublication(Track.Source.Camera);
-  const track = pub?.videoTrack;
-  if (!track) return null;
-
+function resolveTargetQuality(prefs = {}) {
   const presetCfg = VIDEO_QUALITY_PRESETS[prefs.videoQuality] || VIDEO_QUALITY_PRESETS.auto;
   const effectiveFps = prefs.bandwidthSaver
     ? Math.min(15, prefs.frameRate || presetCfg.maxFramerate)
     : prefs.frameRate || presetCfg.maxFramerate;
-
   const targetWidth = prefs.bandwidthSaver
     ? Math.min(640, presetCfg.preset.width)
     : presetCfg.preset.width;
   const targetHeight = prefs.bandwidthSaver
     ? Math.min(360, presetCfg.preset.height)
     : presetCfg.preset.height;
+  return { presetCfg, effectiveFps, targetWidth, targetHeight };
+}
 
-  await track.restartTrack({
-    deviceId: prefs.preferredCamId || undefined,
-    resolution: {
-      width: targetWidth,
-      height: targetHeight,
-      frameRate: effectiveFps,
-    },
-  });
-
-  // Apply real RTCRtpSender encoding & degradationPreference constraints
-  const sender = track.sender;
-  if (sender && typeof sender.getParameters === 'function') {
+async function applySenderEncodingConstraints(track, prefs, presetCfg, effectiveFps) {
+  const sender = track?.sender;
+  if (!sender || typeof sender.getParameters !== 'function') return;
+  try {
     const params = sender.getParameters();
     params.degradationPreference =
       prefs.optimizationMode === 'prefer_quality'
@@ -266,60 +269,317 @@ export async function applyLocalVideoQuality(room, prefs) {
       const capBitrate = prefs.bandwidthSaver
         ? Math.min(300_000, presetCfg.maxBitrate)
         : presetCfg.maxBitrate;
-      // Update highest encoding layer or single encoding
       const top = params.encodings[params.encodings.length - 1];
       top.maxBitrate = capBitrate;
       top.maxFramerate = effectiveFps;
     }
+    await sender.setParameters(params);
+  } catch {
+    // Some browsers restrict changing parameters on simulcast layers dynamically
+  }
+}
+
+export async function resolveAvailableDeviceId(preferredId, kind = 'audioinput') {
+  if (!preferredId) return { deviceId: '', missingPreferred: false };
+  const devInfo = await inspectDevicesWithSelection({
+    preferredMicId: kind === 'audioinput' ? preferredId : '',
+    preferredCamId: kind === 'videoinput' ? preferredId : '',
+  });
+  const list = kind === 'audioinput' ? devInfo.microphones : devInfo.cameras;
+  const exists = list.some((d) => d.deviceId === preferredId);
+  return {
+    deviceId: exists ? preferredId : '',
+    missingPreferred: Boolean(preferredId && !exists),
+  };
+}
+
+export async function createPreJoinAudioTrackSafe(prefs = {}) {
+  const { deviceId, missingPreferred } = await resolveAvailableDeviceId(
+    prefs.preferredMicId,
+    'audioinput'
+  );
+  const attempts = [
+    buildSafeAudioCaptureOptions(prefs, { deviceId: deviceId || undefined }),
+    ...(deviceId ? [buildSafeAudioCaptureOptions(prefs, { deviceId: undefined })] : []),
+    {},
+  ];
+
+  let lastErr = null;
+  for (let i = 0; i < attempts.length; i += 1) {
     try {
-      await sender.setParameters(params);
-    } catch {
-      // Some browsers restrict changing parameters on simulcast layers dynamically
+      const track = await createLocalAudioTrack(attempts[i]);
+      return {
+        track,
+        fallbackUsed: i > 0 || missingPreferred,
+        missingPreferred,
+      };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr;
+}
+
+export async function createPreJoinVideoTrackSafe(prefs = {}) {
+  const { deviceId, missingPreferred } = await resolveAvailableDeviceId(
+    prefs.preferredCamId,
+    'videoinput'
+  );
+  const { effectiveFps, targetWidth, targetHeight } = resolveTargetQuality(prefs);
+  const chain = buildVideoFallbackChain(
+    { width: targetWidth, height: targetHeight, frameRate: effectiveFps },
+    effectiveFps,
+    { deviceId: deviceId || undefined }
+  );
+
+  let lastErr = null;
+  for (let i = 0; i < chain.length; i += 1) {
+    try {
+      const track = await createLocalVideoTrack(chain[i]);
+      const actual = inspectTrackSettingsAndCapabilities(track.mediaStreamTrack);
+      return {
+        track,
+        actual,
+        fallbackUsed: i > 0 || missingPreferred,
+        missingPreferred,
+      };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr;
+}
+
+export async function applyLocalVideoQuality(room, prefs, { deviceIdOverride } = {}) {
+  if (!room?.localParticipant) return null;
+  const pub = room.localParticipant.getTrackPublication(Track.Source.Camera);
+  const track = pub?.videoTrack;
+  if (!track) return null;
+
+  const { deviceId, missingPreferred } = await resolveAvailableDeviceId(
+    deviceIdOverride !== undefined ? deviceIdOverride : prefs.preferredCamId,
+    'videoinput'
+  );
+  const { presetCfg, effectiveFps, targetWidth, targetHeight } = resolveTargetQuality(prefs);
+  const chain = buildVideoFallbackChain(
+    { width: targetWidth, height: targetHeight, frameRate: effectiveFps },
+    effectiveFps,
+    { deviceId: deviceId || undefined }
+  );
+
+  let lastErr = null;
+  let restarted = false;
+  let usedIndex = 0;
+  for (let i = 0; i < chain.length; i += 1) {
+    try {
+      await track.restartTrack(chain[i]);
+      restarted = true;
+      usedIndex = i;
+      break;
+    } catch (err) {
+      lastErr = err;
     }
   }
 
-  return { targetWidth, targetHeight, effectiveFps };
+  if (!restarted) {
+    throw lastErr || new Error('Camera could not be reconfigured');
+  }
+
+  await applySenderEncodingConstraints(track, prefs, presetCfg, effectiveFps);
+  const actual = inspectTrackSettingsAndCapabilities(track.mediaStreamTrack);
+
+  return {
+    targetWidth,
+    targetHeight,
+    effectiveFps,
+    actual,
+    fallbackUsed: usedIndex > 0 || missingPreferred,
+    missingPreferred,
+  };
+}
+
+export async function enableLocalCameraSafe(room, prefs = {}, { deviceIdOverride } = {}) {
+  if (!room?.localParticipant) {
+    throw new Error('Meeting media room not connected');
+  }
+  const { deviceId, missingPreferred } = await resolveAvailableDeviceId(
+    deviceIdOverride !== undefined ? deviceIdOverride : prefs.preferredCamId,
+    'videoinput'
+  );
+  const { presetCfg, effectiveFps, targetWidth, targetHeight } = resolveTargetQuality(prefs);
+  const existingPub = room.localParticipant.getTrackPublication(Track.Source.Camera);
+
+  if (
+    existingPub?.videoTrack &&
+    existingPub.videoTrack.mediaStreamTrack?.readyState === 'live'
+  ) {
+    if (existingPub.isMuted) {
+      await room.localParticipant.setCameraEnabled(true);
+    }
+    const res = await applyLocalVideoQuality(room, prefs, { deviceIdOverride: deviceId });
+    return {
+      publication: room.localParticipant.getTrackPublication(Track.Source.Camera),
+      ...res,
+      missingPreferred: missingPreferred || res?.missingPreferred,
+    };
+  }
+
+  const chain = buildVideoFallbackChain(
+    { width: targetWidth, height: targetHeight, frameRate: effectiveFps },
+    effectiveFps,
+    { deviceId: deviceId || undefined }
+  );
+
+  let lastErr = null;
+  let enabled = false;
+  let usedIndex = 0;
+  for (let i = 0; i < chain.length; i += 1) {
+    try {
+      const pub = await room.localParticipant.setCameraEnabled(true, chain[i]);
+      const checkPub = pub || room.localParticipant.getTrackPublication(Track.Source.Camera);
+      if (!checkPub || !checkPub.track || checkPub.isMuted) {
+        throw new Error('Camera track failed to publish');
+      }
+      enabled = true;
+      usedIndex = i;
+      break;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  if (!enabled) {
+    throw lastErr || room.localParticipant.lastCameraError || new Error('Unable to enable camera');
+  }
+
+  const finalPub = room.localParticipant.getTrackPublication(Track.Source.Camera);
+  if (finalPub?.videoTrack) {
+    await applySenderEncodingConstraints(finalPub.videoTrack, prefs, presetCfg, effectiveFps);
+  }
+  const actual = inspectTrackSettingsAndCapabilities(finalPub?.videoTrack?.mediaStreamTrack);
+  return {
+    publication: finalPub,
+    actual,
+    fallbackUsed: usedIndex > 0 || missingPreferred,
+    missingPreferred,
+  };
 }
 
 export function applyRemoteQualityPreferences(room, prefs) {
   if (!room) return;
   const presetCfg = VIDEO_QUALITY_PRESETS[prefs.videoQuality] || VIDEO_QUALITY_PRESETS.auto;
-  const targetQuality = prefs.bandwidthSaver ? VideoQuality.LOW : presetCfg.remoteQuality;
+  const explicitOverride = Boolean(prefs.bandwidthSaver || (prefs.videoQuality && prefs.videoQuality !== 'auto'));
+  if (!explicitOverride) return;
 
+  const targetQuality = prefs.bandwidthSaver ? VideoQuality.LOW : presetCfg.remoteQuality;
   for (const participant of room.remoteParticipants.values()) {
     const camPub = participant.getTrackPublication(Track.Source.Camera);
-    if (camPub) {
-      camPub.setVideoQuality(targetQuality);
+    if (camPub && typeof camPub.setVideoQuality === 'function') {
+      try {
+        camPub.setVideoQuality(targetQuality);
+      } catch {
+        // ignore if simulcast layers aren't exposed yet
+      }
     }
   }
 }
 
-export async function applyLocalAudioSettings(room, prefs) {
-  if (!room?.localParticipant) return;
-  if (prefs.preferredMicId) {
-    try {
-      await room.switchActiveDevice('audioinput', prefs.preferredMicId);
-    } catch {
-      // Fallback to restartTrack
-    }
-  }
+export async function applyLocalAudioSettings(room, prefs, { deviceIdOverride } = {}) {
+  if (!room?.localParticipant) return null;
+  const { deviceId, missingPreferred } = await resolveAvailableDeviceId(
+    deviceIdOverride !== undefined ? deviceIdOverride : prefs.preferredMicId,
+    'audioinput'
+  );
+
   const pub = room.localParticipant.getTrackPublication(Track.Source.Microphone);
   const track = pub?.audioTrack;
   if (track) {
-    await track.restartTrack({
-      deviceId: prefs.preferredMicId || undefined,
-      noiseSuppression: prefs.originalSound ? false : prefs.noiseSuppression,
-      echoCancellation: prefs.originalSound ? false : prefs.echoCancellation,
-      autoGainControl: prefs.originalSound ? false : prefs.autoGainControl,
-    });
+    const attempts = [
+      buildSafeAudioCaptureOptions(prefs, { deviceId: deviceId || undefined }),
+      ...(deviceId ? [buildSafeAudioCaptureOptions(prefs, { deviceId: undefined })] : []),
+    ];
+    let lastErr = null;
+    let ok = false;
+    for (const opts of attempts) {
+      try {
+        await track.restartTrack(opts);
+        ok = true;
+        break;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    if (!ok) {
+      throw lastErr || new Error('Unable to apply microphone settings');
+    }
   }
-  if (prefs.preferredSpeakerId && supportsAudioOutputSelection()) {
+
+  if (prefs.preferredSpeakerId && getBrowserMediaCapabilities().sinkIdSupported && supportsAudioOutputSelection()) {
     try {
       await room.switchActiveDevice('audiooutput', prefs.preferredSpeakerId);
     } catch {
-      // ignore if output switching rejected
+      // ignore if output device was removed
     }
   }
+
+  return { missingPreferred };
+}
+
+export async function enableLocalMicrophoneSafe(room, prefs = {}, { deviceIdOverride } = {}) {
+  if (!room?.localParticipant) {
+    throw new Error('Meeting media room not connected');
+  }
+  const { deviceId, missingPreferred } = await resolveAvailableDeviceId(
+    deviceIdOverride !== undefined ? deviceIdOverride : prefs.preferredMicId,
+    'audioinput'
+  );
+
+  const existingPub = room.localParticipant.getTrackPublication(Track.Source.Microphone);
+  if (
+    existingPub?.audioTrack &&
+    existingPub.audioTrack.mediaStreamTrack?.readyState === 'live'
+  ) {
+    if (existingPub.isMuted) {
+      await room.localParticipant.setMicrophoneEnabled(true);
+    }
+    await applyLocalAudioSettings(room, prefs, { deviceIdOverride: deviceId });
+  } else {
+    const attempts = [
+      buildSafeAudioCaptureOptions(prefs, { deviceId: deviceId || undefined }),
+      ...(deviceId ? [buildSafeAudioCaptureOptions(prefs, { deviceId: undefined })] : []),
+      {},
+    ];
+    let lastErr = null;
+    let published = false;
+    for (const opts of attempts) {
+      try {
+        const pub = await room.localParticipant.setMicrophoneEnabled(true, opts);
+        const checkPub = pub || room.localParticipant.getTrackPublication(Track.Source.Microphone);
+        if (!checkPub || !checkPub.track || checkPub.isMuted) {
+          throw new Error('Microphone track could not be published');
+        }
+        published = true;
+        break;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    if (!published) {
+      throw lastErr || room.localParticipant.lastMicrophoneError || new Error('Unable to enable microphone');
+    }
+  }
+
+  if (prefs.preferredSpeakerId && getBrowserMediaCapabilities().sinkIdSupported && supportsAudioOutputSelection()) {
+    await room.switchActiveDevice('audiooutput', prefs.preferredSpeakerId).catch(() => {});
+  }
+
+  const finalPub = room.localParticipant.getTrackPublication(Track.Source.Microphone);
+  if (!finalPub || !finalPub.track || finalPub.track.mediaStreamTrack?.readyState !== 'live') {
+    throw Object.assign(new Error('Microphone captured locally, but publishing to the room failed.'), {
+      classified: classifyMediaError(new Error('publish failed'), 'audio'),
+    });
+  }
+  return { publication: finalPub, missingPreferred };
 }
 
 export async function readVideoDiagnostics(room) {
@@ -371,4 +631,96 @@ export async function readVideoDiagnostics(room) {
   }
 
   return senderStats;
+}
+
+export function readTabMediaIntent(meetingCode, fallbackPrefs = {}) {
+  const normalizedCode = String(meetingCode || '').toLowerCase();
+  if (normalizedCode) {
+    try {
+      const raw = sessionStorage.getItem(`meridian_tab_media_${normalizedCode}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return {
+          micMuted: typeof parsed.micMuted === 'boolean' ? parsed.micMuted : Boolean(fallbackPrefs.micMuted),
+          camOff: typeof parsed.camOff === 'boolean' ? parsed.camOff : Boolean(fallbackPrefs.camOff),
+        };
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return {
+    micMuted: Boolean(fallbackPrefs.micMuted),
+    camOff: Boolean(fallbackPrefs.camOff),
+  };
+}
+
+export function writeTabMediaIntent(meetingCode, patch = {}) {
+  const normalizedCode = String(meetingCode || '').toLowerCase();
+  if (!normalizedCode) return;
+  try {
+    const prev = readTabMediaIntent(normalizedCode, {});
+    const next = {
+      ...prev,
+      ...(patch.micMuted !== undefined ? { micMuted: Boolean(patch.micMuted) } : {}),
+      ...(patch.camOff !== undefined ? { camOff: Boolean(patch.camOff) } : {}),
+    };
+    sessionStorage.setItem(`meridian_tab_media_${normalizedCode}`, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/**
+ * Computes authoritative local media status strictly from LiveKit local publications.
+ */
+export function readLocalMediaTruth(room) {
+  const lp = room?.localParticipant;
+  if (!lp) {
+    return {
+      connected: false,
+      hasMicTrack: false,
+      hasCamTrack: false,
+      hasScreenTrack: false,
+      micMuted: true,
+      camOff: true,
+      screenSharing: false,
+      micPub: null,
+      camPub: null,
+      screenPub: null,
+    };
+  }
+
+  const micPub = lp.getTrackPublication(Track.Source.Microphone) || null;
+  const camPub = lp.getTrackPublication(Track.Source.Camera) || null;
+  const screenPub = lp.getTrackPublication(Track.Source.ScreenShare) || null;
+
+  const micLive = Boolean(
+    micPub?.track &&
+      !micPub.isMuted &&
+      micPub.track.mediaStreamTrack?.readyState === 'live'
+  );
+  const camLive = Boolean(
+    camPub?.track &&
+      !camPub.isMuted &&
+      camPub.track.mediaStreamTrack?.readyState === 'live'
+  );
+  const screenLive = Boolean(
+    screenPub?.track &&
+      !screenPub.isMuted &&
+      screenPub.track.mediaStreamTrack?.readyState === 'live'
+  );
+
+  return {
+    connected: true,
+    hasMicTrack: Boolean(micPub?.track && micPub.track.mediaStreamTrack?.readyState === 'live'),
+    hasCamTrack: Boolean(camPub?.track && camPub.track.mediaStreamTrack?.readyState === 'live'),
+    hasScreenTrack: screenLive,
+    micMuted: !micLive,
+    camOff: !camLive,
+    screenSharing: screenLive,
+    micPub,
+    camPub,
+    screenPub,
+  };
 }

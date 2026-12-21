@@ -130,6 +130,7 @@ const meetingSchema = new mongoose.Schema(
       },
       allowedSharerIdentities: { type: [String], default: [] },
       activeSharerIdentity: { type: String, default: '' },
+      activeSharerConnectionId: { type: String, default: '' },
     },
     chatPolicy: {
       enabled: { type: Boolean, default: true },
@@ -148,7 +149,7 @@ const meetingSchema = new mongoose.Schema(
     },
     recordingState: {
       type: String,
-      enum: ['idle', 'recording', 'paused', 'processing'],
+      enum: ['idle', 'starting', 'recording', 'paused', 'stopping', 'processing'],
       default: 'idle',
     },
     recordingPolicy: {
@@ -183,6 +184,20 @@ const meetingSchema = new mongoose.Schema(
       type: [mongoose.Schema.Types.ObjectId],
       default: [],
     },
+    hostDisconnectedAt: {
+      type: Date,
+      default: null,
+    },
+    hostReconnectGraceUntil: {
+      type: Date,
+      default: null,
+      index: true,
+    },
+    lastActivityAt: {
+      type: Date,
+      default: Date.now,
+      index: true,
+    },
     startedAt: {
       type: Date,
       default: null,
@@ -201,5 +216,6 @@ const meetingSchema = new mongoose.Schema(
 
 meetingSchema.index({ hostId: 1, createdAt: -1 });
 meetingSchema.index({ status: 1, updatedAt: -1 });
+meetingSchema.index({ status: 1, hostReconnectGraceUntil: 1 });
 
 export const Meeting = mongoose.model('Meeting', meetingSchema);

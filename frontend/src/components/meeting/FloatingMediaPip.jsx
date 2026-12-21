@@ -78,9 +78,10 @@ export function FloatingMediaPip({
 
   useEffect(() => {
     const el = videoElRef.current;
-    if (!el || !activeTrack) return undefined;
+    if (!el || !activeTrack || state.minimized) return undefined;
 
     activeTrack.attach(el);
+    el.play().catch(() => {});
     const updateDims = () => {
       const settings = activeTrack.mediaStreamTrack?.getSettings?.() || {};
       const w = el.videoWidth || settings.width || 16;
@@ -95,7 +96,7 @@ export function FloatingMediaPip({
       el.removeEventListener('resize', updateDims);
       activeTrack.detach(el);
     };
-  }, [activeTrack]);
+  }, [activeTrack, activeTrack?.mediaStreamTrack?.id, state.minimized]);
 
   // Re-clamp custom coordinates if viewport resizes
   useEffect(() => {

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
-import { VideoQuality } from 'livekit-client';
+import { Track, TrackEvent, VideoQuality } from 'livekit-client';
 import {
   Crown,
   Hand,
@@ -63,6 +63,7 @@ export function VideoTile({
   isModerator = false,
   compact = false,
   onDimensionsDetected = null,
+  onAudioPlaybackBlocked = null,
   onTogglePin,
   onMuteParticipant,
   onToggleCanSpeak,
@@ -73,6 +74,7 @@ export function VideoTile({
   const tileRef = useRef(null);
   const videoRef = useRef(null);
   const audioRef = useRef(null);
+  const recoveryAttemptsRef = useRef(0);
 
   const [sourceDims, setSourceDims] = useState({
     width: 16,
@@ -81,8 +83,16 @@ export function VideoTile({
     orientation: 'landscape',
   });
   const [boxSize, setBoxSize] = useState({ width: 0, height: 0 });
+  const [videoHealth, setVideoHealth] = useState('idle'); // idle | healthy | paused_adaptive | stalled | failed
 
-  // Measure rendered container dimensions for responsive fitting & adaptive stream quality
+  const rawVideoMediaTrackId = videoTrack?.mediaStreamTrack?.id || '';
+  const trackStreamAlive = Boolean(
+    videoTrack && videoTrack.mediaStreamTrack?.readyState !== 'ended'
+  );
+  const remoteTrackMuted = isSelf ? false : Boolean(videoPublication?.isMuted);
+  const showVideo = Boolean(trackStreamAlive && !remoteTrackMuted && !participant.isCameraOff);
+
+  // Measure rendered container dimensions for responsive fitting
   useEffect(() => {
     const node = tileRef.current;
     if (!node || typeof ResizeObserver === 'undefined') return undefined;
@@ -99,11 +109,29 @@ export function VideoTile({
     return () => observer.disconnect();
   }, []);
 
-  // Attach LiveKit video track & inspect true source dimensions (width/height/orientation)
+  // Attach LiveKit video track reactively to DOM mount (`showVideo`), underlying track replacement, or mute recovery
   useEffect(() => {
     const el = videoRef.current;
-    if (!el || !videoTrack) return undefined;
+    if (!el || !videoTrack || !showVideo) {
+      setVideoHealth(participant.isCameraOff || remoteTrackMuted ? 'off' : 'idle');
+      return undefined;
+    }
+
+    recoveryAttemptsRef.current = 0;
+
+    if (!isSelf && videoPublication) {
+      if (videoPublication.isSubscribed === false && typeof videoPublication.setSubscribed === 'function') {
+        videoPublication.setSubscribed(true);
+      }
+      if (videoPublication.isEnabled === false && typeof videoPublication.setEnabled === 'function') {
+        videoPublication.setEnabled(true);
+      }
+    }
+
+    el.muted = true;
+    el.playsInline = true;
     videoTrack.attach(el);
+    el.play().catch(() => {});
 
     const readDims = () => {
       const settings = videoTrack.mediaStreamTrack?.getSettings?.() || {};
@@ -115,53 +143,145 @@ export function VideoTile({
         setSourceDims(next);
         onDimensionsDetected?.(participant.participantIdentity, next);
       }
+      if (el.videoWidth > 0 && el.readyState >= 2) {
+        recoveryAttemptsRef.current = 0;
+        setVideoHealth('healthy');
+      }
+    };
+
+    const handleResumePlayback = () => {
+      if (videoTrack && el) {
+        if (!el.srcObject) videoTrack.attach(el);
+        el.play().catch(() => {});
+      }
+      readDims();
     };
 
     readDims();
     el.addEventListener('loadedmetadata', readDims);
+    el.addEventListener('playing', readDims);
     el.addEventListener('resize', readDims);
+
+    const msTrack = videoTrack.mediaStreamTrack;
+    msTrack?.addEventListener?.('unmute', handleResumePlayback);
+    videoTrack.on?.(TrackEvent.Restarted, handleResumePlayback);
+    videoTrack.on?.(TrackEvent.UpstreamResumed, handleResumePlayback);
+
     return () => {
       el.removeEventListener('loadedmetadata', readDims);
+      el.removeEventListener('playing', readDims);
       el.removeEventListener('resize', readDims);
+      msTrack?.removeEventListener?.('unmute', handleResumePlayback);
+      videoTrack.off?.(TrackEvent.Restarted, handleResumePlayback);
+      videoTrack.off?.(TrackEvent.UpstreamResumed, handleResumePlayback);
       videoTrack.detach(el);
     };
-  }, [videoTrack, participant.participantIdentity, onDimensionsDetected]);
+  }, [
+    videoTrack,
+    rawVideoMediaTrackId,
+    showVideo,
+    isSelf,
+    participant.participantIdentity,
+    participant.isCameraOff,
+    remoteTrackMuted,
+    videoPublication,
+    onDimensionsDetected,
+  ]);
 
-  // Attach audio output for remote participants
+  // Remote video delivery watchdog: detects silent black/frozen frames & safely recovers without disrupting room
+  useEffect(() => {
+    if (isSelf || !showVideo || !videoTrack) return undefined;
+
+    const timer = setInterval(() => {
+      const el = videoRef.current;
+      if (!el || typeof document === 'undefined' || document.hidden) return;
+
+      if (videoTrack.streamState === Track.StreamState.Paused) {
+        setVideoHealth('paused_adaptive');
+        if (videoPublication?.isEnabled === false) {
+          videoPublication.setEnabled?.(true);
+        }
+        return;
+      }
+
+      const healthy = Boolean(el.srcObject && el.videoWidth > 0 && el.readyState >= 2 && !el.paused);
+      if (healthy) {
+        recoveryAttemptsRef.current = 0;
+        setVideoHealth('healthy');
+        return;
+      }
+
+      if (recoveryAttemptsRef.current >= 3) {
+        setVideoHealth('failed');
+        return;
+      }
+
+      recoveryAttemptsRef.current += 1;
+      setVideoHealth('stalled');
+      console.warn('[Meridian Media] Remote video stall detected; reattaching track', {
+        participantIdentity: participant.participantIdentity,
+        trackSid: videoPublication?.trackSid,
+        streamState: videoTrack.streamState,
+        paused: el.paused,
+        readyState: el.readyState,
+        videoWidth: el.videoWidth,
+        hasSrcObject: Boolean(el.srcObject),
+        attempt: recoveryAttemptsRef.current,
+      });
+
+      if (videoPublication?.isEnabled === false) {
+        videoPublication.setEnabled?.(true);
+      }
+      videoTrack.detach(el);
+      videoTrack.attach(el);
+      el.play().catch(() => {});
+    }, 2500);
+
+    return () => clearInterval(timer);
+  }, [isSelf, showVideo, videoTrack, videoPublication, participant.participantIdentity]);
+
+  // Attach audio output for remote participants + handle browser autoplay blocks
   useEffect(() => {
     const el = audioRef.current;
     if (!el || !audioTrack || isSelf) return undefined;
+    el.muted = false;
+    el.volume = 1;
     audioTrack.attach(el);
     if (speakerId && typeof el.setSinkId === 'function') {
       el.setSinkId(speakerId).catch(() => {});
     }
+    const playPromise = el.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch((err) => {
+        if (err?.name === 'NotAllowedError') {
+          onAudioPlaybackBlocked?.();
+        }
+      });
+    }
     return () => {
       audioTrack.detach(el);
     };
-  }, [audioTrack, isSelf, speakerId]);
+  }, [audioTrack, audioTrack?.mediaStreamTrack?.id, isSelf, speakerId, onAudioPlaybackBlocked]);
 
-  // Tile-aware LiveKit adaptive remote quality subscription (does not alter publisher tracks)
+  // Apply explicit remote quality overrides ONLY when fixed preset or bandwidth saver requested;
+  // otherwise let LiveKit adaptiveStream choose layers naturally without fighting ResizeObserver.
   useEffect(() => {
     if (isSelf || !videoPublication || typeof videoPublication.setVideoQuality !== 'function') {
       return;
     }
-    const presetCfg = VIDEO_QUALITY_PRESETS[videoQualityPref] || VIDEO_QUALITY_PRESETS.auto;
-    let targetQuality = presetCfg.remoteQuality;
-
-    if (bandwidthSaver || (boxSize.width > 0 && boxSize.width < 270)) {
-      targetQuality = VideoQuality.LOW;
-    } else if (boxSize.width >= 270 && boxSize.width < 600 && targetQuality === VideoQuality.HIGH) {
-      targetQuality = VideoQuality.MEDIUM;
+    if (videoQualityPref === 'auto' && !bandwidthSaver) {
+      return;
     }
+    const presetCfg = VIDEO_QUALITY_PRESETS[videoQualityPref] || VIDEO_QUALITY_PRESETS.auto;
+    const targetQuality = bandwidthSaver ? VideoQuality.LOW : presetCfg.remoteQuality;
 
     try {
       videoPublication.setVideoQuality(targetQuality);
     } catch {
       // ignore if subscription doesn't expose simulcast layers yet
     }
-  }, [isSelf, videoPublication, boxSize.width, videoQualityPref, bandwidthSaver]);
+  }, [isSelf, videoPublication, videoQualityPref, bandwidthSaver]);
 
-  const showVideo = Boolean(videoTrack && !participant.isCameraOff);
   const isHost = participant.role === 'host';
   const isCoHost = participant.role === 'cohost';
 
@@ -248,6 +368,21 @@ export function VideoTile({
             <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-primary)] px-2.5 py-1 text-[11px] font-medium text-white shadow-sm">
               <ScreenShare className="h-3 w-3" />
               {!compact && 'Presenting'}
+            </span>
+          )}
+          {(participant.presenceState === 'reconnecting' ||
+            participant.presenceState === 'disconnected') && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/90 px-2.5 py-1 text-[11px] font-medium text-white shadow-sm">
+              {!compact ? 'Reconnecting...' : '...'}
+            </span>
+          )}
+          {!isSelf && showVideo && (videoHealth === 'stalled' || videoHealth === 'paused_adaptive' || videoHealth === 'failed') && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-black/75 px-2.5 py-1 text-[11px] font-medium text-amber-300 shadow-sm">
+              {videoHealth === 'failed'
+                ? 'Video unavailable'
+                : videoHealth === 'paused_adaptive'
+                  ? 'Low bandwidth pause'
+                  : 'Recovering video...'}
             </span>
           )}
         </div>

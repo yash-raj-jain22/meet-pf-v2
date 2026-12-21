@@ -1,4 +1,9 @@
+import { Meeting, MeetingParticipant } from '../../database/models/index.js';
+import { verifyMeetingSessionToken } from '../../services/tokenService.js';
+import { handleBeaconLeave, recordHeartbeat } from '../../services/presenceService.js';
+import { ApiError } from '../../utils/ApiError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
+import { normalizeMeetingCode } from '../../utils/meetingCode.js';
 import * as meetingsService from './meetings.service.js';
 
 export const createMeeting = asyncHandler(async (req, res) => {
@@ -31,6 +36,73 @@ export const refreshMeetingToken = asyncHandler(async (req, res) => {
 export const leaveMeeting = asyncHandler(async (req, res) => {
   await meetingsService.leaveMeeting(req.meeting, req.participant);
   res.json({ ok: true, data: { left: true } });
+});
+
+export const heartbeat = asyncHandler(async (req, res) => {
+  const updated = await recordHeartbeat(req.meeting, req.participant, {
+    connectionQuality: req.body?.connectionQuality,
+  });
+  res.json({ ok: true, data: { presenceState: updated?.presenceState || 'connected' } });
+});
+
+export const beaconLeave = asyncHandler(async (req, res) => {
+  let payload = {};
+  if (typeof req.body === 'string' && req.body.trim()) {
+    try {
+      payload = JSON.parse(req.body);
+    } catch {
+      payload = {};
+    }
+  } else if (req.body && typeof req.body === 'object') {
+    payload = req.body;
+  }
+
+  const code = normalizeMeetingCode(req.params.code);
+  const meeting = await Meeting.findOne({ meetingCode: code });
+  if (!meeting) {
+    throw ApiError.notFound('Meeting not found', 'MEETING_NOT_FOUND');
+  }
+
+  const rawToken =
+    (typeof payload.meetingToken === 'string' && payload.meetingToken.trim()) ||
+    req.headers['x-meeting-token'] ||
+    (typeof req.query?.meetingToken === 'string' && req.query.meetingToken.trim()) ||
+    null;
+
+  let participant = null;
+  if (rawToken) {
+    let decoded;
+    try {
+      decoded = verifyMeetingSessionToken(rawToken);
+    } catch {
+      throw ApiError.unauthorized('Invalid meeting token', 'MEETING_TOKEN_INVALID');
+    }
+    if (String(decoded.meetingId) !== String(meeting._id)) {
+      throw ApiError.forbidden('Meeting token mismatch', 'MEETING_MISMATCH');
+    }
+    participant = await MeetingParticipant.findOne({
+      meetingId: meeting._id,
+      participantIdentity: decoded.participantIdentity,
+    });
+  } else if (req.user) {
+    participant = await MeetingParticipant.findOne({
+      meetingId: meeting._id,
+      userId: req.user._id,
+    }).sort({ updatedAt: -1 });
+  }
+
+  if (!participant) {
+    throw ApiError.unauthorized('Valid meeting session or user session required', 'UNAUTHORIZED');
+  }
+
+  const allowedReasons = new Set(['tab_closed', 'page_unload', 'offline', 'explicit_leave']);
+  const reason = allowedReasons.has(payload.reason) ? payload.reason : 'tab_closed';
+  const result = await handleBeaconLeave(meeting, participant, {
+    reason,
+    socketId: typeof payload.socketId === 'string' ? payload.socketId : '',
+    connectionId: typeof payload.connectionId === 'string' ? payload.connectionId : '',
+  });
+  res.json({ ok: true, data: result });
 });
 
 export const endMeeting = asyncHandler(async (req, res) => {

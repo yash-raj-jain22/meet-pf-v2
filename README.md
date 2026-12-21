@@ -40,5 +40,7 @@ npm run build:frontend
 
 ## Production Deployment
 - **Frontend (Vercel):** Root directory `frontend`, SPA rewrite via `frontend/vercel.json`, set `VITE_API_URL` and `VITE_SOCKET_URL` to your Render API domain.
-- **Backend + Separate Worker (Render):** Use `render.yaml` (`meridian-backend` web service + `meridian-worker` background worker running `npm run worker`).
+- **Backend + Separate Worker (Render):** Use `render.yaml` (`meridian-backend` web service + `meridian-worker` background worker running `npm run worker` with `RUN_EMBEDDED_WORKER=false` on the web service).
+  - **Shared Encryption Keys:** Both `meridian-backend` and `meridian-worker` MUST receive the exact same `GOOGLE_TOKEN_ENCRYPTION_KEY` (and `TOTP_ENCRYPTION_KEY`) so background Drive uploads can decrypt OAuth refresh tokens stored by the web service.
+  - **Server-side Egress Recordings:** Configure `EGRESS_S3_BUCKET`, `EGRESS_S3_REGION`, `EGRESS_S3_ACCESS_KEY`, `EGRESS_S3_SECRET_KEY` (and optional `EGRESS_S3_ENDPOINT`) plus LiveKit Cloud Webhook URL pointing to `https://<api-domain>/api/v1/webhooks/livekit`. LiveKit writes completed recordings to durable S3 intermediate storage before `meridian-worker` streams them to each user's Google Drive, ensuring recordings never rely on Render's ephemeral disk or the host keeping a browser tab open.
 - **Cloudinary Note:** Enable *"Allow delivery of PDF and ZIP files"* in Cloudinary Console → Settings → Security if sharing PDFs on free plans.

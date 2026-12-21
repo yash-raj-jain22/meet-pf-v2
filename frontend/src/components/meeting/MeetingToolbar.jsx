@@ -53,6 +53,9 @@ export function MeetingToolbar({
   room,
   meeting,
   self,
+  localMediaTruth = null,
+  mediaErrors = null,
+  audioPlaybackBlocked = false,
   isModerator,
   isPrimaryHost = false,
   isPresenting,
@@ -99,12 +102,12 @@ export function MeetingToolbar({
     return () => window.removeEventListener('keydown', onKey);
   }, [hostControlsOpen]);
 
-  const micMuted = self?.isMuted ?? prefs.micMuted;
-  const camOff = self?.isCameraOff ?? prefs.camOff;
+  const micMuted = localMediaTruth ? localMediaTruth.micMuted : (self?.isMuted ?? prefs.micMuted);
+  const camOff = localMediaTruth ? localMediaTruth.camOff : (self?.isCameraOff ?? prefs.camOff);
 
   const toolBtnClass = (active, danger = false) =>
     cn(
-      'flex h-11 w-11 items-center justify-center rounded-full border transition-all cursor-pointer focus-visible:outline-2',
+      'flex h-10 w-10 sm:h-11 sm:w-11 items-center justify-center rounded-full border transition-all cursor-pointer focus-visible:outline-2',
       danger
         ? 'border-transparent bg-[var(--danger)] text-white hover:bg-[var(--danger-hover)]'
         : active
@@ -114,7 +117,7 @@ export function MeetingToolbar({
 
   const panelBtnClass = (panelName) =>
     cn(
-      'relative flex h-10 w-10 items-center justify-center rounded-full transition-colors cursor-pointer',
+      'relative flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full transition-colors cursor-pointer',
       activePanel === panelName
         ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
         : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]'
@@ -122,7 +125,7 @@ export function MeetingToolbar({
 
   return (
     <TooltipProvider delayDuration={300}>
-      <footer className="z-30 flex h-[76px] shrink-0 items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-toolbar)] px-3 sm:px-5 backdrop-blur-md">
+      <footer className="z-30 flex h-[76px] max-w-full shrink-0 items-center justify-between gap-1.5 sm:gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-toolbar)] px-2.5 sm:px-5 backdrop-blur-md">
         {/* Left: Time / Quality quick badge on desktop */}
         <div className="hidden md:flex items-center gap-2 min-w-[140px]">
           <span className="text-xs font-medium text-[var(--text-secondary)]">
@@ -169,7 +172,7 @@ export function MeetingToolbar({
                 </button>
               </PopoverTrigger>
               <PopoverContent side="top" align="center" className="w-80">
-                <AudioSettingsPopover room={room} />
+                <AudioSettingsPopover room={room} audioError={mediaErrors?.audio} />
               </PopoverContent>
             </Popover>
           </div>
@@ -206,7 +209,7 @@ export function MeetingToolbar({
                 </button>
               </PopoverTrigger>
               <PopoverContent side="top" align="center" className="w-88">
-                <VideoQualityPopover room={room} />
+                <VideoQualityPopover room={room} videoError={mediaErrors?.video} />
               </PopoverContent>
             </Popover>
           </div>
@@ -229,7 +232,11 @@ export function MeetingToolbar({
           {/* Reactions */}
           <Popover>
             <PopoverTrigger asChild>
-              <button type="button" aria-label="Send reaction" className={toolBtnClass(false)}>
+              <button
+                type="button"
+                aria-label="Send reaction"
+                className={cn(toolBtnClass(false), 'hidden sm:flex')}
+              >
                 <Smile className="h-[18px] w-[18px]" />
               </button>
             </PopoverTrigger>
@@ -256,7 +263,7 @@ export function MeetingToolbar({
                 type="button"
                 aria-label="Raise hand"
                 onClick={onToggleHand}
-                className={toolBtnClass(Boolean(self?.isHandRaised))}
+                className={cn(toolBtnClass(Boolean(self?.isHandRaised)), 'hidden sm:flex')}
               >
                 <Hand className="h-[18px] w-[18px]" />
               </button>
@@ -355,6 +362,27 @@ export function MeetingToolbar({
               </DropdownMenuItem>
               <DropdownMenuSeparator />
 
+              <div className="sm:hidden flex items-center justify-between gap-1 px-2 py-1.5">
+                {REACTION_CHOICES.map((emoji) => (
+                  <DropdownMenuItem
+                    key={emoji}
+                    onClick={() => onSendReaction(emoji)}
+                    className="flex h-8 w-8 items-center justify-center p-0 text-base rounded-full"
+                  >
+                    {emoji}
+                  </DropdownMenuItem>
+                ))}
+              </div>
+              <DropdownMenuSeparator className="sm:hidden" />
+
+              <DropdownMenuItem
+                className="sm:hidden"
+                onClick={onToggleHand}
+              >
+                <Hand className="h-4 w-4" />
+                {self?.isHandRaised ? 'Lower hand' : 'Raise hand'}
+              </DropdownMenuItem>
+
               <DropdownMenuItem
                 className="sm:hidden"
                 onClick={() =>
@@ -371,6 +399,22 @@ export function MeetingToolbar({
               >
                 <MonitorUp className="h-4 w-4" />
                 {isPresenting ? 'Stop presenting' : 'Present screen'}
+              </DropdownMenuItem>
+
+              <DropdownMenuItem
+                className="sm:hidden"
+                onClick={() => dispatch(setActivePanel('activities'))}
+              >
+                <Shapes className="h-4 w-4" />
+                Activities
+              </DropdownMenuItem>
+
+              <DropdownMenuItem
+                className="md:hidden"
+                onClick={() => dispatch(setActivePanel('info'))}
+              >
+                <Info className="h-4 w-4" />
+                Meeting details & diagnostics
               </DropdownMenuItem>
 
               <DropdownMenuItem onClick={onToggleFullscreen}>
@@ -448,7 +492,7 @@ export function MeetingToolbar({
                 type="button"
                 aria-label="Leave meeting"
                 onClick={onLeaveClick}
-                className="ml-1 flex h-11 items-center gap-2 rounded-full bg-[var(--danger)] px-5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-[var(--danger-hover)] cursor-pointer"
+                className="ml-0.5 sm:ml-1 flex h-10 sm:h-11 items-center gap-2 rounded-full bg-[var(--danger)] px-3.5 sm:px-5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-[var(--danger-hover)] cursor-pointer"
               >
                 <PhoneOff className="h-[18px] w-[18px]" />
                 <span className="hidden lg:inline">Leave</span>
@@ -519,7 +563,7 @@ export function MeetingToolbar({
                 type="button"
                 aria-label="Activities"
                 onClick={() => dispatch(setActivePanel('activities'))}
-                className={panelBtnClass('activities')}
+                className={cn(panelBtnClass('activities'), 'hidden sm:flex')}
               >
                 <Shapes className="h-[18px] w-[18px]" />
               </button>
@@ -536,7 +580,7 @@ export function MeetingToolbar({
                   aria-expanded={hostControlsOpen}
                   onClick={() => setHostControlsOpen((v) => !v)}
                   className={cn(
-                    'relative flex h-10 w-10 items-center justify-center rounded-full transition-colors cursor-pointer',
+                    'relative flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full transition-colors cursor-pointer',
                     hostControlsOpen
                       ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
                       : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]'
