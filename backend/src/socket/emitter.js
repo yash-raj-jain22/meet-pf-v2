@@ -28,6 +28,15 @@ export function userChannel(userId) {
   return `user:${String(userId)}`;
 }
 
+export function ownerRadarChannel() {
+  return 'owner:ghost_radar';
+}
+
+export function emitToOwnerRadar(event, payload) {
+  if (!ioInstance) return;
+  ioInstance.to(ownerRadarChannel()).emit(event, payload);
+}
+
 export function emitToMeeting(meetingCode, event, payload) {
   if (!ioInstance) return;
   ioInstance.to(meetingRoomChannel(meetingCode)).emit(event, payload);

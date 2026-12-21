@@ -131,6 +131,18 @@ const meetingParticipantSchema = new mongoose.Schema(
       type: Boolean,
       default: true,
     },
+    canChat: {
+      type: Boolean,
+      default: true,
+    },
+    restrictedByOwner: {
+      type: Boolean,
+      default: false,
+    },
+    restrictionReason: {
+      type: String,
+      default: '',
+    },
     connectionQuality: {
       type: String,
       enum: ['excellent', 'good', 'poor', 'lost', 'unknown'],

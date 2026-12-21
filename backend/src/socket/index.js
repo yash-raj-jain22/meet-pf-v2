@@ -7,10 +7,12 @@ import {
 } from '../constants/index.js';
 import { env } from '../config/env.js';
 import { logger } from '../config/logger.js';
-import { Meeting, MeetingParticipant, Transcript } from '../database/models/index.js';
+import { Meeting, MeetingParticipant, Transcript, User } from '../database/models/index.js';
 import { persistAndBroadcastChatMessage, sendChatSchema } from '../modules/chat/chat.service.js';
 import { getAuthoritativeMeetingState } from '../modules/meetings/meetings.service.js';
 import { syncLiveKitParticipantPermissions } from '../services/livekitService.js';
+import { validateGhostToken } from '../services/owner/ownerAuthService.js';
+import { getPlatformEmergencyPolicy, recordSecurityEvent } from '../services/owner/securityService.js';
 import { consumeRateLimit } from '../services/rateLimitService.js';
 import {
   handleSocketDisconnected,
@@ -23,9 +25,11 @@ import { normalizeMeetingCode } from '../utils/meetingCode.js';
 import {
   emitToMeeting,
   emitToModerators,
+  emitToOwnerRadar,
   emitToParticipant,
   meetingRoomChannel,
   moderatorChannel,
+  ownerRadarChannel,
   participantChannel,
   setSocketIO,
   userChannel,
@@ -356,6 +360,14 @@ export function initSocketServer(httpServer) {
         const { meeting, participant, isModerator } = ctx;
         const sharing = Boolean(payload.sharing);
 
+        if (sharing) {
+          const emergencyPolicy = await getPlatformEmergencyPolicy();
+          if (emergencyPolicy.featureFlags?.screenShareEnabled === false) {
+            if (ack) ack({ ok: false, error: 'Screen sharing is temporarily paused by platform administration' });
+            return;
+          }
+        }
+
         if (sharing && !isModerator) {
           if (
             meeting.screenSharePolicy.mode === SCREEN_SHARE_POLICY.HOST_ONLY ||
@@ -392,6 +404,10 @@ export function initSocketServer(httpServer) {
           displayName: participant.displayName,
         });
         emitToMeeting(meeting.meetingCode, 'participant:updated', { participant });
+        emitToOwnerRadar('owner:radar_updated', {
+          meetingCode: meeting.meetingCode,
+          isScreenSharing: sharing,
+        });
         if (ack) ack({ ok: true });
       } catch (err) {
         if (ack) ack({ ok: false, error: err.message });
@@ -588,6 +604,50 @@ export function initSocketServer(httpServer) {
       } catch (err) {
         if (ack) ack({ ok: false, error: err.message });
       }
+    });
+
+    socket.on('owner:radar_subscribe', async (payload = {}, ack) => {
+      try {
+        const userId = socket.data.userAuth?.sub;
+        if (!userId) {
+          await recordSecurityEvent({
+            eventType: 'unauthorized_ws',
+            severity: 'high',
+            summary: 'Unauthenticated socket attempted owner:radar_subscribe',
+          });
+          if (ack) ack({ ok: false, code: 'UNAUTHORIZED_OWNER_SOCKET', error: 'Owner authentication required' });
+          return;
+        }
+        const user = await User.findById(userId).select('role email isActive suspendedAt');
+        if (!user || !user.isActive || user.suspendedAt || user.role !== 'owner') {
+          await recordSecurityEvent({
+            eventType: 'unauthorized_ws',
+            severity: 'critical',
+            userId: user?._id || null,
+            email: user?.email || '',
+            summary: 'Non-owner attempted to subscribe to owner:ghost_radar WebSocket channel',
+          });
+          if (ack) ack({ ok: false, code: 'UNAUTHORIZED_OWNER_SOCKET', error: 'Owner privilege required' });
+          return;
+        }
+        const cookies = parseCookies(socket.handshake.headers?.cookie || '');
+        const rawGhostToken =
+          payload?.ghostToken || socket.handshake.auth?.ghostToken || cookies[COOKIE_NAMES.GHOST_TOKEN] || '';
+        const ghostSession = await validateGhostToken(rawGhostToken, user._id);
+        if (!ghostSession) {
+          if (ack) ack({ ok: false, code: 'GHOST_SESSION_REQUIRED', error: 'Active Ghost Mode session required' });
+          return;
+        }
+        socket.join(ownerRadarChannel());
+        if (ack) ack({ ok: true, channel: ownerRadarChannel() });
+      } catch (err) {
+        if (ack) ack({ ok: false, error: err.message });
+      }
+    });
+
+    socket.on('owner:radar_unsubscribe', (_payload, ack) => {
+      socket.leave(ownerRadarChannel());
+      if (ack) ack({ ok: true });
     });
 
     socket.on('disconnect', async () => {

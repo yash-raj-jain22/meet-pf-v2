@@ -34,7 +34,16 @@ export const requireAuth = asyncHandler(async (req, _res, next) => {
   }
 
   const user = await User.findById(payload.sub);
-  if (!user || !user.isActive) {
+  if (!user) {
+    throw ApiError.unauthorized('Account not found or disabled', 'ACCOUNT_INACTIVE');
+  }
+  if (user.suspendedAt) {
+    throw ApiError.forbidden('Account has been suspended by platform administration', 'ACCOUNT_SUSPENDED');
+  }
+  if (user.lockedUntil && new Date(user.lockedUntil) > new Date()) {
+    throw ApiError.forbidden('Account is temporarily locked', 'ACCOUNT_LOCKED');
+  }
+  if (!user.isActive) {
     throw ApiError.unauthorized('Account not found or disabled', 'ACCOUNT_INACTIVE');
   }
   if ((user.tokenVersion || 0) !== (payload.tv || 0)) {

@@ -6,6 +6,7 @@ import mongoose from 'mongoose';
 import { env, isBrevoConfigured, isCloudinaryConfigured, isEgressS3Configured, isGmailApiConfigured, isGoogleDriveConfigured, isLiveKitConfigured } from './config/env.js';
 import { apiRateLimiter } from './middleware/rateLimit.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
+import { maintenanceModeGuard } from './services/owner/securityService.js';
 import { processBrevoWebhookEvents } from './services/emailService.js';
 import authRoutes from './modules/auth/auth.routes.js';
 import usersRoutes from './modules/users/users.routes.js';
@@ -20,6 +21,7 @@ import recordingsRoutes, { handleLiveKitWebhook, recordingDownloadRouter } from 
 import { meetingAiRouter, meetingTranscriptRouter } from './modules/transcripts/transcripts.routes.js';
 import schedulingRoutes from './modules/scheduling/scheduling.routes.js';
 import adminRoutes from './modules/admin/admin.routes.js';
+import ownerRoutes from './modules/owner/owner.routes.js';
 import googleDriveRoutes from './modules/integrations/googleDrive.routes.js';
 import storageRoutes from './modules/integrations/storage.routes.js';
 import templatesRoutes from './modules/templates/templates.routes.js';
@@ -68,6 +70,7 @@ export function createApp() {
   app.use(express.json({ limit: '2mb' }));
   app.use(express.urlencoded({ extended: true, limit: '2mb' }));
   app.use(cookieParser());
+  app.use(maintenanceModeGuard);
   app.use('/api/v1', apiRateLimiter);
 
   app.get('/api/v1/health', (_req, res) => {
@@ -133,6 +136,7 @@ export function createApp() {
   app.use('/api/v1/legal', legalRoutes);
   app.use('/api/v1/newsletter', newsletterRoutes);
   app.use('/api/v1/admin', adminRoutes);
+  app.use('/api/v1/owner', ownerRoutes);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

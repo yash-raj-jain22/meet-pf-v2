@@ -441,7 +441,7 @@ describe('Upgrade Master Suite: Email, Newsletter, RBAC, Support, AI, Multi-Clou
     // 1. Seeded system roles & immutable owner
     const rolesRes = await ownerAgent.get('/api/v1/admin/roles');
     assert.equal(rolesRes.status, 200);
-    assert.equal(rolesRes.body.data.roles.length, 8);
+    assert.equal(rolesRes.body.data.roles.length, 9);
 
     const editOwnerRes = await ownerAgent.patch('/api/v1/admin/roles/owner').send({
       permissions: ['view_overview'],

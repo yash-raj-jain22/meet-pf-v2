@@ -251,6 +251,10 @@ const meetingSlice = createSlice({
     setHostReconnecting(state, action) {
       state.hostReconnecting = action.payload;
     },
+    removeChatMessage(state, action) {
+      const targetId = String(action.payload || '');
+      state.messages = state.messages.filter((m) => String(m._id) !== targetId);
+    },
   },
 });
 
@@ -263,6 +267,7 @@ export const {
   setParticipantsList,
   upsertParticipant,
   removeParticipantById,
+  removeChatMessage,
   setWaitingRoom,
   addWaitingParticipant,
   addOptimisticMessage,

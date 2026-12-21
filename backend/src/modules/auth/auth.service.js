@@ -16,6 +16,7 @@ import { enqueueJob } from '../../services/jobQueueService.js';
 import { getActiveRequiredVersions, recordPolicyAcceptance } from '../../services/legalService.js';
 import { issueEmailOtp, verifyEmailOtp } from '../../services/otpService.js';
 import { optInAuthenticatedUserNewsletter } from '../newsletter/newsletter.service.js';
+import { recordSecurityEvent } from '../../services/owner/securityService.js';
 import {
   signAccessToken,
   signTwoFactorPendingToken,
@@ -187,7 +188,27 @@ export async function registerUser(
 export async function loginUser({ email, password, newsletterOptIn = false }, meta = {}) {
   const user = await User.findOne({ email }).select('+passwordHash +twoFactor.secretEncrypted');
   if (!user || !user.isActive) {
+    await recordSecurityEvent({
+      eventType: 'failed_auth',
+      severity: 'low',
+      email,
+      ipAddress: meta.ipAddress || '',
+      userAgent: meta.userAgent || '',
+      summary: `Failed sign-in attempt for unknown or inactive account (${email})`,
+    });
     throw ApiError.unauthorized('Invalid email or password', 'INVALID_CREDENTIALS');
+  }
+  if (user.suspendedAt) {
+    throw ApiError.forbidden(
+      `Your account has been suspended${user.suspensionReason ? `: ${user.suspensionReason}` : ''}.`,
+      'ACCOUNT_SUSPENDED'
+    );
+  }
+  if (user.lockedUntil && new Date(user.lockedUntil) > new Date()) {
+    throw ApiError.forbidden(
+      'Your account is temporarily locked. Contact support or try again later.',
+      'ACCOUNT_LOCKED'
+    );
   }
   if (!user.passwordHash) {
     throw ApiError.unauthorized(
@@ -198,6 +219,15 @@ export async function loginUser({ email, password, newsletterOptIn = false }, me
 
   const valid = await bcrypt.compare(password, user.passwordHash);
   if (!valid) {
+    await recordSecurityEvent({
+      eventType: 'failed_auth',
+      severity: 'medium',
+      userId: user._id,
+      email: user.email,
+      ipAddress: meta.ipAddress || '',
+      userAgent: meta.userAgent || '',
+      summary: `Failed password login attempt for ${user.email}`,
+    });
     throw ApiError.unauthorized('Invalid email or password', 'INVALID_CREDENTIALS');
   }
 

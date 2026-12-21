@@ -64,6 +64,22 @@ const chatMessageSchema = new mongoose.Schema(
       type: [attachmentSchema],
       default: [],
     },
+    deletedAt: {
+      type: Date,
+      default: null,
+    },
+    deletedByIdentity: {
+      type: String,
+      default: '',
+    },
+    deletedByName: {
+      type: String,
+      default: '',
+    },
+    deletionReason: {
+      type: String,
+      default: '',
+    },
   },
   { timestamps: true }
 );

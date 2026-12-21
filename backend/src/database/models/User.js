@@ -10,6 +10,13 @@ const userSchema = new mongoose.Schema(
       trim: true,
       index: true,
     },
+    username: {
+      type: String,
+      lowercase: true,
+      trim: true,
+      sparse: true,
+      unique: true,
+    },
     passwordHash: {
       type: String,
       default: '',
@@ -83,6 +90,50 @@ const userSchema = new mongoose.Schema(
     isActive: {
       type: Boolean,
       default: true,
+    },
+    subscriptionPlan: {
+      type: String,
+      default: 'personal_private',
+    },
+    suspendedAt: {
+      type: Date,
+      default: null,
+    },
+    suspensionReason: {
+      type: String,
+      default: '',
+    },
+    suspendedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    lockedUntil: {
+      type: Date,
+      default: null,
+    },
+    lockReason: {
+      type: String,
+      default: '',
+    },
+    requireMfaReenrollment: {
+      type: Boolean,
+      default: false,
+    },
+    supportNotes: {
+      type: [
+        new mongoose.Schema(
+          {
+            id: { type: String, required: true },
+            note: { type: String, required: true, maxlength: 1000 },
+            authorId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+            authorEmail: { type: String, default: '' },
+            createdAt: { type: Date, default: Date.now },
+          },
+          { _id: false }
+        ),
+      ],
+      default: [],
     },
     twoFactor: {
       enabled: { type: Boolean, default: false },

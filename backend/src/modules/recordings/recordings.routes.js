@@ -49,6 +49,7 @@ import {
 } from '../../services/livekitService.js';
 import { createNotification } from '../../services/notificationService.js';
 import { getRawStoragePolicy } from '../../services/storage/storageConfigService.js';
+import { getPlatformEmergencyPolicy } from '../../services/owner/securityService.js';
 import {
   deleteRecordingFromStorageProvider,
   getCloudProviderImpl,
@@ -427,11 +428,20 @@ router.post(
       );
     }
 
-    const policy = await getRawStoragePolicy();
-    if (!policy.allowMeetingRecording) {
+    const [policy, emergencyPolicy] = await Promise.all([
+      getRawStoragePolicy(),
+      getPlatformEmergencyPolicy(),
+    ]);
+    if (!policy.allowMeetingRecording || emergencyPolicy.featureFlags?.recordingEnabled === false) {
       throw ApiError.forbidden(
         'Meeting recording is currently disabled by administrator policy.',
         'RECORDING_DISABLED_BY_POLICY'
+      );
+    }
+    if (req.meeting.recordingPolicy?.mode === 'disabled') {
+      throw ApiError.forbidden(
+        'Recording has been disabled for this meeting by platform or host policy.',
+        'RECORDING_DISABLED'
       );
     }
     if (!policy.allowPersistentRecordingStorage) {

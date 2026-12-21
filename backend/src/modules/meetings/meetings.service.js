@@ -48,9 +48,14 @@ import { enqueueJob } from '../../services/jobQueueService.js';
 import {
   emitToMeeting,
   emitToModerators,
+  emitToOwnerRadar,
   emitToParticipant,
   emitToWaitingRoom,
 } from '../../socket/emitter.js';
+import {
+  getPlatformEmergencyPolicy,
+  recordSecurityEvent,
+} from '../../services/owner/securityService.js';
 
 async function generateUniqueCode() {
   for (let i = 0; i < 10; i += 1) {
@@ -124,6 +129,14 @@ export function serializeMeetingFull(meeting) {
 }
 
 export async function createMeeting(user, payload = {}) {
+  const emergencyPolicy = await getPlatformEmergencyPolicy();
+  if (emergencyPolicy.disableMeetingCreation && user?.role !== 'owner') {
+    throw ApiError.forbidden(
+      'New meeting creation is temporarily paused by platform administration.',
+      'MEETING_CREATION_DISABLED'
+    );
+  }
+
   const isPersonal = payload.type === 'personal';
   if (isPersonal) {
     // Reuse active personal meeting or create/reactivate personal meeting room
@@ -161,6 +174,7 @@ export async function createMeeting(user, payload = {}) {
     title: payload.title || (isPersonal ? `${user.name}'s Personal Room` : 'Instant Meeting'),
     description: payload.description || '',
     hostId: user._id,
+    originalHostId: user._id,
     type: isPersonal ? 'personal' : 'instant',
     status: MEETING_STATUS.WAITING,
     livekitRoomName: `meridian-${meetingCode}-${randomToken(3)}`,
@@ -228,6 +242,11 @@ export async function createMeeting(user, payload = {}) {
     metadata: { type: meeting.type },
   });
 
+  emitToOwnerRadar('owner:radar_updated', {
+    meetingCode: meeting.meetingCode,
+    status: meeting.status,
+  });
+
   return meeting;
 }
 
@@ -248,6 +267,7 @@ export async function lookupMeetingByCode(rawCode, currentUser = null) {
         title: scheduled.title,
         description: scheduled.description,
         hostId: scheduled.hostId,
+        originalHostId: scheduled.hostId,
         type: 'scheduled',
         status: MEETING_STATUS.SCHEDULED,
         livekitRoomName: `meridian-${scheduled.meetingCode}-${randomToken(3)}`,
@@ -288,6 +308,21 @@ export async function lookupMeetingByCode(rawCode, currentUser = null) {
     throw ApiError.forbidden('This meeting link has expired', 'MEETING_EXPIRED');
   }
 
+  if (meeting.status === MEETING_STATUS.SUSPENDED) {
+    throw ApiError.forbidden('This meeting has been suspended by platform administration', 'MEETING_SUSPENDED');
+  }
+
+  const isPrivileged =
+    currentUser?.role === 'owner' ||
+    (currentUser && sameId(meeting.hostId, currentUser._id)) ||
+    (currentUser && meeting.coHostIds.some((id) => sameId(id, currentUser._id)));
+  const emergencyPolicy = await getPlatformEmergencyPolicy();
+  if (!isPrivileged && (meeting.publicLinkDisabled || emergencyPolicy.disablePublicLinks)) {
+    if (meeting.accessPolicy === ACCESS_POLICY.OPEN || meeting.publicLinkDisabled) {
+      throw ApiError.forbidden('Public meeting link joining is currently disabled', 'PUBLIC_LINKS_DISABLED');
+    }
+  }
+
   const host = await User.findById(meeting.hostId).select('name avatarColor');
   const admittedCount = await MeetingParticipant.countDocuments({
     meetingId: meeting._id,
@@ -312,6 +347,12 @@ export async function joinMeeting({ rawCode, user = null, payload = {} }) {
   if (meeting.status === MEETING_STATUS.ENDED || meeting.status === MEETING_STATUS.CANCELLED) {
     throw ApiError.forbidden('This meeting has already ended', 'MEETING_ENDED');
   }
+  if (meeting.status === MEETING_STATUS.SUSPENDED) {
+    throw ApiError.forbidden('This meeting is currently suspended by platform administration', 'MEETING_SUSPENDED');
+  }
+  if (user && (user.suspendedAt || (user.lockedUntil && new Date(user.lockedUntil) > new Date()))) {
+    throw ApiError.forbidden('Your account is currently suspended or locked', 'ACCOUNT_SUSPENDED');
+  }
 
   if (meeting.expiresAt && meeting.expiresAt < new Date() && meeting.type !== 'personal') {
     throw ApiError.forbidden('This meeting has expired', 'MEETING_EXPIRED');
@@ -322,6 +363,10 @@ export async function joinMeeting({ rawCode, user = null, payload = {} }) {
   const isModerator = Boolean(isHost || isCoHost);
 
   if (!isModerator) {
+    const emergencyPolicy = await getPlatformEmergencyPolicy();
+    if (meeting.publicLinkDisabled || (emergencyPolicy.disablePublicLinks && meeting.accessPolicy === ACCESS_POLICY.OPEN)) {
+      throw ApiError.forbidden('Public meeting links are disabled for this session', 'PUBLIC_LINKS_DISABLED');
+    }
     if (meeting.isLocked) {
       throw ApiError.forbidden('This meeting is locked by the host', 'MEETING_LOCKED');
     }
@@ -538,6 +583,11 @@ export async function joinMeeting({ rawCode, user = null, payload = {} }) {
     metadata: { role },
   });
 
+  emitToOwnerRadar('owner:radar_updated', {
+    meetingCode: meeting.meetingCode,
+    status: meeting.status,
+  });
+
   return {
     status: PARTICIPANT_STATUS.ADMITTED,
     meeting: serializeMeetingFull(meeting),
@@ -551,6 +601,9 @@ export async function joinMeeting({ rawCode, user = null, payload = {} }) {
 }
 
 export async function issueAdmittedLiveKitToken(meeting, participant) {
+  if (meeting.status === MEETING_STATUS.SUSPENDED) {
+    throw ApiError.forbidden('This meeting is currently suspended', 'MEETING_SUSPENDED');
+  }
   if (participant.status !== PARTICIPANT_STATUS.ADMITTED) {
     throw ApiError.forbidden('You are still in the waiting room', 'WAITING_ROOM_PENDING');
   }
@@ -660,6 +713,11 @@ export async function endMeetingForAll(meeting, actorParticipant, actorUser) {
     actorIdentity,
     actorName,
     action: 'meeting.ended',
+  });
+
+  emitToOwnerRadar('owner:radar_updated', {
+    meetingCode: meeting.meetingCode,
+    status: MEETING_STATUS.ENDED,
   });
 
   return serializeMeetingFull(meeting);
@@ -809,6 +867,7 @@ export async function getAuthoritativeMeetingState(meeting, participant, isModer
         : Promise.resolve([]),
       ChatMessage.find({
         meetingId: meeting._id,
+        deletedAt: null,
         $or: [
           { scope: { $in: ['public', 'announcement'] } },
           ...(participant
@@ -1060,4 +1119,43 @@ export async function getMeetingSummaryData(rawCode, userId) {
     polls,
     questions,
   };
+}
+
+export async function reportMeetingAbuse({
+  rawCode,
+  user = null,
+  participant = null,
+  category = 'abuse',
+  details = '',
+  ipAddress = '',
+}) {
+  const code = normalizeMeetingCode(rawCode);
+  const meeting = await Meeting.findOne({ meetingCode: code });
+  if (!meeting) throw ApiError.notFound('Meeting not found', 'MEETING_NOT_FOUND');
+
+  meeting.reportedCount = (meeting.reportedCount || 0) + 1;
+  meeting.lastReportedAt = new Date();
+  await meeting.save();
+
+  await recordSecurityEvent({
+    eventType: 'abuse_report',
+    severity: 'high',
+    userId: user?._id || participant?.userId || null,
+    email: user?.email || '',
+    meetingCode: meeting.meetingCode,
+    ipAddress,
+    summary: `Meeting ${meeting.meetingCode} reported (${category}): ${String(details || '').slice(0, 180)}`,
+    details: {
+      category,
+      details: String(details || '').slice(0, 500),
+      reporterIdentity: participant?.participantIdentity || (user ? `user:${user._id}` : 'anonymous'),
+    },
+  });
+
+  emitToOwnerRadar('owner:radar_updated', {
+    meetingCode: meeting.meetingCode,
+    reportedCount: meeting.reportedCount,
+  });
+
+  return { reported: true, meetingCode: meeting.meetingCode };
 }

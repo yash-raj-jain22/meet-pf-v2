@@ -183,3 +183,15 @@ export const respondObserverRequest = asyncHandler(async (req, res) => {
   });
   res.json({ ok: true, data: { supportSession: session } });
 });
+
+export const reportMeeting = asyncHandler(async (req, res) => {
+  const result = await meetingsService.reportMeetingAbuse({
+    rawCode: req.params.code,
+    user: req.user || null,
+    participant: req.participant || null,
+    category: req.body?.category || 'abuse',
+    details: req.body?.details || '',
+    ipAddress: req.ip || '',
+  });
+  res.status(201).json({ ok: true, data: result });
+});

@@ -73,5 +73,10 @@ router.post(
   requireMeetingAccess({ hostOnly: true }),
   meetingsController.respondObserverRequest
 );
+router.post(
+  '/:code/report',
+  optionalAuth,
+  meetingsController.reportMeeting
+);
 
 export default router;

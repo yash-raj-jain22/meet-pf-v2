@@ -19,6 +19,7 @@ import { HistoryPage } from '@/pages/HistoryPage';
 import { MeetingSummaryPage } from '@/pages/MeetingSummaryPage';
 import { SettingsPage } from '@/pages/SettingsPage';
 import { AdminPage } from '@/pages/AdminPage';
+import { OwnerPortalPage } from '@/pages/OwnerPortalPage';
 import { NotificationsPage } from '@/pages/NotificationsPage';
 import { RecordingsPage } from '@/pages/RecordingsPage';
 import { LegalPage } from '@/pages/LegalPage';
@@ -83,6 +84,21 @@ function RequireOwner({ children }) {
     user.role === 'owner' ||
     (Array.isArray(user.permissions) && user.permissions.length > 0);
   if (!hasAdminAccess) return <Navigate to="/" replace />;
+  return children;
+}
+
+function StrictOwnerControlGate({ children }) {
+  const { user, initialized } = useSelector((s) => s.auth);
+  if (!initialized) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#07090F] text-sm text-slate-400">
+        Loading...
+      </div>
+    );
+  }
+  if (!user || user.role !== 'owner') {
+    return <Navigate to="/" replace />;
+  }
   return children;
 }
 
@@ -175,6 +191,14 @@ function AppShell() {
               <RequireOwner>
                 <AdminPage />
               </RequireOwner>
+            }
+          />
+          <Route
+            path="/owner"
+            element={
+              <StrictOwnerControlGate>
+                <OwnerPortalPage />
+              </StrictOwnerControlGate>
             }
           />
           {/* Public Legal & Policy Routes (accessible without authentication) */}

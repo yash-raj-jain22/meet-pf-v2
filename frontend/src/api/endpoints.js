@@ -91,6 +91,8 @@ export const meetingsApi = {
     api
       .post(`/meetings/${encodeURIComponent(code)}/support/respond`, { sessionId, decision })
       .then((r) => r.data.data),
+  report: (code, payload) =>
+    api.post(`/meetings/${encodeURIComponent(code)}/report`, payload).then((r) => r.data.data),
 };
 
 export const templatesApi = {
@@ -443,4 +445,137 @@ export const newsletterApi = {
   mySubscribe: (payload) => api.post('/newsletter/my-subscribe', payload).then((r) => r.data.data),
   myDismiss: () => api.post('/newsletter/my-dismiss').then((r) => r.data.data),
   myPreferences: (payload) => api.patch('/newsletter/my-preferences', payload).then((r) => r.data.data),
+};
+
+export const ownerApi = {
+  status: (ghostToken) =>
+    api
+      .get('/owner/status', { headers: ghostToken ? { 'X-Owner-Ghost-Token': ghostToken } : undefined })
+      .then((r) => r.data.data),
+  activateGhost: (payload) => api.post('/owner/ghost/activate', payload).then((r) => r.data.data),
+  reauthGhost: (payload, ghostToken) =>
+    api
+      .post('/owner/ghost/reauth', payload, {
+        headers: ghostToken ? { 'X-Owner-Ghost-Token': ghostToken } : undefined,
+      })
+      .then((r) => r.data.data),
+  deactivateGhost: (reason = '', ghostToken) =>
+    api
+      .post(
+        '/owner/ghost/deactivate',
+        { reason },
+        { headers: ghostToken ? { 'X-Owner-Ghost-Token': ghostToken } : undefined }
+      )
+      .then((r) => r.data.data),
+  sessions: () => api.get('/owner/sessions').then((r) => r.data.data),
+  revokeSession: (id, reason, ghostToken) =>
+    api
+      .delete(`/owner/sessions/${id}`, {
+        data: { reason },
+        headers: ghostToken ? { 'X-Owner-Ghost-Token': ghostToken } : undefined,
+      })
+      .then((r) => r.data.data),
+  overview: (ghostToken) =>
+    api
+      .get('/owner/overview', { headers: ghostToken ? { 'X-Owner-Ghost-Token': ghostToken } : undefined })
+      .then((r) => r.data.data),
+  analytics: (days = 14, ghostToken) =>
+    api
+      .get('/owner/analytics', {
+        params: { days },
+        headers: ghostToken ? { 'X-Owner-Ghost-Token': ghostToken } : undefined,
+      })
+      .then((r) => r.data.data),
+  radarMeetings: (params = {}, ghostToken) =>
+    api
+      .get('/owner/radar/meetings', {
+        params,
+        headers: ghostToken ? { 'X-Owner-Ghost-Token': ghostToken } : undefined,
+      })
+      .then((r) => r.data.data),
+  meetingDetail: (code, ghostToken) =>
+    api
+      .get(`/owner/meetings/${encodeURIComponent(code)}`, {
+        headers: ghostToken ? { 'X-Owner-Ghost-Token': ghostToken } : undefined,
+      })
+      .then((r) => r.data.data),
+  meetingAction: (code, payload, ghostToken) =>
+    api
+      .post(`/owner/meetings/${encodeURIComponent(code)}/actions`, payload, {
+        headers: ghostToken ? { 'X-Owner-Ghost-Token': ghostToken } : undefined,
+      })
+      .then((r) => r.data.data),
+  users: (params = {}, ghostToken) =>
+    api
+      .get('/owner/users', {
+        params,
+        headers: ghostToken ? { 'X-Owner-Ghost-Token': ghostToken } : undefined,
+      })
+      .then((r) => r.data.data),
+  userSupport: (id, ghostToken) =>
+    api
+      .get(`/owner/users/${encodeURIComponent(id)}/support`, {
+        headers: ghostToken ? { 'X-Owner-Ghost-Token': ghostToken } : undefined,
+      })
+      .then((r) => r.data.data),
+  userAction: (id, payload, ghostToken) =>
+    api
+      .post(`/owner/users/${encodeURIComponent(id)}/actions`, payload, {
+        headers: ghostToken ? { 'X-Owner-Ghost-Token': ghostToken } : undefined,
+      })
+      .then((r) => r.data.data),
+  securityCenter: (params = {}, ghostToken) =>
+    api
+      .get('/owner/security', {
+        params,
+        headers: ghostToken ? { 'X-Owner-Ghost-Token': ghostToken } : undefined,
+      })
+      .then((r) => r.data.data),
+  acknowledgeSecurityEvent: (id, ghostToken) =>
+    api
+      .post(
+        `/owner/security/events/${id}/acknowledge`,
+        {},
+        { headers: ghostToken ? { 'X-Owner-Ghost-Token': ghostToken } : undefined }
+      )
+      .then((r) => r.data.data),
+  createSecurityCase: (payload, ghostToken) =>
+    api
+      .post('/owner/security/cases', payload, {
+        headers: ghostToken ? { 'X-Owner-Ghost-Token': ghostToken } : undefined,
+      })
+      .then((r) => r.data.data),
+  updateSecurityCase: (id, payload, ghostToken) =>
+    api
+      .patch(`/owner/security/cases/${id}`, payload, {
+        headers: ghostToken ? { 'X-Owner-Ghost-Token': ghostToken } : undefined,
+      })
+      .then((r) => r.data.data),
+  emergencyStatus: (ghostToken) =>
+    api
+      .get('/owner/emergency', { headers: ghostToken ? { 'X-Owner-Ghost-Token': ghostToken } : undefined })
+      .then((r) => r.data.data),
+  executeEmergency: (payload, ghostToken) =>
+    api
+      .post('/owner/emergency/execute', payload, {
+        headers: ghostToken ? { 'X-Owner-Ghost-Token': ghostToken } : undefined,
+      })
+      .then((r) => r.data.data),
+  auditLogs: (params = {}, ghostToken) =>
+    api
+      .get('/owner/audit-logs', {
+        params,
+        headers: ghostToken ? { 'X-Owner-Ghost-Token': ghostToken } : undefined,
+      })
+      .then((r) => r.data.data),
+  settings: (ghostToken) =>
+    api
+      .get('/owner/settings', { headers: ghostToken ? { 'X-Owner-Ghost-Token': ghostToken } : undefined })
+      .then((r) => r.data.data),
+  updateSettings: (payload, ghostToken) =>
+    api
+      .patch('/owner/settings', payload, {
+        headers: ghostToken ? { 'X-Owner-Ghost-Token': ghostToken } : undefined,
+      })
+      .then((r) => r.data.data),
 };

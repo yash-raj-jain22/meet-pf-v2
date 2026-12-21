@@ -56,6 +56,12 @@ const meetingSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    originalHostId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+      index: true,
+    },
     coHostIds: {
       type: [mongoose.Schema.Types.ObjectId],
       ref: 'User',
@@ -108,6 +114,31 @@ const meetingSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    publicLinkDisabled: {
+      type: Boolean,
+      default: false,
+    },
+    suspendedAt: {
+      type: Date,
+      default: null,
+    },
+    suspendedReason: {
+      type: String,
+      default: '',
+    },
+    suspendedByOwnerId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    reportedCount: {
+      type: Number,
+      default: 0,
+    },
+    lastReportedAt: {
+      type: Date,
+      default: null,
+    },
     audioPolicy: {
       muteOnEntry: { type: Boolean, default: false },
       allowSelfUnmute: { type: Boolean, default: true },
@@ -155,7 +186,7 @@ const meetingSchema = new mongoose.Schema(
     recordingPolicy: {
       mode: {
         type: String,
-        enum: ['host_only', 'host_and_cohosts'],
+        enum: ['host_only', 'host_and_cohosts', 'disabled'],
         default: 'host_only',
       },
     },

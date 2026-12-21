@@ -3,6 +3,7 @@ import { ChatMessage, Meeting, MeetingParticipant } from '../../database/models/
 import { ApiError } from '../../utils/ApiError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { emitToMeeting, emitToParticipant } from '../../socket/emitter.js';
+import { getPlatformEmergencyPolicy } from '../../services/owner/securityService.js';
 
 export const sendChatSchema = z.object({
   clientMessageId: z.string().trim().min(4).max(100),
@@ -30,6 +31,13 @@ export async function persistAndBroadcastChatMessage({
   isModerator,
   payload,
 }) {
+  const emergencyPolicy = await getPlatformEmergencyPolicy();
+  if (emergencyPolicy.featureFlags?.chatEnabled === false) {
+    throw ApiError.forbidden('Meeting chat is temporarily paused by platform administration', 'CHAT_FEATURE_PAUSED');
+  }
+  if (participant && participant.canChat === false && !isModerator) {
+    throw ApiError.forbidden('Your chat access was restricted by moderation', 'PARTICIPANT_CHAT_RESTRICTED');
+  }
   if (!meeting.chatPolicy.enabled && !isModerator) {
     throw ApiError.forbidden('Chat is disabled by the host', 'CHAT_DISABLED');
   }
@@ -113,6 +121,7 @@ export const getChatHistory = asyncHandler(async (req, res) => {
 
   const messages = await ChatMessage.find({
     meetingId: req.meeting._id,
+    deletedAt: null,
     seq: { $gt: afterSeq },
     $or: [
       { scope: { $in: ['public', 'announcement'] } },

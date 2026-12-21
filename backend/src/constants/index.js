@@ -1,12 +1,14 @@
 export const COOKIE_NAMES = {
   ACCESS_TOKEN: 'meridian_access',
   REFRESH_TOKEN: 'meridian_refresh',
+  GHOST_TOKEN: 'meridian_ghost',
 };
 
 export const MEETING_STATUS = {
   SCHEDULED: 'scheduled',
   WAITING: 'waiting',
   LIVE: 'live',
+  SUSPENDED: 'suspended',
   ENDED: 'ended',
   CANCELLED: 'cancelled',
 };
@@ -123,3 +125,34 @@ export const ALLOWED_CHAT_MIME_TYPES = new Set([
 
 export const MAX_CHAT_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10 MB
 export const MAX_RECORDING_CLIENT_BYTES = 100 * 1024 * 1024; // 100 MB Cloudinary safe boundary
+
+export const OWNER_PERMISSIONS = [
+  'owner.dashboard.view',
+  'owner.meetings.view',
+  'owner.meetings.manage',
+  'owner.meetings.intervene',
+  'owner.meetings.terminate',
+  'owner.meetings.participants.manage',
+  'owner.meetings.audio.manage',
+  'owner.meetings.video.manage',
+  'owner.meetings.chat.manage',
+  'owner.meetings.screen_share.manage',
+  'owner.meetings.recording.manage',
+  'owner.meetings.host_settings.manage',
+  'owner.users.view',
+  'owner.users.suspend',
+  'owner.users.restore',
+  'owner.users.revoke_sessions',
+  'owner.security.investigate',
+  'owner.audit.view',
+  'owner.emergency.execute',
+];
+
+export const ROLE_LEVELS = {
+  OWNER: 'OWNER',
+  SUPER_ADMIN: 'SUPER_ADMIN',
+  ADMIN: 'ADMIN',
+  MODERATOR: 'MODERATOR',
+  SUPPORT_AGENT: 'SUPPORT_AGENT',
+  USER: 'USER',
+};

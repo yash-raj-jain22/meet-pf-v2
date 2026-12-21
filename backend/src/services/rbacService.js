@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { OWNER_PERMISSIONS, ROLE_LEVELS } from '../constants/index.js';
 import {
   AdminAuditLog,
   AdminRole,
@@ -34,16 +35,32 @@ export const ADMIN_PERMISSIONS = [
   'view_audit_logs',
   'enter_support_observer_mode',
   'admin_intervention',
+  ...OWNER_PERMISSIONS,
 ];
 
 // Permissions strictly reserved to the protected Owner role
-export const OWNER_ONLY_PERMISSIONS = new Set(['manage_roles', 'manage_owner_security']);
+export const OWNER_ONLY_PERMISSIONS = new Set([
+  'manage_roles',
+  'manage_owner_security',
+  ...OWNER_PERMISSIONS,
+]);
+
+export function normalizeCanonicalRole(user) {
+  if (!user) return ROLE_LEVELS.USER;
+  if (user.role === 'owner') return ROLE_LEVELS.OWNER;
+  const k = String(user.adminRoleKey || '').toLowerCase();
+  if (k === 'super_admin') return ROLE_LEVELS.SUPER_ADMIN;
+  if (k === 'admin') return ROLE_LEVELS.ADMIN;
+  if (k === 'moderator') return ROLE_LEVELS.MODERATOR;
+  if (k === 'support_agent' || k === 'support_admin') return ROLE_LEVELS.SUPPORT_AGENT;
+  return ROLE_LEVELS.USER;
+}
 
 export const SYSTEM_ROLES = [
   {
     key: 'owner',
     name: 'Owner',
-    description: 'Full platform ownership, security policy, and role management authority.',
+    description: 'Full platform ownership, Ghost Mode authority, security policy, and role management.',
     isSystem: true,
     isProtectedOwner: true,
     permissions: [...ADMIN_PERMISSIONS],
@@ -51,7 +68,7 @@ export const SYSTEM_ROLES = [
   {
     key: 'super_admin',
     name: 'Super Admin',
-    description: 'Broad operational administration without ability to override the Owner.',
+    description: 'Broad operational administration without ability to access Owner Ghost Mode or override Owner.',
     isSystem: true,
     isProtectedOwner: false,
     permissions: ADMIN_PERMISSIONS.filter((p) => !OWNER_ONLY_PERMISSIONS.has(p)),
@@ -75,6 +92,22 @@ export const SYSTEM_ROLES = [
       'view_audit_logs',
       'enter_support_observer_mode',
       'manage_app_settings',
+    ],
+  },
+  {
+    key: 'support_agent',
+    name: 'Support Agent',
+    description: 'Consent-gated support troubleshooting and masked account diagnostics.',
+    isSystem: true,
+    isProtectedOwner: false,
+    permissions: [
+      'view_overview',
+      'view_users',
+      'revoke_sessions',
+      'view_meetings',
+      'access_recordings_with_consent',
+      'enter_support_observer_mode',
+      'view_audit_logs',
     ],
   },
   {
@@ -143,13 +176,22 @@ export const SYSTEM_ROLES = [
 export async function ensureSystemRoles() {
   if (mongoose.connection.readyState !== 1) return [];
   for (const role of SYSTEM_ROLES) {
-    await AdminRole.findOneAndUpdate(
-      { key: role.key },
-      {
-        $setOnInsert: role,
-      },
-      { upsert: true, new: true }
-    );
+    if (role.key === 'owner') {
+      await AdminRole.findOneAndUpdate(
+        { key: 'owner' },
+        {
+          $set: { permissions: role.permissions, isSystem: true, isProtectedOwner: true },
+          $setOnInsert: { name: role.name, description: role.description },
+        },
+        { upsert: true, new: true }
+      );
+    } else {
+      await AdminRole.findOneAndUpdate(
+        { key: role.key },
+        { $setOnInsert: role },
+        { upsert: true, new: true }
+      );
+    }
   }
   return AdminRole.find().sort({ isProtectedOwner: -1, isSystem: -1, name: 1 });
 }

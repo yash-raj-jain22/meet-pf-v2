@@ -27,6 +27,7 @@ import {
   pushCaptionSegment,
   pushReaction,
   removeParticipantById,
+  removeChatMessage,
   removeQuestionById,
   removeReaction,
   resetMeetingState,
@@ -667,6 +668,35 @@ export function MeetingRoomPage() {
     socket.on('meeting:ended', ({ endedBy }) => {
       setEndedNotice(`Meeting ended by ${endedBy || 'host'}.`);
       clearStoredMeetingToken(code);
+    });
+
+    socket.on('meeting:suspended', ({ reason }) => {
+      setEndedNotice(`Meeting suspended by platform administration${reason ? `: ${reason}` : '.'}`);
+      clearStoredMeetingToken(code);
+    });
+
+    socket.on('meeting:resumed', () => {
+      toast.success('Meeting resumed by administrator');
+    });
+
+    socket.on('host:unmute_requested', ({ by }) => {
+      toast.info(`${by || 'Host / Administrator'} requested you to unmute your microphone`);
+    });
+
+    socket.on('host:video_disabled_you', ({ by }) => {
+      roomRef.current?.localParticipant?.setCameraEnabled(false).catch(() => {});
+      dispatch(updateMediaPrefs({ camOff: true }));
+      writeTabMediaIntent(code, { camOff: true });
+      toast.warning(`Your camera was disabled by ${by || 'moderation'}`);
+    });
+
+    socket.on('host:stop_screenshare', ({ by }) => {
+      roomRef.current?.localParticipant?.setScreenShareEnabled(false).catch(() => {});
+      toast.warning(`Screen sharing stopped by ${by || 'moderation'}`);
+    });
+
+    socket.on('chat:message_deleted', ({ messageId }) => {
+      if (messageId) dispatch(removeChatMessage(messageId));
     });
 
     socket.on('participant:joined', ({ participant }) => {
