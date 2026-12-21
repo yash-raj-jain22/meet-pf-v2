@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useDispatch } from 'react-redux';
 import { useQuery } from '@tanstack/react-query';
@@ -45,8 +45,9 @@ export function LoginPage() {
 
   const dispatch = useDispatch();
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const redirectTo = searchParams.get('redirect') || '/';
+  const handledOAuthRef = useRef('');
 
   const { data: authStatus } = useQuery({
     queryKey: ['auth-status'],
@@ -134,27 +135,46 @@ export function LoginPage() {
     completeSignIn(res.user, res.accessToken, res.refreshToken);
   };
 
-  const handleGoogleCredential = async (idToken) => {
-    setLoading(true);
-    try {
-      const res = await authApi.googleSignIn({ idToken, newsletterOptIn });
-      if (res.requiresAccountLinking) {
-        setGoogleLinkChallenge(res);
-        setLinkMode(res.hasPassword ? 'password' : 'otp');
-        toast.info('Confirm ownership of your existing account to link Google Sign-In');
-      } else if (res.requiresConsent) {
-        setGoogleConsentChallenge(res);
-        setAcceptedTerms(false);
-        setAcknowledgedPrivacy(false);
-      } else {
-        completeSignIn(res.user, res.accessToken, res.refreshToken);
-      }
-    } catch (err) {
-      toast.error(getApiErrorMessage(err, 'Google Sign-In failed'));
-    } finally {
-      setLoading(false);
+  useEffect(() => {
+    const oauthError = searchParams.get('google_oauth_error');
+    const oauthCode = searchParams.get('google_oauth_code');
+    if (oauthError) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('google_oauth_error');
+      setSearchParams(next, { replace: true });
+      toast.error(oauthError);
+      return;
     }
-  };
+    if (!oauthCode || handledOAuthRef.current === oauthCode) return;
+    handledOAuthRef.current = oauthCode;
+
+    const next = new URLSearchParams(searchParams);
+    next.delete('google_oauth_code');
+    setSearchParams(next, { replace: true });
+
+    setLoading(true);
+    authApi
+      .exchangeGoogleCode(oauthCode)
+      .then((res) => {
+        if (res.requiresAccountLinking) {
+          setGoogleLinkChallenge(res);
+          setLinkMode(res.hasPassword ? 'password' : 'otp');
+          toast.info('Confirm ownership of your existing account to link Google Sign-In');
+        } else if (res.requiresConsent) {
+          setGoogleConsentChallenge(res);
+          setAcceptedTerms(false);
+          setAcknowledgedPrivacy(false);
+        } else {
+          completeSignIn(res.user, res.accessToken, res.refreshToken);
+        }
+      })
+      .catch((err) => {
+        toast.error(getApiErrorMessage(err, 'Google Sign-In failed'));
+      })
+      .finally(() => {
+        setLoading(false);
+      });
+  }, [searchParams, setSearchParams]);
 
   const handleGoogleConsentComplete = async (e) => {
     e.preventDefault();
@@ -441,7 +461,9 @@ export function LoginPage() {
                 <>
                   <GoogleSignInButton
                     clientId={authStatus.googleClientId}
-                    onCredential={handleGoogleCredential}
+                    mode="login"
+                    redirectTo={redirectTo}
+                    newsletterOptIn={newsletterOptIn}
                     disabled={loading}
                     text="signin_with"
                   />

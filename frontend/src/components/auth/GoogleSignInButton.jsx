@@ -1,70 +1,87 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
+import { Loader2 } from 'lucide-react';
+import { toast } from 'sonner';
+import { authApi } from '@/api/endpoints';
+import { getApiErrorMessage } from '@/api/client';
 
-const GIS_SCRIPT_SRC = 'https://accounts.google.com/gsi/client';
+const LABELS = {
+  signin_with: 'Sign in with Google',
+  signup_with: 'Sign up with Google',
+  continue_with: 'Continue with Google',
+};
 
-function loadGisScript() {
-  if (window.google?.accounts?.id) return Promise.resolve();
-  const existing = document.querySelector(`script[src="${GIS_SCRIPT_SRC}"]`);
-  if (existing) {
-    return new Promise((resolve) => {
-      existing.addEventListener('load', resolve, { once: true });
-      setTimeout(resolve, 1200);
-    });
-  }
-  return new Promise((resolve, reject) => {
-    const s = document.createElement('script');
-    s.src = GIS_SCRIPT_SRC;
-    s.async = true;
-    s.defer = true;
-    s.onload = () => resolve();
-    s.onerror = () => reject(new Error('Could not load Google Sign-In script'));
-    document.head.appendChild(s);
-  });
+function GoogleMark() {
+  return (
+    <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.1.74-2.5 1.18-4.22 1.18-3.24 0-5.99-2.19-6.97-5.13H1.04v3.14C3.05 21.18 7.21 24 12 24Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.03 14.04A7.19 7.19 0 0 1 4.65 12c0-.71.13-1.4.38-2.04V6.82H1.04A11.98 11.98 0 0 0 0 12c0 1.94.46 3.77 1.04 5.18l3.99-3.14Z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.83c1.8 0 3.41.62 4.68 1.83l3.51-3.51C18.07 1.19 15.3 0 12 0 7.21 0 3.05 2.82 1.04 6.82l3.99 3.14c.98-2.94 3.73-5.13 6.97-5.13Z"
+      />
+    </svg>
+  );
 }
 
-export function GoogleSignInButton({ clientId, onCredential, disabled = false, text = 'continue_with' }) {
-  const containerRef = useRef(null);
-  const callbackRef = useRef(onCredential);
-  callbackRef.current = onCredential;
-  const [loadError, setLoadError] = useState('');
-
-  useEffect(() => {
-    if (!clientId) return undefined;
-    let active = true;
-
-    loadGisScript()
-      .then(() => {
-        if (!active || !window.google?.accounts?.id || !containerRef.current) return;
-        window.google.accounts.id.initialize({
-          client_id: clientId,
-          callback: (resp) => {
-            if (resp?.credential) callbackRef.current?.(resp.credential);
-          },
-        });
-        containerRef.current.innerHTML = '';
-        window.google.accounts.id.renderButton(containerRef.current, {
-          theme: 'outline',
-          size: 'large',
-          shape: 'pill',
-          width: containerRef.current.offsetWidth || 320,
-          text,
-        });
-      })
-      .catch(() => {
-        if (active) setLoadError('Google Sign-In unavailable right now');
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [clientId, text]);
+export function GoogleSignInButton({
+  clientId,
+  disabled = false,
+  text = 'continue_with',
+  mode = 'login',
+  redirectTo = '/',
+  newsletterOptIn = false,
+  acceptedTerms = false,
+  acknowledgedPrivacy = false,
+  onBeforeStart,
+}) {
+  const [starting, setStarting] = useState(false);
 
   if (!clientId) return null;
 
+  const label = LABELS[text] || LABELS.continue_with;
+
+  const handleClick = async () => {
+    if (disabled || starting) return;
+    if (onBeforeStart && onBeforeStart() === false) return;
+
+    setStarting(true);
+    try {
+      const { authUrl } = await authApi.getGoogleAuthUrl({
+        mode,
+        redirect: redirectTo || '/',
+        newsletterOptIn: Boolean(newsletterOptIn),
+        acceptedTerms: Boolean(acceptedTerms),
+        acknowledgedPrivacy: Boolean(acknowledgedPrivacy),
+      });
+      if (!authUrl) {
+        throw new Error('Could not obtain Google Sign-In URL');
+      }
+      window.location.assign(authUrl);
+    } catch (err) {
+      setStarting(false);
+      toast.error(getApiErrorMessage(err, 'Unable to start Google Sign-In'));
+    }
+  };
+
   return (
-    <div className={disabled ? 'pointer-events-none opacity-60' : ''}>
-      <div ref={containerRef} className="flex justify-center min-h-[40px]" />
-      {loadError && <p className="mt-1 text-center text-[11px] text-[var(--text-muted)]">{loadError}</p>}
-    </div>
+    <button
+      type="button"
+      onClick={handleClick}
+      disabled={disabled || starting}
+      className="flex h-10 w-full items-center justify-center gap-2.5 rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 text-sm font-medium text-[var(--text-primary)] shadow-2xs transition-colors hover:bg-[var(--bg-surface-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] disabled:pointer-events-none disabled:opacity-60 cursor-pointer"
+    >
+      {starting ? <Loader2 className="h-4 w-4 animate-spin" /> : <GoogleMark />}
+      <span>{starting ? 'Redirecting to Google...' : label}</span>
+    </button>
   );
 }

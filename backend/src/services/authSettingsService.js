@@ -19,14 +19,15 @@ export async function getAuthSettings() {
   if (mongoose.connection.readyState !== 1) return defaults;
   const doc = await SystemSetting.findOne({ key: AUTH_SETTING_KEY });
   const stored = doc?.value || {};
+  const googleClientId = String(stored.googleClientId || defaults.googleClientId || '').trim();
   return {
     ...defaults,
     ...stored,
-    googleClientId: stored.googleClientId || defaults.googleClientId,
+    googleClientId,
     googleSignInEnabled:
       typeof stored.googleSignInEnabled === 'boolean'
         ? stored.googleSignInEnabled
-        : Boolean(stored.googleClientId || defaults.googleClientId),
+        : Boolean(googleClientId),
   };
 }
 

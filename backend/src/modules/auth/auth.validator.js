@@ -70,6 +70,18 @@ export const googleLinkSchema = z.object({
   newsletterOptIn: z.boolean().optional().default(false),
 });
 
+export const googleOAuthUrlSchema = z.object({
+  mode: z.enum(['login', 'register']).optional().default('login'),
+  redirect: z.string().trim().max(300).optional().default('/'),
+  newsletterOptIn: z.boolean().optional().default(false),
+  acceptedTerms: z.boolean().optional().default(false),
+  acknowledgedPrivacy: z.boolean().optional().default(false),
+});
+
+export const googleOAuthExchangeSchema = z.object({
+  code: z.string().trim().min(16, 'Invalid OAuth exchange code').max(256),
+});
+
 export const otpRequestSchema = z.object({
   email: z.string().trim().email('Valid email is required').toLowerCase().optional(),
   newEmail: z.string().trim().email('Valid new email is required').toLowerCase().optional(),

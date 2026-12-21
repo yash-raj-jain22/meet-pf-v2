@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useDispatch } from 'react-redux';
 import { useQuery } from '@tanstack/react-query';
@@ -30,8 +30,9 @@ export function RegisterPage() {
 
   const dispatch = useDispatch();
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const redirectTo = searchParams.get('redirect') || '/';
+  const handledOAuthRef = useRef('');
 
   const { data: authStatus } = useQuery({
     queryKey: ['auth-status'],
@@ -80,36 +81,48 @@ export function RegisterPage() {
     }
   };
 
-  const handleGoogleSignUp = async (idToken) => {
-    if (!acceptedTerms || !acknowledgedPrivacy) {
-      toast.error('Please check the Terms and Privacy boxes before signing up with Google.');
+  useEffect(() => {
+    const oauthError = searchParams.get('google_oauth_error');
+    const oauthCode = searchParams.get('google_oauth_code');
+    if (oauthError) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('google_oauth_error');
+      setSearchParams(next, { replace: true });
+      toast.error(oauthError);
       return;
     }
+    if (!oauthCode || handledOAuthRef.current === oauthCode) return;
+    handledOAuthRef.current = oauthCode;
+
+    const next = new URLSearchParams(searchParams);
+    next.delete('google_oauth_code');
+    setSearchParams(next, { replace: true });
+
     setLoading(true);
-    try {
-      const res = await authApi.googleSignIn({
-        idToken,
-        acceptedTerms: true,
-        acknowledgedPrivacy: true,
-        acceptedTermsVersion: termsVersion,
-        acknowledgedPrivacyVersion: privacyVersion,
-        newsletterOptIn,
+    authApi
+      .exchangeGoogleCode(oauthCode)
+      .then((res) => {
+        if (res.requiresAccountLinking) {
+          toast.info('An account with this email already exists — sign in to link Google.');
+          navigate('/login', { replace: true });
+          return;
+        }
+        if (res.requiresConsent) {
+          toast.info('Please accept the Terms and Privacy Policy to finish creating your account.');
+          return;
+        }
+        setStoredAuthTokens({ accessToken: res.accessToken, refreshToken: res.refreshToken });
+        dispatch(setUser(res.user));
+        toast.success('Your Meridian workspace is ready');
+        navigate(redirectTo, { replace: true });
+      })
+      .catch((err) => {
+        toast.error(getApiErrorMessage(err, 'Google sign-up failed'));
+      })
+      .finally(() => {
+        setLoading(false);
       });
-      if (res.requiresAccountLinking) {
-        toast.info('An account with this email already exists — sign in to link Google.');
-        navigate('/login');
-        return;
-      }
-      setStoredAuthTokens({ accessToken: res.accessToken, refreshToken: res.refreshToken });
-      dispatch(setUser(res.user));
-      toast.success('Your Meridian workspace is ready');
-      navigate(redirectTo, { replace: true });
-    } catch (err) {
-      toast.error(getApiErrorMessage(err, 'Google sign-up failed'));
-    } finally {
-      setLoading(false);
-    }
-  };
+  }, [searchParams, setSearchParams, dispatch, navigate, redirectTo]);
 
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-[var(--bg-canvas)] px-4 py-12">
@@ -280,7 +293,18 @@ export function RegisterPage() {
                   <div className="text-center text-[11px] text-[var(--text-muted)]">or sign up with Google</div>
                   <GoogleSignInButton
                     clientId={authStatus.googleClientId}
-                    onCredential={handleGoogleSignUp}
+                    mode="register"
+                    redirectTo={redirectTo}
+                    newsletterOptIn={newsletterOptIn}
+                    acceptedTerms={acceptedTerms}
+                    acknowledgedPrivacy={acknowledgedPrivacy}
+                    onBeforeStart={() => {
+                      if (!acceptedTerms || !acknowledgedPrivacy) {
+                        toast.error('Please check the Terms and Privacy boxes before signing up with Google.');
+                        return false;
+                      }
+                      return true;
+                    }}
                     disabled={loading}
                     text="signup_with"
                   />

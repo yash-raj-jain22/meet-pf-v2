@@ -7,6 +7,8 @@ export const authApi = {
   register: (payload) => api.post('/auth/register', payload).then((r) => r.data.data),
   login: (payload) => api.post('/auth/login', payload).then((r) => r.data.data),
   googleSignIn: (payload) => api.post('/auth/google', payload).then((r) => r.data.data),
+  getGoogleAuthUrl: (payload = {}) => api.post('/auth/google/url', payload).then((r) => r.data.data),
+  exchangeGoogleCode: (code) => api.post('/auth/google/exchange', { code }).then((r) => r.data.data),
   googleLink: (payload) => api.post('/auth/google/link', payload).then((r) => r.data.data),
   requestOtp: (payload) => api.post('/auth/otp/request', payload).then((r) => r.data.data),
   verifyOtp: (payload) => api.post('/auth/otp/verify', payload).then((r) => r.data.data),

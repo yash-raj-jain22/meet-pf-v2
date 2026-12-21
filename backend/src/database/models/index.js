@@ -42,3 +42,4 @@ export { SecurityEvent } from './SecurityEvent.js';
 export { SecurityInvestigation } from './SecurityInvestigation.js';
 export { AccountRestriction } from './AccountRestriction.js';
 export { EmergencyOperation } from './EmergencyOperation.js';
+export { OAuthExchange } from './OAuthExchange.js';

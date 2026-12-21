@@ -108,6 +108,52 @@ export const googleLink = asyncHandler(async (req, res) => {
   });
 });
 
+function getRequestOrigins(req) {
+  const headerOrigin = String(req.headers.origin || '').trim();
+  const host = req.get('x-forwarded-host') || req.get('host') || '';
+  const proto = String(req.get('x-forwarded-proto') || req.protocol || 'http').split(',')[0].trim();
+  const backendOrigin = host ? `${proto}://${host}` : '';
+  return { frontendOrigin: headerOrigin, backendOrigin };
+}
+
+export const getGoogleOAuthUrl = asyncHandler(async (req, res) => {
+  const origins = getRequestOrigins(req);
+  const data = await authService.buildGoogleSignInAuthUrl({
+    ...req.body,
+    ...origins,
+  });
+  res.json({ ok: true, data });
+});
+
+export const googleOAuthCallback = asyncHandler(async (req, res) => {
+  const { code = '', state = '', error = '' } = req.query;
+  const { redirectUrl } = await authService.handleGoogleSignInOAuthCallback(
+    {
+      code: String(code),
+      state: String(state),
+      error: String(error),
+    },
+    getReqMeta(req)
+  );
+  return res.redirect(redirectUrl);
+});
+
+export const exchangeGoogleOAuthCode = asyncHandler(async (req, res) => {
+  const result = await authService.consumeGoogleOAuthExchangeCode(req.body.code);
+  if (result.requiresAccountLinking || result.requiresConsent) {
+    return res.json({ ok: true, data: result });
+  }
+  setAuthCookies(res, { accessToken: result.accessToken, refreshToken: result.refreshToken }, req);
+  return res.json({
+    ok: true,
+    data: {
+      user: await attachResolvedPermissions(result.user),
+      accessToken: result.accessToken,
+      refreshToken: result.refreshToken,
+    },
+  });
+});
+
 export const requestOtp = asyncHandler(async (req, res) => {
   const result = await authService.requestOtpChallenge({
     email: req.body.email,

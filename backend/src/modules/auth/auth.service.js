@@ -4,7 +4,7 @@ import { OAuth2Client } from 'google-auth-library';
 import QRCode from 'qrcode';
 import { AVATAR_PALETTE, COOKIE_NAMES, JOB_PRIORITY, JOB_TYPE } from '../../constants/index.js';
 import { env } from '../../config/env.js';
-import { Session, User } from '../../database/models/index.js';
+import { OAuthExchange, Session, User } from '../../database/models/index.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { decryptSecret, encryptSecret, randomToken, sha256 } from '../../utils/crypto.js';
 import { generateMeetingCode } from '../../utils/meetingCode.js';
@@ -24,10 +24,16 @@ import {
 } from '../../services/tokenService.js';
 
 let googleTestVerifier = null;
+let googleOAuthTestHandlers = null;
 
 export function setGoogleSignInTestVerifier(fn) {
   if (env.isProduction) return;
   googleTestVerifier = fn;
+}
+
+export function setGoogleSignInOAuthTestHandlers(handlers) {
+  if (env.isProduction) return;
+  googleOAuthTestHandlers = handlers || null;
 }
 
 function parseDeviceLabel(userAgent = '') {
@@ -476,6 +482,350 @@ export async function authenticateWithGoogle(
   }
 
   return createAuthSession(user, meta);
+}
+
+function isAllowedFrontendOrigin(candidate = '') {
+  const normalized = String(candidate || '').trim().replace(/\/+$/, '');
+  if (!normalized) return false;
+  if (normalized === env.frontendUrl) return true;
+  if (env.corsOrigins.includes(normalized)) return true;
+  if (!env.isProduction && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalized)) {
+    return true;
+  }
+  return false;
+}
+
+function resolveAllowedFrontendOrigin(candidate = '') {
+  const normalized = String(candidate || '').trim().replace(/\/+$/, '');
+  return isAllowedFrontendOrigin(normalized) ? normalized : env.frontendUrl;
+}
+
+function sanitizeRelativePath(target = '/') {
+  const str = String(target || '/').trim();
+  if (!str.startsWith('/') || str.startsWith('//')) return '/';
+  return str;
+}
+
+function resolveGoogleSignInOAuthConfig(authSettings, backendOrigin = '') {
+  const clientId = String(authSettings?.googleClientId || env.googleSignIn.clientId || '').trim();
+  if (!clientId) {
+    throw ApiError.serviceUnavailable(
+      'Google Sign-In Client ID is not configured yet.',
+      'GOOGLE_SIGNIN_UNCONFIGURED'
+    );
+  }
+
+  let clientSecret = '';
+  if (env.googleSignIn.clientSecret && (!env.googleSignIn.clientId || clientId === env.googleSignIn.clientId)) {
+    clientSecret = env.googleSignIn.clientSecret;
+  } else if (env.googleDrive.clientSecret && clientId === env.googleDrive.clientId) {
+    clientSecret = env.googleDrive.clientSecret;
+  }
+
+  if (!clientSecret && !googleOAuthTestHandlers?.exchangeCode) {
+    throw ApiError.serviceUnavailable(
+      'Google Sign-In client secret is not configured on the server.',
+      'GOOGLE_SIGNIN_SECRET_MISSING'
+    );
+  }
+
+  let redirectUri = '';
+  if (env.googleSignIn.redirectUri) {
+    redirectUri = env.googleSignIn.redirectUri;
+  } else if (env.googleDrive.redirectUri && clientId === env.googleDrive.clientId) {
+    redirectUri = env.googleDrive.redirectUri;
+  } else if (backendOrigin) {
+    redirectUri = `${String(backendOrigin).replace(/\/+$/, '')}/api/v1/auth/google/callback`;
+  }
+
+  if (!redirectUri && !googleOAuthTestHandlers?.buildAuthUrl) {
+    throw ApiError.serviceUnavailable(
+      'Google Sign-In OAuth redirect URI is not configured.',
+      'GOOGLE_SIGNIN_REDIRECT_MISSING'
+    );
+  }
+
+  return { clientId, clientSecret, redirectUri };
+}
+
+export function tryParseGoogleOAuthState(state = '') {
+  if (!state) return null;
+  try {
+    return jwt.verify(String(state), env.jwt.accessSecret);
+  } catch {
+    return null;
+  }
+}
+
+async function createOAuthExchangeRecord({ kind, data }) {
+  const rawCode = randomToken(32);
+  const encryptedPayload = encryptSecret(JSON.stringify(data), env.jwt.accessSecret);
+  await OAuthExchange.create({
+    codeHash: sha256(rawCode),
+    kind,
+    encryptedPayload,
+    expiresAt: new Date(Date.now() + 90 * 1000),
+  });
+  return rawCode;
+}
+
+export async function buildGoogleSignInAuthUrl({
+  mode = 'login',
+  redirect = '/',
+  newsletterOptIn = false,
+  acceptedTerms = false,
+  acknowledgedPrivacy = false,
+  frontendOrigin = '',
+  backendOrigin = '',
+} = {}) {
+  const authSettings = await getAuthSettings();
+  if (!authSettings.googleSignInEnabled) {
+    throw ApiError.forbidden('Google Sign-In is disabled by the administrator.', 'GOOGLE_SIGNIN_DISABLED');
+  }
+
+  const { clientId, clientSecret, redirectUri } = resolveGoogleSignInOAuthConfig(authSettings, backendOrigin);
+  const safeFrontendOrigin = resolveAllowedFrontendOrigin(frontendOrigin);
+  const safeRedirect = sanitizeRelativePath(redirect);
+  const safeMode = mode === 'register' ? 'register' : 'login';
+
+  const state = jwt.sign(
+    {
+      type: 'google_signin_oauth_state',
+      mode: safeMode,
+      redirect: safeRedirect,
+      newsletterOptIn: Boolean(newsletterOptIn),
+      acceptedTerms: Boolean(acceptedTerms),
+      acknowledgedPrivacy: Boolean(acknowledgedPrivacy),
+      frontendOrigin: safeFrontendOrigin,
+      redirectUri,
+    },
+    env.jwt.accessSecret,
+    { expiresIn: '10m' }
+  );
+
+  if (googleOAuthTestHandlers?.buildAuthUrl) {
+    const authUrl = await googleOAuthTestHandlers.buildAuthUrl({
+      clientId,
+      redirectUri,
+      state,
+      mode: safeMode,
+    });
+    return { authUrl };
+  }
+
+  const oauth2 = new OAuth2Client(clientId, clientSecret, redirectUri);
+  const authUrl = oauth2.generateAuthUrl({
+    access_type: 'online',
+    prompt: 'select_account',
+    scope: ['openid', 'email', 'profile'],
+    state,
+  });
+
+  return { authUrl };
+}
+
+export async function handleGoogleSignInOAuthCallback(
+  { code = '', state = '', error = '' },
+  meta = {}
+) {
+  const statePayload = tryParseGoogleOAuthState(state);
+  if (!statePayload || statePayload.type !== 'google_signin_oauth_state') {
+    const fallbackUrl = new URL('/login', env.frontendUrl);
+    fallbackUrl.searchParams.set('google_oauth_error', 'Google Sign-In session expired. Please try again.');
+    return { redirectUrl: fallbackUrl.toString() };
+  }
+
+  const safeOrigin = resolveAllowedFrontendOrigin(statePayload.frontendOrigin);
+  const returnPath = statePayload.mode === 'register' ? '/register' : '/login';
+  const buildReturnUrl = (paramsObj) => {
+    const target = new URL(returnPath, safeOrigin);
+    if (statePayload.redirect && statePayload.redirect !== '/') {
+      target.searchParams.set('redirect', sanitizeRelativePath(statePayload.redirect));
+    }
+    for (const [k, v] of Object.entries(paramsObj)) {
+      if (v) target.searchParams.set(k, v);
+    }
+    return target.toString();
+  };
+
+  if (error) {
+    const exchangeCode = await createOAuthExchangeRecord({
+      kind: 'error',
+      data: {
+        statusCode: 400,
+        code: 'GOOGLE_OAUTH_CANCELLED',
+        message:
+          error === 'access_denied'
+            ? 'Google Sign-In was cancelled.'
+            : `Google Sign-In failed: ${error}`,
+      },
+    });
+    return { redirectUrl: buildReturnUrl({ google_oauth_code: exchangeCode }) };
+  }
+
+  if (!code) {
+    const exchangeCode = await createOAuthExchangeRecord({
+      kind: 'error',
+      data: {
+        statusCode: 400,
+        code: 'MISSING_OAUTH_CODE',
+        message: 'Google did not return an authorization code.',
+      },
+    });
+    return { redirectUrl: buildReturnUrl({ google_oauth_code: exchangeCode }) };
+  }
+
+  try {
+    const authSettings = await getAuthSettings();
+    if (!authSettings.googleSignInEnabled) {
+      throw ApiError.forbidden('Google Sign-In is disabled by the administrator.', 'GOOGLE_SIGNIN_DISABLED');
+    }
+
+    const { clientId, clientSecret, redirectUri } = resolveGoogleSignInOAuthConfig(authSettings);
+    const effectiveRedirectUri = statePayload.redirectUri || redirectUri;
+
+    let idToken = '';
+    let userInfoPayload = null;
+
+    if (googleOAuthTestHandlers?.exchangeCode) {
+      const mocked = await googleOAuthTestHandlers.exchangeCode(code, {
+        clientId,
+        redirectUri: effectiveRedirectUri,
+        statePayload,
+      });
+      idToken = mocked?.idToken || '';
+      userInfoPayload = mocked?.payload || null;
+    } else {
+      const oauth2 = new OAuth2Client(clientId, clientSecret, effectiveRedirectUri);
+      const tokenRes = await oauth2.getToken(code);
+      const tokens = tokenRes?.tokens || {};
+      idToken = tokens.id_token || '';
+      if (!idToken && tokens.access_token) {
+        oauth2.setCredentials(tokens);
+        const userInfoRes = await oauth2.request({
+          url: 'https://openidconnect.googleapis.com/v1/userinfo',
+        });
+        userInfoPayload = userInfoRes?.data || null;
+      }
+    }
+
+    let result;
+    if (idToken) {
+      result = await authenticateWithGoogle(
+        {
+          idToken,
+          acceptedTerms: Boolean(statePayload.acceptedTerms),
+          acknowledgedPrivacy: Boolean(statePayload.acknowledgedPrivacy),
+          newsletterOptIn: Boolean(statePayload.newsletterOptIn),
+        },
+        meta
+      );
+    } else if (userInfoPayload?.sub && userInfoPayload?.email) {
+      if (userInfoPayload.email_verified !== true) {
+        throw ApiError.forbidden(
+          'Google account email must be verified before signing in.',
+          'GOOGLE_EMAIL_UNVERIFIED'
+        );
+      }
+      const prevVerifier = googleTestVerifier;
+      googleTestVerifier = async () => userInfoPayload;
+      try {
+        result = await authenticateWithGoogle(
+          {
+            idToken: 'oauth-userinfo-verified',
+            acceptedTerms: Boolean(statePayload.acceptedTerms),
+            acknowledgedPrivacy: Boolean(statePayload.acknowledgedPrivacy),
+            newsletterOptIn: Boolean(statePayload.newsletterOptIn),
+          },
+          meta
+        );
+      } finally {
+        googleTestVerifier = prevVerifier;
+      }
+    } else {
+      throw ApiError.unauthorized('Google did not provide a valid identity token.', 'INVALID_GOOGLE_TOKEN');
+    }
+
+    if (result.requiresAccountLinking) {
+      const exchangeCode = await createOAuthExchangeRecord({
+        kind: 'linking',
+        data: result,
+      });
+      return { redirectUrl: buildReturnUrl({ google_oauth_code: exchangeCode }) };
+    }
+
+    if (result.requiresConsent) {
+      const exchangeCode = await createOAuthExchangeRecord({
+        kind: 'consent',
+        data: result,
+      });
+      return { redirectUrl: buildReturnUrl({ google_oauth_code: exchangeCode }) };
+    }
+
+    const exchangeCode = await createOAuthExchangeRecord({
+      kind: 'session',
+      data: {
+        userId: String(result.user._id),
+        accessToken: result.accessToken,
+        refreshToken: result.refreshToken,
+      },
+    });
+    return { redirectUrl: buildReturnUrl({ google_oauth_code: exchangeCode }) };
+  } catch (err) {
+    const exchangeCode = await createOAuthExchangeRecord({
+      kind: 'error',
+      data: {
+        statusCode: err?.statusCode || 400,
+        code: err?.code || 'GOOGLE_OAUTH_FAILED',
+        message: err?.message || 'Google Sign-In failed. Please try again.',
+      },
+    });
+    return { redirectUrl: buildReturnUrl({ google_oauth_code: exchangeCode }) };
+  }
+}
+
+export async function consumeGoogleOAuthExchangeCode(rawCode) {
+  const doc = await OAuthExchange.findOneAndDelete({
+    codeHash: sha256(String(rawCode || '').trim()),
+    expiresAt: { $gt: new Date() },
+  });
+
+  if (!doc) {
+    throw ApiError.unauthorized(
+      'Google Sign-In session expired or already used. Please try again.',
+      'OAUTH_CODE_EXPIRED'
+    );
+  }
+
+  let data;
+  try {
+    data = JSON.parse(decryptSecret(doc.encryptedPayload, env.jwt.accessSecret));
+  } catch {
+    throw ApiError.unauthorized('Invalid Google Sign-In exchange payload', 'INVALID_OAUTH_EXCHANGE');
+  }
+
+  if (doc.kind === 'error') {
+    throw new ApiError(
+      data?.statusCode || 400,
+      data?.message || 'Google Sign-In failed',
+      data?.code || 'GOOGLE_OAUTH_FAILED'
+    );
+  }
+
+  if (doc.kind === 'linking' || doc.kind === 'consent') {
+    return data;
+  }
+
+  const user = await User.findById(data.userId);
+  if (!user || !user.isActive) {
+    throw ApiError.unauthorized('Account not found or deactivated', 'ACCOUNT_INACTIVE');
+  }
+
+  return {
+    user,
+    accessToken: data.accessToken,
+    refreshToken: data.refreshToken,
+  };
 }
 
 export async function completeGoogleAccountLink(

@@ -61,13 +61,14 @@ export const env = {
     apiSecret: process.env.CLOUDINARY_API_SECRET || '',
   },
   googleSignIn: {
-    clientId: process.env.GOOGLE_SIGNIN_CLIENT_ID || process.env.GOOGLE_CLIENT_ID || '',
-    clientSecret: process.env.GOOGLE_SIGNIN_CLIENT_SECRET || process.env.GOOGLE_CLIENT_SECRET || '',
+    clientId: (process.env.GOOGLE_SIGNIN_CLIENT_ID || process.env.GOOGLE_CLIENT_ID || '').trim(),
+    clientSecret: (process.env.GOOGLE_SIGNIN_CLIENT_SECRET || process.env.GOOGLE_CLIENT_SECRET || '').trim(),
+    redirectUri: (process.env.GOOGLE_SIGNIN_REDIRECT_URI || '').trim(),
   },
   googleDrive: {
-    clientId: process.env.GOOGLE_CLIENT_ID || '',
-    clientSecret: process.env.GOOGLE_CLIENT_SECRET || '',
-    redirectUri: process.env.GOOGLE_REDIRECT_URI || '',
+    clientId: (process.env.GOOGLE_CLIENT_ID || '').trim(),
+    clientSecret: (process.env.GOOGLE_CLIENT_SECRET || '').trim(),
+    redirectUri: (process.env.GOOGLE_REDIRECT_URI || '').trim(),
     tokenEncryptionKey:
       process.env.GOOGLE_TOKEN_ENCRYPTION_KEY ||
       resolveSecret('TOTP_ENCRYPTION_KEY', 'google-drive-aes-key'),

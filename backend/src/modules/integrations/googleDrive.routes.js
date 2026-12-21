@@ -14,6 +14,10 @@ import {
   testGoogleDriveConnection,
   updateDrivePreferencesForUser,
 } from '../../services/googleDriveService.js';
+import {
+  handleGoogleSignInOAuthCallback,
+  tryParseGoogleOAuthState,
+} from '../auth/auth.service.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 
 const router = Router();
@@ -68,6 +72,22 @@ router.get(
   '/callback',
   asyncHandler(async (req, res) => {
     const { code = '', state = '', error = '' } = req.query;
+    const parsedState = tryParseGoogleOAuthState(String(state));
+    if (parsedState?.type === 'google_signin_oauth_state') {
+      const { redirectUrl } = await handleGoogleSignInOAuthCallback(
+        {
+          code: String(code),
+          state: String(state),
+          error: String(error),
+        },
+        {
+          userAgent: req.headers['user-agent'] || '',
+          ipAddress: req.ip || req.socket?.remoteAddress || '',
+        }
+      );
+      return res.redirect(redirectUrl);
+    }
+
     try {
       const outcome = await handleGoogleDriveCallback({
         code: String(code),
