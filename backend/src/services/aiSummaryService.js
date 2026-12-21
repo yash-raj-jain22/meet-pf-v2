@@ -106,6 +106,7 @@ export async function runAiTaskWithFallback({
   userId = null,
   meetingId = null,
   forceProvider = '',
+  testOverrides = null,
 }) {
   if (userId && mongoose.connection.readyState === 1) {
     const u = await User.findById(userId).select('preferences.privacy');
@@ -115,6 +116,15 @@ export async function runAiTaskWithFallback({
   }
 
   const cfg = await getRawAiConfig();
+  if (forceProvider && cfg[forceProvider]) {
+    const targetCfg = { ...cfg[forceProvider] };
+    if (testOverrides?.apiKey) targetCfg.apiKey = testOverrides.apiKey;
+    if (testOverrides?.model) targetCfg.model = testOverrides.model;
+    if (feature === 'connection_test' && targetCfg.apiKey) {
+      targetCfg.enabled = true;
+    }
+    cfg[forceProvider] = targetCfg;
+  }
   await checkDailyAiQuota(cfg);
 
   const { primary, fallback } = forceProvider
@@ -221,19 +231,31 @@ export async function runAiTaskWithFallback({
   return null;
 }
 
-export async function testAiProviderConnection(providerName) {
+export async function testAiProviderConnection(providerName, overrides = {}) {
+  const cfg = await getRawAiConfig();
+  const effectiveKey = overrides?.apiKey || cfg?.[providerName]?.apiKey || '';
+
   const res = await runAiTaskWithFallback({
     feature: 'connection_test',
     systemPrompt: 'Reply strictly with the word OK.',
     userPrompt: 'Connection check',
     jsonMode: false,
     forceProvider: providerName,
+    testOverrides: overrides,
   });
+
+  const availableModels =
+    providerName === 'groq' && effectiveKey
+      ? await GroqProvider.listModels(effectiveKey, 8000).catch(() => [])
+      : [];
+
   return {
-    provider: providerName,
+    ok: Boolean(res?.text),
     reachable: Boolean(res?.text),
+    provider: providerName,
     model: res?.model || '',
     latencyMs: res?.latencyMs || 0,
+    availableModels,
   };
 }
 
@@ -327,10 +349,21 @@ export async function generateTranscriptSummary({ title, segments, userId = null
       userPrompt: `Meeting Title: ${title}\n\nTranscript:\n${transcriptText}`,
     });
     if (res && !res.skippedByPrivacy && res.text) {
+      let parsedSummary = {};
+      try {
+        parsedSummary = JSON.parse(res.text);
+      } catch {
+        const cleaned = String(res.text)
+          .replace(/```json\s*/gi, '')
+          .replace(/```/g, '')
+          .trim();
+        const match = cleaned.match(/\{[\s\S]*\}/);
+        parsedSummary = match ? JSON.parse(match[0]) : {};
+      }
       return {
         provider: `${res.provider}:${res.model}`,
         fallbackUsed: Boolean(res.fallbackUsed),
-        ...JSON.parse(res.text),
+        ...parsedSummary,
       };
     }
   } catch (err) {

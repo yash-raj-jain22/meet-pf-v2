@@ -14,7 +14,7 @@ export const DEFAULT_AI_CONFIG = {
   dailyRequestLimit: 500,
   groq: {
     enabled: Boolean(env.ai.groqApiKey),
-    model: env.ai.groqModel || 'llama-3.3-70b-versatile',
+    model: env.ai.groqModel || 'openai/gpt-oss-20b',
     apiKeyEncrypted: '',
     costPer1MTokensUsd: 0,
   },

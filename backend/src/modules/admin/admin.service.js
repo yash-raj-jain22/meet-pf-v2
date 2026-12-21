@@ -630,7 +630,11 @@ export async function getAdminSystemHealth() {
       id: 'brevo',
       name: 'Brevo Email',
       state: brevo.reachable ? 'operational' : brevo.configured ? 'degraded' : 'unavailable',
-      detail: brevo.configured ? `${brevo.host}:${brevo.port}` : 'Set BREVO_SMTP_* env vars',
+      detail: brevo.configured
+        ? brevo.mode === 'http_api'
+          ? 'api.brevo.com:443 (HTTPS v3)'
+          : `${brevo.host}:${brevo.port}`
+        : 'Set BREVO_API_KEY or BREVO_SMTP_*',
     },
     {
       id: 'jobs',

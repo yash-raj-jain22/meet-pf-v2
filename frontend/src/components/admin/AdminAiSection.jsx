@@ -18,10 +18,12 @@ const FEATURE_LABELS = {
 };
 
 const GROQ_MODELS = [
+  'openai/gpt-oss-20b',
+  'openai/gpt-oss-120b',
+  'qwen/qwen3.8-27b',
+  'allam-2-7b',
   'llama-3.3-70b-versatile',
   'llama-3.1-8b-instant',
-  'mixtral-8x7b-32768',
-  'gemma2-9b-it',
 ];
 
 const GEMINI_MODELS = [
@@ -35,6 +37,7 @@ export function AdminAiSection() {
   const [days, setDays] = useState(30);
   const [form, setForm] = useState(null);
   const [testResults, setTestResults] = useState({});
+  const [liveGroqModels, setLiveGroqModels] = useState([]);
 
   const { data, isLoading } = useQuery({
     queryKey: ['admin-ai-config', days],
@@ -51,7 +54,7 @@ export function AdminAiSection() {
         dailyRequestLimit: data.config.dailyRequestLimit || 500,
         groq: {
           enabled: Boolean(data.config.groq?.enabled),
-          model: data.config.groq?.model || 'llama-3.3-70b-versatile',
+          model: data.config.groq?.model || 'openai/gpt-oss-20b',
           costPer1MTokensUsd: data.config.groq?.costPer1MTokensUsd || 0,
           apiKey: '',
           clearApiKey: false,
@@ -85,11 +88,26 @@ export function AdminAiSection() {
   });
 
   const testMutation = useMutation({
-    mutationFn: (provider) => adminApi.testAiProvider(provider),
+    mutationFn: (provider) =>
+      adminApi.testAiProvider(provider, {
+        apiKey: form?.[provider]?.apiKey?.trim() || undefined,
+        model: form?.[provider]?.model?.trim() || undefined,
+      }),
     onSuccess: (res, provider) => {
-      setTestResults((prev) => ({ ...prev, [provider]: res.result }));
-      if (res.result?.ok) {
-        toast.success(`${provider.toUpperCase()} verified (${res.result.latencyMs || 0}ms)`);
+      const ok = Boolean(res.result?.ok || res.result?.reachable);
+      const normalized = { ...res.result, ok };
+      setTestResults((prev) => ({ ...prev, [provider]: normalized }));
+      if (provider === 'groq' && Array.isArray(res.result?.availableModels) && res.result.availableModels.length > 0) {
+        setLiveGroqModels(res.result.availableModels);
+      }
+      if (ok) {
+        if (res.result?.model && form?.[provider]?.model !== res.result.model) {
+          setForm((prev) => ({
+            ...prev,
+            [provider]: { ...prev[provider], model: res.result.model },
+          }));
+        }
+        toast.success(`${provider.toUpperCase()} verified (${res.result.model || 'ok'} · ${res.result.latencyMs || 0}ms)`);
       } else {
         toast.error(res.result?.message || `${provider} connection test failed`);
       }
@@ -261,7 +279,7 @@ export function AdminAiSection() {
                     className="h-9 text-xs"
                   />
                   <datalist id={`${provider.key}-models`}>
-                    {provider.models.map((m) => (
+                    {[...new Set([...(provider.key === 'groq' ? liveGroqModels : []), ...provider.models])].map((m) => (
                       <option key={m} value={m} />
                     ))}
                   </datalist>

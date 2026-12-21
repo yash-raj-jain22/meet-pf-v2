@@ -50,7 +50,7 @@ export function AdminEmailSection() {
         senderName: cfg.senderName,
         senderEmail: cfg.senderEmail,
         routing: { ...cfg.routing },
-        brevo: { ...cfg.brevo, smtpKey: '' },
+        brevo: { ...cfg.brevo, smtpKey: '', apiKey: '' },
         gmail: { ...cfg.gmail, appPassword: '', oauthClientSecret: '' },
       });
     }
@@ -75,7 +75,7 @@ export function AdminEmailSection() {
       toast.success('Email provider settings saved (secrets encrypted)');
       setForm((prev) => ({
         ...prev,
-        brevo: { ...res.config.brevo, smtpKey: '' },
+        brevo: { ...res.config.brevo, smtpKey: '', apiKey: '' },
         gmail: { ...res.config.gmail, appPassword: '', oauthClientSecret: '' },
       }));
       queryClient.invalidateQueries({ queryKey: ['admin-email-overview'] });
@@ -190,6 +190,11 @@ export function AdminEmailSection() {
                         >
                           {log.status}
                         </Badge>
+                        {log.errorMessage && (
+                          <div className="mt-0.5 text-[10px] text-[var(--danger)] max-w-[220px] truncate" title={log.errorMessage}>
+                            {log.errorMessage}
+                          </div>
+                        )}
                       </td>
                       <td className="py-2 text-[var(--text-muted)]">
                         {new Date(log.createdAt).toLocaleString()}
@@ -265,22 +270,37 @@ export function AdminEmailSection() {
           </Card>
 
           <ExpandableSection
-            title="Brevo SMTP Credentials"
-            description="Recommended for transactional + newsletter campaigns using Brevo SMTP relay keys."
+            title="Brevo Email Configuration (HTTPS API v3 & SMTP)"
+            description="Recommended for Render and newsletters. Supports Brevo HTTP API keys (xkeysib-..., port 443) and SMTP relay keys (xsmtpsib-...)."
             badge={
               <Badge variant={overview?.status?.brevo?.reachable ? 'success' : 'default'}>
-                {overview?.status?.brevo?.status || (form.brevo.enabled ? 'enabled' : 'disabled')}
+                {overview?.status?.brevo?.mode === 'http_api' && overview?.status?.brevo?.reachable
+                  ? 'connected (HTTPS API v3)'
+                  : overview?.status?.brevo?.status || (form.brevo.enabled ? 'enabled' : 'disabled')}
               </Badge>
             }
           >
             <div className="space-y-3 text-xs">
               <div className="flex items-center justify-between">
-                <span className="font-medium">Enable Brevo SMTP</span>
+                <span className="font-medium">Enable Brevo Email</span>
                 <Switch
                   checked={form.brevo.enabled}
                   onCheckedChange={(v) => setForm({ ...form, brevo: { ...form.brevo, enabled: v } })}
                 />
               </div>
+
+              <div className="space-y-1">
+                <label className="text-[var(--text-secondary)] font-medium">
+                  Brevo REST API v3 Key (xkeysib-... — Recommended on Render; bypasses port 587 blocks)
+                </label>
+                <Input
+                  type="password"
+                  placeholder={cfg?.brevo?.hasApiKey ? `Saved (${cfg.brevo.apiKeyMasked}) — enter to replace` : 'xkeysib-...'}
+                  value={form.brevo.apiKey || ''}
+                  onChange={(e) => setForm({ ...form, brevo: { ...form.brevo, apiKey: e.target.value } })}
+                />
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <Input
                   placeholder="smtp-relay.brevo.com"
@@ -310,7 +330,7 @@ export function AdminEmailSection() {
                 />
                 <Input
                   type="password"
-                  placeholder={cfg?.brevo?.hasSmtpKey ? `Saved (${cfg.brevo.smtpKeyMasked}) — enter to replace` : 'Brevo SMTP Key'}
+                  placeholder={cfg?.brevo?.hasSmtpKey ? `Saved (${cfg.brevo.smtpKeyMasked}) — enter to replace` : 'Brevo SMTP Relay Key (xsmtpsib-...)'}
                   value={form.brevo.smtpKey}
                   onChange={(e) => setForm({ ...form, brevo: { ...form.brevo, smtpKey: e.target.value } })}
                 />

@@ -370,8 +370,8 @@ export const adminApi = {
   aiConfig: (days = 30) =>
     api.get('/admin/ai/config', { params: { days } }).then((r) => r.data.data),
   saveAiConfig: (payload) => api.patch('/admin/ai/config', payload).then((r) => r.data.data),
-  testAiProvider: (provider) =>
-    api.post('/admin/ai/test', { provider }).then((r) => r.data.data),
+  testAiProvider: (provider, overrides = {}) =>
+    api.post('/admin/ai/test', { provider, ...overrides }).then((r) => r.data.data),
   storagePolicy: () => api.get('/admin/storage/policy').then((r) => r.data.data),
   saveStoragePolicy: (payload) =>
     api.patch('/admin/storage/policy', payload).then((r) => r.data.data),

@@ -56,6 +56,8 @@ services:
         sync: false
       - key: GOOGLE_TOKEN_ENCRYPTION_KEY
         sync: false
+      - key: BREVO_API_KEY
+        sync: false
       - key: BREVO_SMTP_HOST
         value: smtp-relay.brevo.com
       - key: BREVO_SMTP_PORT
@@ -153,6 +155,8 @@ services:
       - key: GOOGLE_REDIRECT_URI
         sync: false
       - key: GOOGLE_TOKEN_ENCRYPTION_KEY
+        sync: false
+      - key: BREVO_API_KEY
         sync: false
       - key: BREVO_SMTP_HOST
         value: smtp-relay.brevo.com

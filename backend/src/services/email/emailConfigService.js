@@ -21,12 +21,18 @@ export const DEFAULT_EMAIL_CONFIG = {
     app_update: 'brevo',
   },
   brevo: {
-    enabled: Boolean(env.brevo.smtpUser && env.brevo.smtpKey && env.brevo.senderEmail),
+    enabled: Boolean(
+      (env.brevo.apiKey ||
+        (env.brevo.smtpKey && env.brevo.smtpKey.startsWith('xkeysib-')) ||
+        (env.brevo.smtpUser && env.brevo.smtpKey)) &&
+        (env.brevo.senderEmail || env.gmail.userEmail)
+    ),
     smtpHost: env.brevo.smtpHost || 'smtp-relay.brevo.com',
     smtpPort: Number(env.brevo.smtpPort || 587),
     encryption: 'starttls',
     smtpUser: env.brevo.smtpUser || '',
     smtpKeyEncrypted: '',
+    apiKeyEncrypted: '',
     senderEmail: env.brevo.senderEmail || '',
     senderName: env.brevo.senderName || 'Meridian',
   },
@@ -72,7 +78,11 @@ export async function getRawEmailConfig() {
   if (mongoose.connection.readyState !== 1) {
     return {
       ...base,
-      brevo: { ...base.brevo, smtpKey: env.brevo.smtpKey || '' },
+      brevo: {
+        ...base.brevo,
+        smtpKey: env.brevo.smtpKey || '',
+        apiKey: env.brevo.apiKey || '',
+      },
       gmail: {
         ...base.gmail,
         appPassword: env.gmail.appPassword || '',
@@ -101,6 +111,9 @@ export async function getRawEmailConfig() {
       smtpKey: merged.brevo.smtpKeyEncrypted
         ? decryptSafe(merged.brevo.smtpKeyEncrypted)
         : env.brevo.smtpKey || '',
+      apiKey: merged.brevo.apiKeyEncrypted
+        ? decryptSafe(merged.brevo.apiKeyEncrypted)
+        : env.brevo.apiKey || '',
     },
     gmail: {
       ...merged.gmail,
@@ -119,6 +132,13 @@ export async function getRawEmailConfig() {
 
 export async function getMaskedEmailConfig() {
   const cfg = await getRawEmailConfig();
+  const effectiveApiKey =
+    cfg.brevo.apiKey ||
+    (String(cfg.brevo.smtpKey || '').startsWith('xkeysib-') ? cfg.brevo.smtpKey : '');
+  const effectiveSmtpKey = String(cfg.brevo.smtpKey || '').startsWith('xkeysib-')
+    ? ''
+    : cfg.brevo.smtpKey;
+
   return {
     primaryProvider: cfg.primaryProvider,
     fallbackProvider: cfg.fallbackProvider,
@@ -127,12 +147,15 @@ export async function getMaskedEmailConfig() {
     routing: cfg.routing,
     brevo: {
       enabled: Boolean(cfg.brevo.enabled),
+      effectiveMode: effectiveApiKey ? 'http_api' : 'smtp',
       smtpHost: cfg.brevo.smtpHost,
       smtpPort: cfg.brevo.smtpPort,
       encryption: cfg.brevo.encryption,
       smtpUser: cfg.brevo.smtpUser,
-      hasSmtpKey: Boolean(cfg.brevo.smtpKey),
-      smtpKeyMasked: maskSecretValue(cfg.brevo.smtpKey),
+      hasSmtpKey: Boolean(effectiveSmtpKey),
+      smtpKeyMasked: maskSecretValue(effectiveSmtpKey),
+      hasApiKey: Boolean(effectiveApiKey),
+      apiKeyMasked: maskSecretValue(effectiveApiKey),
       senderEmail: cfg.brevo.senderEmail,
       senderName: cfg.brevo.senderName,
     },
@@ -189,7 +212,17 @@ export async function updateEmailConfig(patch = {}, actorUserId = null) {
     if (patch.brevo.clearSmtpKey) {
       b.smtpKeyEncrypted = '';
     } else if (typeof patch.brevo.smtpKey === 'string' && patch.brevo.smtpKey.trim()) {
-      b.smtpKeyEncrypted = encryptSecret(patch.brevo.smtpKey.trim(), getKey());
+      const trimmedKey = patch.brevo.smtpKey.trim();
+      if (trimmedKey.startsWith('xkeysib-')) {
+        b.apiKeyEncrypted = encryptSecret(trimmedKey, getKey());
+      } else {
+        b.smtpKeyEncrypted = encryptSecret(trimmedKey, getKey());
+      }
+    }
+    if (patch.brevo.clearApiKey) {
+      b.apiKeyEncrypted = '';
+    } else if (typeof patch.brevo.apiKey === 'string' && patch.brevo.apiKey.trim()) {
+      b.apiKeyEncrypted = encryptSecret(patch.brevo.apiKey.trim(), getKey());
     }
     next.brevo = b;
   }

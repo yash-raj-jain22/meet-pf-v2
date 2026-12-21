@@ -290,6 +290,53 @@ describe('Upgrade Master Suite: Email, Newsletter, RBAC, Support, AI, Multi-Clou
     const restoreRes = await ownerAgent.post('/api/v1/admin/email/templates/welcome/restore');
     assert.equal(restoreRes.status, 200);
 
+    // 7. Brevo xkeysib- key auto-routes via Brevo HTTPS REST API v3 (port 443, avoids Render SMTP port-587 blocks)
+    const origFetch = globalThis.fetch;
+    const brevoApiCalls = [];
+    try {
+      await ownerAgent.patch('/api/v1/admin/email/config').send({
+        brevo: {
+          enabled: true,
+          smtpKey: 'xkeysib-test-rest-api-key-0001',
+          senderEmail: 'hello@meridian.local',
+        },
+      });
+      globalThis.fetch = async (url, init = {}) => {
+        if (String(url).startsWith('https://api.brevo.com/v3/')) {
+          brevoApiCalls.push({ url: String(url), headers: init.headers, body: init.body ? JSON.parse(init.body) : null });
+          return new Response(JSON.stringify({ messageId: '<api-v3-1@brevo>' }), { status: 201 });
+        }
+        return origFetch(url, init);
+      };
+      const apiSend = await sendEmail({
+        to: 'restapi@example.com',
+        subject: 'HTTPS API v3 Check',
+        html: '<p>Hello via REST v3</p>',
+        category: 'transactional',
+        attachments: [{ filename: 'invite.ics', content: 'BEGIN:VCALENDAR\nEND:VCALENDAR' }],
+      });
+      assert.equal(apiSend.provider, 'brevo');
+      assert.equal(apiSend.status, 'accepted');
+      assert.equal(brevoApiCalls.length, 1);
+      assert.equal(brevoApiCalls[0].headers['api-key'], 'xkeysib-test-rest-api-key-0001');
+      assert.equal(brevoApiCalls[0].body.attachment[0].name, 'invite.ics');
+
+      const verifyRes = await ownerAgent.post('/api/v1/admin/email/verify');
+      assert.equal(verifyRes.status, 200);
+      assert.equal(verifyRes.body.data.status.brevo.mode, 'http_api');
+      assert.equal(verifyRes.body.data.status.brevo.reachable, true);
+    } finally {
+      globalThis.fetch = origFetch;
+      await ownerAgent.patch('/api/v1/admin/email/config').send({
+        brevo: {
+          enabled: true,
+          clearApiKey: true,
+          smtpKey: 'super-secret-brevo-key',
+          senderEmail: 'hello@meridian.local',
+        },
+      });
+    }
+
     // Verify real email dashboard logs
     const emailDash = await ownerAgent.get('/api/v1/admin/email/overview?days=30');
     assert.equal(emailDash.status, 200);
@@ -726,8 +773,31 @@ describe('Upgrade Master Suite: Email, Newsletter, RBAC, Support, AI, Multi-Clou
     assert.equal(externalCalled, false);
     assert.equal(tOptOut.body.data.transcript.aiSummary.provider, 'extractive-local');
 
-    // Restore allowExternalAi & check admin AI monitoring logs
+    // Restore allowExternalAi & check admin AI test endpoint + monitoring logs
     await ownerAgent.patch('/api/v1/users/preferences').send({ privacy: { allowExternalAi: true } });
+    setAiProviderTestOverrides({
+      groq: {
+        isConfigured: () => true,
+        async generate({ model }) {
+          return {
+            provider: 'groq',
+            model: model || 'openai/gpt-oss-20b',
+            text: 'OK',
+            promptTokens: 12,
+            completionTokens: 2,
+            totalTokens: 14,
+            latencyMs: 31,
+          };
+        },
+      },
+    });
+    const testAiRes = await ownerAgent
+      .post('/api/v1/admin/ai/test')
+      .send({ provider: 'groq', model: 'openai/gpt-oss-20b' });
+    assert.equal(testAiRes.status, 200);
+    assert.equal(testAiRes.body.data.result.ok, true);
+    assert.equal(testAiRes.body.data.result.reachable, true);
+
     const aiAdmin = await ownerAgent.get('/api/v1/admin/ai/config?days=30');
     assert.equal(aiAdmin.status, 200);
     assert.ok(aiAdmin.body.data.monitoring.fallbackCount >= 1);

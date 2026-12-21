@@ -18,8 +18,8 @@ Populate `MONGODB_URI`, `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, 
 ### Personal Cloud Storage & OAuth Setup (Drive, OneDrive, Dropbox)
 1. **Google Drive:** Create an OAuth 2.0 **Web application** client in Google Cloud Console, enable the Google Drive API, and add `http://localhost:5000/api/v1/integrations/google-drive/callback` (production: `https://<api-domain>/api/v1/integrations/google-drive/callback`). Uses narrow `drive.file` + `userinfo.email` scopes; each user owns their encrypted refresh token (`GOOGLE_TOKEN_ENCRYPTION_KEY`, AES-256-GCM).
 2. **OneDrive & Dropbox (Optional):** Configure OAuth client credentials in `.env` or inside **Admin Panel → Storage & Retention** (`https://<api-domain>/api/v1/integrations/storage/onedrive/callback` and `.../dropbox/callback`).
-3. **Email Providers (Brevo & Gmail SMTP):** Configure Brevo SMTP and/or Gmail OAuth 2.0 (`https://<api-domain>/api/v1/admin/email/gmail/callback`), sender identity, templates, automations, and announcements in **Admin Panel → Email & Automation**.
-4. **Cloudinary Avatars:** Signed uploads target `avatars/<userId>` with `cloudinary_cloud_name`, `cloudinary_api_key`, and `cloudinary_api_secret`.
+3. **Email Providers (Brevo & Gmail SMTP):** Configure Brevo REST API v3 (`BREVO_API_KEY` / `xkeysib-...`, recommended on Render where port `587` SMTP may time out) or SMTP Relay (`BREVO_SMTP_*`), and/or Gmail OAuth 2.0 (`https://<api-domain>/api/v1/admin/email/gmail/callback`), sender identity, templates, automations, and announcements in **Admin Panel → Email & Automation**.
+4. **Cloudinary Avatars:** Signed uploads target `meridian/avatars` with `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET`.
 
 ### 2. Install & Run
 ```bash

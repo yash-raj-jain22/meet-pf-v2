@@ -4,9 +4,10 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-dotenv.config({ path: path.resolve(__dirname, '../../.env') });
-
 const nodeEnv = process.env.NODE_ENV || 'development';
+if (nodeEnv !== 'test') {
+  dotenv.config({ path: path.resolve(__dirname, '../../.env') });
+}
 const isProduction = nodeEnv === 'production';
 const isTest = nodeEnv === 'test';
 
@@ -72,6 +73,7 @@ export const env = {
     smtpPort: Number(process.env.BREVO_SMTP_PORT || 587),
     smtpUser: process.env.BREVO_SMTP_USER || '',
     smtpKey: process.env.BREVO_SMTP_KEY || '',
+    apiKey: process.env.BREVO_API_KEY || '',
     senderEmail: process.env.BREVO_SENDER_EMAIL || '',
     senderName: process.env.BREVO_SENDER_NAME || 'Meridian',
   },
@@ -87,7 +89,7 @@ export const env = {
   },
   ai: {
     groqApiKey: process.env.GROQ_API_KEY || '',
-    groqModel: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile',
+    groqModel: process.env.GROQ_MODEL || 'openai/gpt-oss-20b',
     openaiApiKey: process.env.OPENAI_API_KEY || '',
     openaiModel: process.env.OPENAI_MODEL || 'gpt-4o-mini',
     geminiApiKey: process.env.GEMINI_API_KEY || '',
@@ -136,10 +138,14 @@ export function isGoogleDriveConfigured() {
 }
 
 export function isBrevoConfigured() {
+  const sender = env.brevo.senderEmail || env.gmail.userEmail;
+  if (!sender) return false;
+  if (env.brevo.apiKey || String(env.brevo.smtpKey || '').startsWith('xkeysib-')) {
+    return true;
+  }
   return Boolean(
     env.brevo.smtpHost &&
       env.brevo.smtpUser &&
-      env.brevo.smtpKey &&
-      env.brevo.senderEmail
+      env.brevo.smtpKey
   );
 }

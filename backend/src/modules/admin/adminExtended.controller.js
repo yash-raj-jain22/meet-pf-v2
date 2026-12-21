@@ -410,7 +410,10 @@ export const saveAiAdmin = asyncHandler(async (req, res) => {
 });
 
 export const testAiAdmin = asyncHandler(async (req, res) => {
-  const result = await testAiProviderConnection(req.body.provider);
+  const result = await testAiProviderConnection(req.body.provider, {
+    apiKey: typeof req.body.apiKey === 'string' ? req.body.apiKey.trim() : '',
+    model: typeof req.body.model === 'string' ? req.body.model.trim() : '',
+  });
   res.json({ ok: true, data: { result } });
 });
 
