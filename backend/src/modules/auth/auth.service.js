@@ -318,6 +318,7 @@ export async function verifyGoogleIdTokenPayload(idToken, expectedClientId) {
 export async function authenticateWithGoogle(
   {
     idToken,
+    expectedClientId,
     signupToken,
     acceptedTerms = false,
     acknowledgedPrivacy = false,
@@ -354,7 +355,15 @@ export async function authenticateWithGoogle(
     if (!idToken) {
       throw ApiError.badRequest('Google ID token is required', 'MISSING_GOOGLE_TOKEN');
     }
-    googlePayload = await verifyGoogleIdTokenPayload(idToken, authSettings.googleClientId);
+    let audience = expectedClientId || authSettings.googleClientId;
+    if (!expectedClientId) {
+      try {
+        audience = resolveGoogleSignInOAuthConfig(authSettings).clientId;
+      } catch {
+        // Keep authSettings.googleClientId when only client-side ID token is configured
+      }
+    }
+    googlePayload = await verifyGoogleIdTokenPayload(idToken, audience);
   }
 
   const normalizedEmail = String(googlePayload.email).trim().toLowerCase();
@@ -731,6 +740,7 @@ export async function handleGoogleSignInOAuthCallback(
       result = await authenticateWithGoogle(
         {
           idToken,
+          expectedClientId: clientId,
           acceptedTerms: Boolean(statePayload.acceptedTerms),
           acknowledgedPrivacy: Boolean(statePayload.acknowledgedPrivacy),
           newsletterOptIn: Boolean(statePayload.newsletterOptIn),

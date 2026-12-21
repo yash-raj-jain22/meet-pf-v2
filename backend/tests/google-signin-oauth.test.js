@@ -264,6 +264,32 @@ describe('Google Sign-In Server-Side OAuth Code Flow', () => {
       'http://localhost:5000/api/v1/integrations/google-drive/callback'
     );
 
+    const state = parsed.searchParams.get('state');
+    setGoogleSignInOAuthTestHandlers({
+      exchangeCode: async () => ({ idToken: 'mock-id-token-stale-setting-check' }),
+    });
+    setGoogleSignInTestVerifier(async (_token, expectedAud) => {
+      assert.equal(expectedAud, 'test-google-client-id.apps.googleusercontent.com');
+      return {
+        sub: 'google-sub-stale-003',
+        email: 'stale.fallback@example.com',
+        name: 'Stale Fallback',
+        email_verified: true,
+      };
+    });
+
+    const cbRes = await request(app)
+      .get('/api/v1/integrations/google-drive/callback')
+      .query({ code: 'mock-code-stale', state });
+    assert.equal(cbRes.status, 302);
+    const exCode = new URL(cbRes.headers.location).searchParams.get('google_oauth_code');
+    const exRes = await request(app)
+      .post('/api/v1/auth/google/exchange')
+      .send({ code: exCode });
+    assert.equal(exRes.status, 200);
+    assert.equal(exRes.body.data.requiresConsent, true);
+    assert.equal(exRes.body.data.email, 'stale.fallback@example.com');
+
     await SystemSetting.deleteOne({ key: 'auth' });
   });
 });
