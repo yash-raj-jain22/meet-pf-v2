@@ -1,5 +1,241 @@
-import { env } from '../config/env.js';
+import mongoose from 'mongoose';
 import { logger } from '../config/logger.js';
+import { AIUsageLog, User } from '../database/models/index.js';
+import { getRawAiConfig } from './ai/aiConfigService.js';
+import { GeminiProvider } from './ai/geminiProvider.js';
+import { GroqProvider } from './ai/groqProvider.js';
+
+let aiProviderOverrides = null;
+
+/**
+ * Deterministic test hook for Groq / Gemini fallback tests without external calls.
+ */
+export function setAiProviderTestOverrides(overrides = null) {
+  aiProviderOverrides = overrides;
+}
+
+function getProviderModule(name) {
+  if (aiProviderOverrides?.[name]) return aiProviderOverrides[name];
+  if (name === 'groq') return GroqProvider;
+  if (name === 'gemini') return GeminiProvider;
+  return null;
+}
+
+export function isTransientAiError(err) {
+  const status = Number(err?.status || err?.response?.status || 0);
+  const code = String(err?.code || '').toUpperCase();
+  const msg = String(err?.message || '').toLowerCase();
+
+  // Never failover or retry bad payload (400), invalid key (401), permission denied (403)
+  if ([400, 401, 403, 404, 422].includes(status)) {
+    return false;
+  }
+  if (['NO_API_KEY', 'INVALID_PAYLOAD'].includes(code)) {
+    return false;
+  }
+  if (
+    msg.includes('invalid api key') ||
+    msg.includes('api key not valid') ||
+    msg.includes('unauthorized') ||
+    msg.includes('bad request')
+  ) {
+    return false;
+  }
+
+  // Transient outages / timeouts / rate limits
+  if ([408, 429, 500, 502, 503, 504].includes(status)) return true;
+  if (['ABORT_ERR', 'ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'EAI_AGAIN'].includes(code)) {
+    return true;
+  }
+  if (
+    msg.includes('timeout') ||
+    msg.includes('timed out') ||
+    msg.includes('abort') ||
+    msg.includes('rate limit') ||
+    msg.includes('temporarily unavailable')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function estimateCost(providerCfg, totalTokens) {
+  const rate = Number(providerCfg?.costPer1MTokensUsd || 0);
+  if (!rate || !totalTokens) return 0;
+  return Number(((totalTokens / 1_000_000) * rate).toFixed(6));
+}
+
+async function logUsageSafe(entry) {
+  if (mongoose.connection.readyState !== 1) return;
+  await AIUsageLog.create(entry).catch(() => {});
+}
+
+async function checkDailyAiQuota(cfg) {
+  if (mongoose.connection.readyState !== 1) return;
+  const limit = Number(cfg.dailyRequestLimit || 500);
+  if (!limit) return;
+  const startOfDay = new Date();
+  startOfDay.setUTCHours(0, 0, 0, 0);
+  const countToday = await AIUsageLog.countDocuments({
+    createdAt: { $gte: startOfDay },
+    status: { $in: ['success', 'fallback_success'] },
+  });
+  if (countToday >= limit) {
+    throw Object.assign(new Error(`Daily AI request limit (${limit}) reached`), {
+      status: 429,
+      code: 'AI_DAILY_LIMIT_REACHED',
+    });
+  }
+}
+
+function resolveFeatureChain(cfg, feature) {
+  const route = cfg.routing?.[feature] || {};
+  const primary =
+    route.provider && route.provider !== 'default' ? route.provider : cfg.defaultProvider || 'groq';
+  let fallback =
+    route.fallback && route.fallback !== 'default' ? route.fallback : cfg.fallbackProvider || 'none';
+  if (fallback === primary) fallback = 'none';
+  return { primary, fallback };
+}
+
+export async function runAiTaskWithFallback({
+  feature = 'meeting_summary',
+  systemPrompt,
+  userPrompt,
+  jsonMode = false,
+  userId = null,
+  meetingId = null,
+  forceProvider = '',
+}) {
+  if (userId && mongoose.connection.readyState === 1) {
+    const u = await User.findById(userId).select('preferences.privacy');
+    if (u?.preferences?.privacy?.allowExternalAi === false) {
+      return { skippedByPrivacy: true, reason: 'EXTERNAL_AI_DISABLED_BY_USER' };
+    }
+  }
+
+  const cfg = await getRawAiConfig();
+  await checkDailyAiQuota(cfg);
+
+  const { primary, fallback } = forceProvider
+    ? { primary: forceProvider, fallback: 'none' }
+    : resolveFeatureChain(cfg, feature);
+
+  const tried = new Set();
+  const tryOrder = [primary, ...(fallback && fallback !== 'none' ? [fallback] : [])];
+  let primaryErr = null;
+  let primaryName = '';
+
+  for (let i = 0; i < tryOrder.length; i += 1) {
+    const name = tryOrder[i];
+    if (!name || tried.has(name)) continue;
+    tried.add(name);
+
+    const impl = getProviderModule(name);
+    const providerCfg = cfg[name] || {};
+    const hasOverride = Boolean(aiProviderOverrides?.[name]);
+    const configured = hasOverride || (impl && impl.isConfigured(cfg));
+
+    if (!configured) {
+      if (i === 0) {
+        primaryName = name;
+        primaryErr = Object.assign(new Error(`${name} provider not configured`), {
+          status: 503,
+          code: 'PROVIDER_UNCONFIGURED',
+        });
+      }
+      continue;
+    }
+
+    const maxAttempts = i === 0 ? Math.max(1, Number(cfg.maxRetries || 0) + 1) : 1;
+    let lastAttemptErr = null;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        const res = await impl.generate({
+          apiKey: providerCfg.apiKey,
+          model: providerCfg.model,
+          systemPrompt,
+          userPrompt,
+          jsonMode,
+          timeoutMs: cfg.timeoutMs || 20000,
+        });
+
+        await logUsageSafe({
+          userId,
+          meetingId,
+          feature,
+          provider: name,
+          model: res.model || providerCfg.model || '',
+          fallbackFrom: i > 0 ? primaryName : '',
+          status: i > 0 ? 'fallback_success' : 'success',
+          promptTokens: res.promptTokens || 0,
+          completionTokens: res.completionTokens || 0,
+          totalTokens: res.totalTokens || 0,
+          estimatedCostUsd: estimateCost(providerCfg, res.totalTokens || 0),
+          latencyMs: res.latencyMs || 0,
+        });
+
+        return {
+          ...res,
+          fallbackUsed: i > 0,
+          fallbackFrom: i > 0 ? primaryName : '',
+        };
+      } catch (err) {
+        lastAttemptErr = err;
+        if (!isTransientAiError(err)) {
+          break;
+        }
+      }
+    }
+
+    await logUsageSafe({
+      userId,
+      meetingId,
+      feature,
+      provider: name,
+      model: providerCfg.model || '',
+      status: 'failed',
+      errorCode: String(lastAttemptErr?.code || lastAttemptErr?.status || 'AI_ERROR'),
+      errorMessage: String(lastAttemptErr?.message || 'AI request failed').slice(0, 240),
+    });
+
+    if (i === 0) {
+      primaryName = name;
+      primaryErr = lastAttemptErr;
+      // Do not fall back for bad auth keys or invalid payloads!
+      if (!isTransientAiError(lastAttemptErr) && lastAttemptErr?.code !== 'PROVIDER_UNCONFIGURED') {
+        throw lastAttemptErr;
+      }
+    } else {
+      throw Object.assign(
+        new Error(
+          `Both primary (${primaryName}) and fallback (${name}) AI providers failed: ${lastAttemptErr?.message || ''}`
+        ),
+        { status: lastAttemptErr?.status || 502 }
+      );
+    }
+  }
+
+  if (primaryErr) throw primaryErr;
+  return null;
+}
+
+export async function testAiProviderConnection(providerName) {
+  const res = await runAiTaskWithFallback({
+    feature: 'connection_test',
+    systemPrompt: 'Reply strictly with the word OK.',
+    userPrompt: 'Connection check',
+    jsonMode: false,
+    forceProvider: providerName,
+  });
+  return {
+    provider: providerName,
+    reachable: Boolean(res?.text),
+    model: res?.model || '',
+    latencyMs: res?.latencyMs || 0,
+  };
+}
 
 function buildPromptText(title, segments) {
   return segments
@@ -10,70 +246,6 @@ function buildPromptText(title, segments) {
     })
     .join('\n')
     .slice(0, 28000);
-}
-
-async function summarizeWithOpenAI(title, transcriptText) {
-  if (!env.ai.openaiApiKey) return null;
-  const response = await fetch('https://api.openai.com/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${env.ai.openaiApiKey}`,
-    },
-    body: JSON.stringify({
-      model: env.ai.openaiModel,
-      response_format: { type: 'json_object' },
-      temperature: 0.2,
-      messages: [
-        {
-          role: 'system',
-          content:
-            'You summarize meeting transcripts strictly into JSON with keys: overview (string), keyPoints (string[]), decisions (string[]), actionItems ({task, owner, dueCue}[]), keyTimestamps ({relativeSec, label}[]). Be concise and accurate.',
-        },
-        {
-          role: 'user',
-          content: `Meeting Title: ${title}\n\nTranscript:\n${transcriptText}`,
-        },
-      ],
-    }),
-  });
-  if (!response.ok) {
-    throw new Error(`OpenAI HTTP ${response.status}`);
-  }
-  const json = await response.json();
-  const content = json.choices?.[0]?.message?.content;
-  if (!content) throw new Error('Empty OpenAI summary response');
-  return { provider: `openai:${env.ai.openaiModel}`, ...JSON.parse(content) };
-}
-
-async function summarizeWithGemini(title, transcriptText) {
-  if (!env.ai.geminiApiKey) return null;
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    env.ai.geminiModel
-  )}:generateContent?key=${encodeURIComponent(env.ai.geminiApiKey)}`;
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      generationConfig: { responseMimeType: 'application/json', temperature: 0.2 },
-      contents: [
-        {
-          parts: [
-            {
-              text: `Summarize this meeting strictly as JSON with keys: overview (string), keyPoints (string[]), decisions (string[]), actionItems (array of {task, owner, dueCue}), keyTimestamps (array of {relativeSec, label}).\n\nTitle: ${title}\n\nTranscript:\n${transcriptText}`,
-            },
-          ],
-        },
-      ],
-    }),
-  });
-  if (!response.ok) {
-    throw new Error(`Gemini HTTP ${response.status}`);
-  }
-  const json = await response.json();
-  const text = json.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!text) throw new Error('Empty Gemini summary response');
-  return { provider: `gemini:${env.ai.geminiModel}`, ...JSON.parse(text) };
 }
 
 function deterministicExtractiveSummary(title, segments) {
@@ -94,7 +266,6 @@ function deterministicExtractiveSummary(title, segments) {
     return {
       ...plain,
       text: plain.text || '',
-      lower: (plain.text || '').toLowerCase(),
     };
   });
 
@@ -139,31 +310,43 @@ function deterministicExtractiveSummary(title, segments) {
   };
 }
 
-export async function generateTranscriptSummary({ title, segments }) {
-  const transcriptText = buildPromptText(title, segments);
+export async function generateTranscriptSummary({ title, segments, userId = null, meetingId = null }) {
   if (!segments.length) {
     return deterministicExtractiveSummary(title, segments);
   }
+  const transcriptText = buildPromptText(title, segments);
 
   try {
-    const openai = await summarizeWithOpenAI(title, transcriptText);
-    if (openai) return openai;
+    const res = await runAiTaskWithFallback({
+      feature: 'meeting_summary',
+      userId,
+      meetingId,
+      jsonMode: true,
+      systemPrompt:
+        'Summarize meeting transcripts strictly into JSON with keys: overview (string), keyPoints (string[]), decisions (string[]), actionItems ({task, owner, dueCue}[]), keyTimestamps ({relativeSec, label}[]). Be concise and accurate.',
+      userPrompt: `Meeting Title: ${title}\n\nTranscript:\n${transcriptText}`,
+    });
+    if (res && !res.skippedByPrivacy && res.text) {
+      return {
+        provider: `${res.provider}:${res.model}`,
+        fallbackUsed: Boolean(res.fallbackUsed),
+        ...JSON.parse(res.text),
+      };
+    }
   } catch (err) {
-    logger.warn({ err }, 'OpenAI summary failed, trying next provider');
-  }
-
-  try {
-    const gemini = await summarizeWithGemini(title, transcriptText);
-    if (gemini) return gemini;
-  } catch (err) {
-    logger.warn({ err }, 'Gemini summary failed, falling back to local extractive summary');
+    logger.warn({ err: err?.message }, 'External AI summary unavailable; using deterministic local summary');
   }
 
   return deterministicExtractiveSummary(title, segments);
 }
 
-export async function answerTranscriptQuestion({ title, segments, question }) {
-  const transcriptText = buildPromptText(title, segments);
+export async function answerTranscriptQuestion({
+  title,
+  segments,
+  question,
+  userId = null,
+  meetingId = null,
+}) {
   if (!segments.length) {
     return {
       answer: 'This meeting does not have transcript segments yet.',
@@ -172,70 +355,30 @@ export async function answerTranscriptQuestion({ title, segments, question }) {
     };
   }
 
-  if (env.ai.openaiApiKey) {
-    try {
-      const response = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${env.ai.openaiApiKey}`,
-        },
-        body: JSON.stringify({
-          model: env.ai.openaiModel,
-          temperature: 0.2,
-          messages: [
-            {
-              role: 'system',
-              content: 'Answer questions strictly based on the provided meeting transcript. Quote timestamps if relevant.',
-            },
-            {
-              role: 'user',
-              content: `Meeting: ${title}\n\nTranscript:\n${transcriptText}\n\nQuestion: ${question}`,
-            },
-          ],
-        }),
-      });
-      if (response.ok) {
-        const json = await response.json();
-        const answer = json.choices?.[0]?.message?.content;
-        if (answer) return { answer, citations: [], provider: `openai:${env.ai.openaiModel}` };
-      }
-    } catch (err) {
-      logger.warn({ err }, 'OpenAI transcript Q&A failed, falling back');
+  const transcriptText = buildPromptText(title, segments);
+
+  try {
+    const res = await runAiTaskWithFallback({
+      feature: 'transcript_qa',
+      userId,
+      meetingId,
+      jsonMode: false,
+      systemPrompt:
+        'Answer questions strictly based on the provided meeting transcript. Quote timestamps if relevant.',
+      userPrompt: `Meeting: ${title}\n\nTranscript:\n${transcriptText}\n\nQuestion: ${question}`,
+    });
+    if (res && !res.skippedByPrivacy && res.text) {
+      return {
+        answer: res.text,
+        citations: [],
+        provider: `${res.provider}:${res.model}`,
+        fallbackUsed: Boolean(res.fallbackUsed),
+      };
     }
+  } catch (err) {
+    logger.warn({ err: err?.message }, 'External AI transcript Q&A failed; falling back to local relevance match');
   }
 
-  if (env.ai.geminiApiKey) {
-    try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-        env.ai.geminiModel
-      )}:generateContent?key=${encodeURIComponent(env.ai.geminiApiKey)}`;
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                {
-                  text: `Answer strictly based on this meeting transcript:\n\n${transcriptText}\n\nQuestion: ${question}`,
-                },
-              ],
-            },
-          ],
-        }),
-      });
-      if (response.ok) {
-        const json = await response.json();
-        const answer = json.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (answer) return { answer, citations: [], provider: `gemini:${env.ai.geminiModel}` };
-      }
-    } catch (err) {
-      logger.warn({ err }, 'Gemini transcript Q&A failed, falling back');
-    }
-  }
-
-  // Deterministic keyword relevance matching fallback
   const terms = String(question)
     .toLowerCase()
     .split(/\W+/)

@@ -53,7 +53,7 @@ export const updatePreferencesSchema = z.object({
     .optional(),
   recording: z
     .object({
-      defaultDestination: z.enum(['google_drive', 'app_storage', 'ask']).optional(),
+      defaultDestination: z.enum(['google_drive', 'onedrive', 'dropbox', 'app_storage', 'ask']).optional(),
       defaultMode: z.enum(['video', 'audio_only']).optional(),
       defaultAccessPolicy: z.enum(['host_only', 'participants', 'invited']).optional(),
       retentionDays: z.number().int().min(1).max(365).optional(),
@@ -65,6 +65,15 @@ export const updatePreferencesSchema = z.object({
       emailEnabled: z.boolean().optional(),
       inAppEnabled: z.boolean().optional(),
       meetingRemindersEnabled: z.boolean().optional(),
+      chatPreviewMode: z.enum(['full', 'sender_only', 'hidden']).optional(),
+      muteChatToasts: z.boolean().optional(),
+      muteDuringScreenShare: z.boolean().optional(),
+      desktopNotifications: z.boolean().optional(),
+    })
+    .optional(),
+  privacy: z
+    .object({
+      allowExternalAi: z.boolean().optional(),
     })
     .optional(),
   appearance: z
@@ -80,4 +89,27 @@ export const deleteAccountSchema = z.object({
   confirmText: z.literal('DELETE', {
     errorMap: () => ({ message: 'Type DELETE exactly to confirm account removal' }),
   }),
+});
+
+export const avatarSignatureSchema = z.object({
+  mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp'], {
+    errorMap: () => ({ message: 'Only JPEG, PNG, and WebP images are allowed for avatars' }),
+  }),
+  sizeBytes: z
+    .number()
+    .int()
+    .positive()
+    .max(5 * 1024 * 1024, 'Avatar image must be 5 MB or smaller'),
+  width: z.number().int().positive().max(4096).optional(),
+  height: z.number().int().positive().max(4096).optional(),
+});
+
+export const saveAvatarSchema = z.object({
+  avatarUrl: z
+    .string()
+    .trim()
+    .min(1)
+    .max(600)
+    .refine((v) => /^https:\/\//i.test(v), 'Avatar URL must use HTTPS'),
+  publicId: z.string().trim().min(1).max(240),
 });

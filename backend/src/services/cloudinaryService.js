@@ -3,15 +3,20 @@ import { env, isCloudinaryConfigured } from '../config/env.js';
 import { ApiError } from '../utils/ApiError.js';
 
 let configured = false;
+let testOverrides = null;
+
+export function setCloudinaryTestOverrides(overrides = null) {
+  testOverrides = overrides;
+}
 
 function ensureCloudinary() {
-  if (!isCloudinaryConfigured()) {
+  if (!isCloudinaryConfigured() && !testOverrides) {
     throw ApiError.serviceUnavailable(
       'Cloudinary is not configured. Add CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET.',
       'CLOUDINARY_UNCONFIGURED'
     );
   }
-  if (!configured) {
+  if (!configured && isCloudinaryConfigured()) {
     cloudinary.config({
       cloud_name: env.cloudinary.cloudName,
       api_key: env.cloudinary.apiKey,
@@ -23,34 +28,34 @@ function ensureCloudinary() {
   return cloudinary;
 }
 
-export function resolveCloudinaryResourceType(mimeType) {
-  if (mimeType.startsWith('image/')) return 'image';
-  if (mimeType.startsWith('video/') || mimeType.startsWith('audio/')) return 'video';
-  return 'raw';
-}
-
-export function createSignedUploadParams({ folder, publicId, resourceType = 'auto', deliveryType = 'authenticated' }) {
+export function createSignedUploadParams({ folder, publicId, resourceType = 'auto', deliveryType = 'authenticated', eager = '' }) {
   const sdk = ensureCloudinary();
   const timestamp = Math.floor(Date.now() / 1000);
+  const cloudName = env.cloudinary.cloudName || testOverrides?.cloudName || 'demo';
+  const apiKey = env.cloudinary.apiKey || testOverrides?.apiKey || 'demo-key';
+  const apiSecret = env.cloudinary.apiSecret || testOverrides?.apiSecret || 'demo-secret';
+
   const paramsToSign = {
     timestamp,
     folder,
     public_id: publicId,
     type: deliveryType,
+    ...(eager ? { eager } : {}),
   };
 
-  const signature = sdk.utils.api_sign_request(paramsToSign, env.cloudinary.apiSecret);
+  const signature = sdk.utils.api_sign_request(paramsToSign, apiSecret);
 
   return {
-    cloudName: env.cloudinary.cloudName,
-    apiKey: env.cloudinary.apiKey,
+    cloudName,
+    apiKey,
     timestamp,
     signature,
     folder,
     publicId,
     resourceType,
     deliveryType,
-    uploadUrl: `https://api.cloudinary.com/v1_1/${env.cloudinary.cloudName}/${resourceType}/upload`,
+    ...(eager ? { eager } : {}),
+    uploadUrl: `https://api.cloudinary.com/v1_1/${cloudName}/${resourceType}/upload`,
   };
 }
 
@@ -78,7 +83,16 @@ export function getSignedAuthenticatedUrl({ publicId, resourceType = 'raw', deli
   });
 }
 
+export function resolveCloudinaryResourceType(mimeType) {
+  if (mimeType.startsWith('image/')) return 'image';
+  if (mimeType.startsWith('video/') || mimeType.startsWith('audio/')) return 'video';
+  return 'raw';
+}
+
 export async function deleteCloudinaryAsset({ publicId, resourceType = 'raw', deliveryType = 'authenticated' }) {
+  if (testOverrides?.destroy) {
+    return testOverrides.destroy({ publicId, resourceType, deliveryType });
+  }
   if (!isCloudinaryConfigured() || !publicId) return null;
   const sdk = ensureCloudinary();
   return sdk.uploader.destroy(publicId, {

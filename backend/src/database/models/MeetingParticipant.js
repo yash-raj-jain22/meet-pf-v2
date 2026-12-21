@@ -29,9 +29,21 @@ const meetingParticipantSchema = new mongoose.Schema(
       trim: true,
       maxlength: 80,
     },
+    avatarUrl: {
+      type: String,
+      default: '',
+    },
     avatarColor: {
       type: String,
       default: '#2563EB',
+    },
+    isObserver: {
+      type: Boolean,
+      default: false,
+    },
+    observerAdminName: {
+      type: String,
+      default: '',
     },
     role: {
       type: String,

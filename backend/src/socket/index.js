@@ -11,6 +11,7 @@ import { Meeting, MeetingParticipant, Transcript } from '../database/models/inde
 import { persistAndBroadcastChatMessage, sendChatSchema } from '../modules/chat/chat.service.js';
 import { getAuthoritativeMeetingState } from '../modules/meetings/meetings.service.js';
 import { syncLiveKitParticipantPermissions } from '../services/livekitService.js';
+import { consumeRateLimit } from '../services/rateLimitService.js';
 import {
   handleSocketDisconnected,
   recordHeartbeat,
@@ -266,6 +267,28 @@ export function initSocketServer(httpServer) {
       try {
         const ctx = await resolveSessionContext(payload.meetingCode, ack);
         if (!ctx || !ctx.participant) return;
+        if (ctx.participant.isObserver) {
+          if (ack) ack({ ok: false, error: 'Support observers cannot send reactions' });
+          return;
+        }
+        const rl = await consumeRateLimit({
+          category: 'chat_reaction',
+          identifier: `p:${ctx.participant.participantIdentity}`,
+          userId: ctx.participant.userId || null,
+          meetingCode: ctx.meeting.meetingCode,
+          route: 'socket:reaction:send',
+        });
+        if (!rl.allowed) {
+          if (ack) {
+            ack({
+              ok: false,
+              code: 'RATE_LIMITED',
+              retryAfterSec: rl.retryAfterSec,
+              error: rl.message,
+            });
+          }
+          return;
+        }
         if (!ctx.meeting.activitiesPolicy.reactionsEnabled && !ctx.isModerator) {
           if (ack) ack({ ok: false, error: 'Reactions are disabled by host' });
           return;
@@ -291,6 +314,28 @@ export function initSocketServer(httpServer) {
       try {
         const ctx = await resolveSessionContext(payload.meetingCode, ack);
         if (!ctx) return;
+        if (ctx.participant?.isObserver) {
+          if (ack) ack({ ok: false, error: 'Support observers cannot send chat messages' });
+          return;
+        }
+        const rl = await consumeRateLimit({
+          category: 'chat_message',
+          identifier: `p:${ctx.participant?.participantIdentity || socket.id}`,
+          userId: ctx.participant?.userId || null,
+          meetingCode: ctx.meeting.meetingCode,
+          route: 'socket:chat:send',
+        });
+        if (!rl.allowed) {
+          if (ack) {
+            ack({
+              ok: false,
+              code: 'RATE_LIMITED',
+              retryAfterSec: rl.retryAfterSec,
+              error: rl.message,
+            });
+          }
+          return;
+        }
         const parsed = sendChatSchema.parse(payload);
         const message = await persistAndBroadcastChatMessage({
           meeting: ctx.meeting,

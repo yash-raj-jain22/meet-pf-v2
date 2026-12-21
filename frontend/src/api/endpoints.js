@@ -20,6 +20,10 @@ export const authApi = {
 
 export const usersApi = {
   updateProfile: (payload) => api.patch('/users/profile', payload).then((r) => r.data.data),
+  getAvatarSignature: (payload) =>
+    api.post('/users/avatar/signature', payload).then((r) => r.data.data),
+  saveAvatar: (payload) => api.patch('/users/avatar', payload).then((r) => r.data.data),
+  removeAvatar: () => api.delete('/users/avatar').then((r) => r.data.data),
   updatePreferences: (payload) => api.patch('/users/preferences', payload).then((r) => r.data.data),
   notifications: (params = {}) =>
     api.get('/users/notifications', { params }).then((r) => r.data.data),
@@ -78,6 +82,10 @@ export const meetingsApi = {
   summary: (code) =>
     api.get(`/meetings/${encodeURIComponent(code)}/summary`).then((r) => r.data.data),
   audit: (code) => api.get(`/meetings/${encodeURIComponent(code)}/audit`).then((r) => r.data.data),
+  respondObserverRequest: (code, sessionId, decision) =>
+    api
+      .post(`/meetings/${encodeURIComponent(code)}/support/respond`, { sessionId, decision })
+      .then((r) => r.data.data),
 };
 
 export const templatesApi = {
@@ -221,6 +229,25 @@ export const integrationsApi = {
     api.patch('/integrations/google-drive/preferences', payload).then((r) => r.data.data),
   disconnectGoogleDrive: () =>
     api.post('/integrations/google-drive/disconnect').then((r) => r.data.data),
+  storageStatus: () => api.get('/integrations/storage/status').then((r) => r.data.data),
+  updateStoragePreferences: (payload) =>
+    api.patch('/integrations/storage/preferences', payload).then((r) => r.data.data),
+  cloudConnectUrl: (provider, returnTo = '/settings?tab=recording') =>
+    api
+      .get(`/integrations/storage/${encodeURIComponent(provider)}/connect-url`, {
+        params: { returnTo },
+      })
+      .then((r) => r.data.data),
+  cloudTest: (provider) =>
+    api.post(`/integrations/storage/${encodeURIComponent(provider)}/test`).then((r) => r.data.data),
+  cloudFolders: (provider) =>
+    api.get(`/integrations/storage/${encodeURIComponent(provider)}/folders`).then((r) => r.data.data),
+  cloudCreateFolder: (provider, name) =>
+    api
+      .post(`/integrations/storage/${encodeURIComponent(provider)}/folders`, { name })
+      .then((r) => r.data.data),
+  cloudDisconnect: (provider) =>
+    api.post(`/integrations/storage/${encodeURIComponent(provider)}/disconnect`).then((r) => r.data.data),
 };
 
 export const transcriptsApi = {
@@ -285,6 +312,74 @@ export const adminApi = {
     api.post(`/admin/legal/revisions/${id}/unpublish`).then((r) => r.data.data),
   legalAcceptances: (params = {}) =>
     api.get('/admin/legal/acceptances', { params }).then((r) => r.data.data),
+  analytics: (range = '30d') =>
+    api.get('/admin/analytics', { params: { range } }).then((r) => r.data.data),
+  auditLogs: (limit = 80) =>
+    api.get('/admin/audit-logs', { params: { limit } }).then((r) => r.data.data),
+  roles: () => api.get('/admin/roles').then((r) => r.data.data),
+  createRole: (payload) => api.post('/admin/roles', payload).then((r) => r.data.data),
+  updateRole: (key, payload) =>
+    api.patch(`/admin/roles/${encodeURIComponent(key)}`, payload).then((r) => r.data.data),
+  deleteRole: (key) =>
+    api.delete(`/admin/roles/${encodeURIComponent(key)}`).then((r) => r.data.data),
+  assignUserRole: (id, adminRoleKey) =>
+    api.patch(`/admin/users/${id}/role`, { adminRoleKey }).then((r) => r.data.data),
+  supportSessions: () => api.get('/admin/support/sessions').then((r) => r.data.data),
+  requestObserverAccess: (code, reason, durationMinutes = 30) =>
+    api
+      .post(`/admin/support/meetings/${encodeURIComponent(code)}/request`, {
+        reason,
+        durationMinutes,
+      })
+      .then((r) => r.data.data),
+  joinObserverSession: (sessionId) =>
+    api.post(`/admin/support/sessions/${sessionId}/join`).then((r) => r.data.data),
+  endSupportSession: (sessionId) =>
+    api.post(`/admin/support/sessions/${sessionId}/end`).then((r) => r.data.data),
+  emailOverview: (days = 30) =>
+    api.get('/admin/email/overview', { params: { days } }).then((r) => r.data.data),
+  saveEmailConfig: (payload) => api.patch('/admin/email/config', payload).then((r) => r.data.data),
+  verifyEmailProviders: () => api.post('/admin/email/verify').then((r) => r.data.data),
+  sendTestEmail: (payload) => api.post('/admin/email/test', payload).then((r) => r.data.data),
+  gmailConnectUrl: (returnTo = '/admin?section=email') =>
+    api.get('/admin/email/gmail/connect-url', { params: { returnTo } }).then((r) => r.data.data),
+  emailTemplates: () => api.get('/admin/email/templates').then((r) => r.data.data),
+  updateEmailTemplate: (key, payload) =>
+    api.patch(`/admin/email/templates/${encodeURIComponent(key)}`, payload).then((r) => r.data.data),
+  restoreEmailTemplate: (key) =>
+    api.post(`/admin/email/templates/${encodeURIComponent(key)}/restore`).then((r) => r.data.data),
+  previewEmailTemplate: (key, payload) =>
+    api.post(`/admin/email/templates/${encodeURIComponent(key)}/preview`, payload).then((r) => r.data.data),
+  emailAutomations: () => api.get('/admin/email/automations').then((r) => r.data.data),
+  updateEmailAutomation: (key, payload) =>
+    api.patch(`/admin/email/automations/${encodeURIComponent(key)}`, payload).then((r) => r.data.data),
+  estimateCampaign: (payload) =>
+    api.post('/admin/email/campaigns/estimate', payload).then((r) => r.data.data),
+  createCampaign: (payload) =>
+    api.post('/admin/email/campaigns', payload).then((r) => r.data.data),
+  queueCampaign: (id, scheduledFor) =>
+    api.post(`/admin/email/campaigns/${id}/queue`, { scheduledFor }).then((r) => r.data.data),
+  cancelCampaign: (id) =>
+    api.post(`/admin/email/campaigns/${id}/cancel`).then((r) => r.data.data),
+  newsletterSubscribers: (params = {}) =>
+    api.get('/admin/newsletter/subscribers', { params }).then((r) => r.data.data),
+  updateSubscriber: (id, payload) =>
+    api.patch(`/admin/newsletter/subscribers/${id}`, payload).then((r) => r.data.data),
+  deleteSubscriber: (id) =>
+    api.delete(`/admin/newsletter/subscribers/${id}`).then((r) => r.data.data),
+  aiConfig: (days = 30) =>
+    api.get('/admin/ai/config', { params: { days } }).then((r) => r.data.data),
+  saveAiConfig: (payload) => api.patch('/admin/ai/config', payload).then((r) => r.data.data),
+  testAiProvider: (provider) =>
+    api.post('/admin/ai/test', { provider }).then((r) => r.data.data),
+  storagePolicy: () => api.get('/admin/storage/policy').then((r) => r.data.data),
+  saveStoragePolicy: (payload) =>
+    api.patch('/admin/storage/policy', payload).then((r) => r.data.data),
+  previewRetention: (days) =>
+    api.post('/admin/storage/retention/preview', { days }).then((r) => r.data.data),
+  rateLimits: () => api.get('/admin/rate-limits').then((r) => r.data.data),
+  updateRateLimit: (category, payload) =>
+    api.patch(`/admin/rate-limits/${encodeURIComponent(category)}`, payload).then((r) => r.data.data),
 };
 
 export const legalApi = {
@@ -292,4 +387,16 @@ export const legalApi = {
   document: (slug) => api.get(`/legal/documents/${encodeURIComponent(slug)}`).then((r) => r.data.data),
   myAcceptances: () => api.get('/legal/my-acceptances').then((r) => r.data.data),
   accept: (payload) => api.post('/legal/accept', payload).then((r) => r.data.data),
+};
+
+export const newsletterApi = {
+  subscribe: (payload) => api.post('/newsletter/subscribe', payload).then((r) => r.data.data),
+  verify: (token) =>
+    api.get('/newsletter/verify', { params: { token } }).then((r) => r.data.data),
+  getPreferences: (token) =>
+    api.get('/newsletter/preferences', { params: { token } }).then((r) => r.data.data),
+  updatePreferences: (payload) =>
+    api.patch('/newsletter/preferences', payload).then((r) => r.data.data),
+  unsubscribe: (payload) =>
+    api.post('/newsletter/unsubscribe', payload).then((r) => r.data.data),
 };

@@ -48,6 +48,13 @@ import {
   stopLiveKitEgress,
 } from '../../services/livekitService.js';
 import { createNotification } from '../../services/notificationService.js';
+import { getRawStoragePolicy } from '../../services/storage/storageConfigService.js';
+import {
+  deleteRecordingFromStorageProvider,
+  getCloudProviderImpl,
+  getUserAllStorageOverview,
+} from '../../services/storage/storageService.js';
+import { grantRecordingSupportConsent } from '../../services/supportModeService.js';
 import { logMeetingAudit } from '../../services/auditService.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
@@ -57,7 +64,7 @@ const startRecordingSchema = z.object({
   mode: z.enum(['video', 'audio_only']).default('video'),
   accessPolicy: z.enum(['host_only', 'participants', 'invited']).default('host_only'),
   retentionDays: z.number().int().min(1).max(365).default(30),
-  destination: z.enum(['google_drive', 'app_storage']),
+  destination: z.enum(['google_drive', 'onedrive', 'dropbox', 'app_storage']),
   folderId: z.string().trim().max(200).optional(),
   folderName: z.string().trim().max(160).optional(),
   preferClientCapture: z.boolean().optional(),
@@ -356,16 +363,23 @@ router.get(
     const rawRecordings = await Recording.find({ meetingId: req.meeting._id }).sort({ createdAt: -1 });
     const recordings = rawRecordings.map((r) => sanitizeRecordingForCaller(r, req.user?._id));
 
-    // Never fall back to meeting.hostId for another caller's Google Drive status
-    const driveSummary = req.user
-      ? (await getUserDriveStatus(req.user._id)).summary
-      : getSafeDriveSummary(null, null);
+    // Never fall back to meeting.hostId for another caller's personal storage status
+    const [driveSummary, allStorage, policy] = await Promise.all([
+      req.user
+        ? getUserDriveStatus(req.user._id).then((r) => r.summary)
+        : Promise.resolve(getSafeDriveSummary(null, null)),
+      req.user ? getUserAllStorageOverview(req.user._id) : Promise.resolve(null),
+      getRawStoragePolicy(),
+    ]);
     const appStorageAvailable = isCloudinaryConfigured() || isEgressS3Configured();
     const isPrimaryHost =
       Boolean(req.user) && String(req.meeting.hostId) === String(req.user._id);
     const allowCohostRecording = req.meeting.recordingPolicy?.mode === 'host_and_cohosts';
     const canStartRecording = Boolean(
-      req.user && (isPrimaryHost || (req.isModerator && allowCohostRecording))
+      policy.allowMeetingRecording &&
+        policy.allowPersistentRecordingStorage &&
+        req.user &&
+        (isPrimaryHost || (req.isModerator && allowCohostRecording))
     );
 
     res.json({
@@ -373,6 +387,10 @@ router.get(
       data: {
         recordings,
         capabilities: {
+          allowMeetingRecording: policy.allowMeetingRecording,
+          allowPersistentRecordingStorage: policy.allowPersistentRecordingStorage,
+          retentionEnabled: policy.retentionEnabled,
+          retentionDays: policy.retentionDays,
           googleDriveConfigured: isGoogleDriveConfigured(),
           driveConnected: driveSummary.connected,
           driveEmail: driveSummary.email,
@@ -380,7 +398,8 @@ router.get(
           driveLastError: driveSummary.lastError,
           selectedFolderId: driveSummary.selectedFolderId,
           selectedFolderName: driveSummary.selectedFolderName,
-          defaultDestination: driveSummary.defaultDestination,
+          defaultDestination: allStorage?.defaultDestination || driveSummary.defaultDestination,
+          cloudProviders: allStorage?.providers || {},
           appStorageAvailable,
           serverEgressAvailable: isEgressS3Configured(),
           cloudinaryConfigured: isCloudinaryConfigured(),
@@ -405,6 +424,20 @@ router.post(
       throw ApiError.unauthorized(
         'Sign in with your personal account to authorize and start a recording.',
         'AUTH_REQUIRED'
+      );
+    }
+
+    const policy = await getRawStoragePolicy();
+    if (!policy.allowMeetingRecording) {
+      throw ApiError.forbidden(
+        'Meeting recording is currently disabled by administrator policy.',
+        'RECORDING_DISABLED_BY_POLICY'
+      );
+    }
+    if (!policy.allowPersistentRecordingStorage) {
+      throw ApiError.forbidden(
+        'Persistent recording storage is currently disabled by administrator policy. No new stored recordings can be created.',
+        'RECORDING_STORAGE_DISABLED'
       );
     }
 
@@ -484,17 +517,40 @@ router.post(
         resolvedFolderId = folderId || driveSummary.selectedFolderId || 'root';
         resolvedFolderName = folderName || driveSummary.selectedFolderName || 'My Drive';
         driveAccountEmail = driveSummary.email;
+      } else if (destination === 'onedrive' || destination === 'dropbox') {
+        const impl = getCloudProviderImpl(destination);
+        const st = await impl.getStatus(ownerUser._id);
+        if (!st.enabledByAdmin) {
+          throw ApiError.forbidden(
+            `${destination} storage is disabled by administrator policy.`,
+            'PROVIDER_DISABLED'
+          );
+        }
+        if (!st.connected) {
+          throw ApiError.badRequest(
+            `${destination} is not connected for your account. Connect it in Settings first.`,
+            'CLOUD_PROVIDER_NOT_CONNECTED'
+          );
+        }
+        resolvedFolderId = folderId || st.selectedFolderId || '';
+        resolvedFolderName = folderName || st.selectedFolderName || destination;
+        driveAccountEmail = st.accountEmail || '';
       } else if (destination === 'app_storage') {
         if (!appStorageAvailable) {
           throw ApiError.serviceUnavailable(
-            'Application recording storage is not configured on this server. Connect your Google Drive instead.',
+            'Application recording storage is not configured on this server. Connect your personal cloud drive instead.',
             'APP_STORAGE_UNAVAILABLE'
           );
         }
       }
 
       const useServerEgress = !preferClientCapture && isEgressS3Configured();
-      const expiresAt = new Date(Date.now() + retentionDays * 24 * 60 * 60 * 1000);
+      const effectiveRetentionDays = policy.retentionEnabled
+        ? Math.min(retentionDays, policy.retentionDays || 30)
+        : retentionDays;
+      const expiresAt = policy.retentionEnabled
+        ? new Date(Date.now() + effectiveRetentionDays * 24 * 60 * 60 * 1000)
+        : null;
 
       rec = await Recording.create({
         meetingId: req.meeting._id,
@@ -513,10 +569,11 @@ router.post(
         googleDriveFolderId: resolvedFolderId,
         destinationFolderName: resolvedFolderName,
         driveAccountEmail,
+        cloudAccountEmail: driveAccountEmail,
         uploadStatus: 'pending',
         uploadProgress: 0,
         accessPolicy,
-        retentionDays,
+        retentionDays: effectiveRetentionDays,
         requestedAt: new Date(),
         expiresAt,
         consentAcknowledgedIdentities: req.participant
@@ -885,7 +942,7 @@ recordingDownloadRouter.get(
     // Strict ownership isolation: Recording dashboard exposes ONLY recordings owned by req.user
     const filter = {
       $or: [{ ownerId: req.user._id }, { startedByUserId: req.user._id }],
-      ...(destination === 'google_drive' || destination === 'app_storage'
+      ...(destination !== 'all' && ['google_drive', 'onedrive', 'dropbox', 'app_storage'].includes(destination)
         ? { destination }
         : {}),
     };
@@ -927,6 +984,32 @@ recordingDownloadRouter.get(
     if (!rec) throw ApiError.notFound('Recording not found');
 
     const { isOwner } = await authorizeRecordingAccess(rec, req.user._id);
+
+    if (rec.destination === 'onedrive' || rec.destination === 'dropbox') {
+      if (!rec.cloudFileId || rec.uploadStatus !== 'completed') {
+        throw ApiError.badRequest(
+          isOwner
+            ? rec.uploadError || `${rec.destination} upload is not completed yet`
+            : 'Recording upload is not completed yet'
+        );
+      }
+      const playToken = signRecordingPlayToken(req.user._id, rec._id);
+      const base = buildApiAbsoluteBase(req);
+      const downloadFlag = req.query.download === '1' ? '&download=1' : '';
+      const streamUrl = `${base}/recordings/${rec._id}/stream?playToken=${encodeURIComponent(
+        playToken
+      )}${downloadFlag}`;
+      return res.json({
+        ok: true,
+        data: {
+          url: streamUrl,
+          streamUrl,
+          ...(isOwner ? { driveWebViewLink: rec.cloudWebUrl || rec.driveWebViewLink } : {}),
+          destination: rec.destination,
+          expiresInSec: 900,
+        },
+      });
+    }
 
     if (rec.destination === 'google_drive') {
       if (!rec.driveFileId || rec.uploadStatus !== 'completed') {
@@ -998,6 +1081,28 @@ recordingDownloadRouter.get(
     }
 
     await authorizeRecordingAccess(rec, userId);
+
+    if (rec.destination === 'onedrive' || rec.destination === 'dropbox') {
+      if (!rec.cloudFileId) {
+        throw ApiError.badRequest(`Recording has not been uploaded to ${rec.destination}`);
+      }
+      const impl = getCloudProviderImpl(rec.destination);
+      const bodyStream = await impl.openDownloadStream(
+        rec.ownerId || rec.startedByUserId,
+        rec.cloudFileId
+      );
+      res.status(200);
+      res.setHeader('Content-Type', rec.mode === 'audio_only' ? 'audio/mp4' : 'video/mp4');
+      if (req.query.download === '1') {
+        const safeName = `${(rec.title || 'recording').replace(/[^a-zA-Z0-9._-]+/g, '_')}.${rec.format || 'mp4'}`;
+        res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+      }
+      bodyStream.on('error', () => {
+        if (!res.headersSent) res.status(502).end();
+        else res.end();
+      });
+      return bodyStream.pipe(res);
+    }
 
     if (rec.destination === 'google_drive') {
       if (!rec.driveFileId) {
@@ -1082,6 +1187,18 @@ recordingDownloadRouter.post(
     }
 
     const recOwnerId = rec.ownerId || rec.startedByUserId;
+    if (rec.destination === 'onedrive' || rec.destination === 'dropbox') {
+      const impl = getCloudProviderImpl(rec.destination);
+      const st = await impl.getStatus(recOwnerId);
+      if (!st.connected) {
+        throw ApiError.badRequest(
+          `Your ${rec.destination} account is disconnected or revoked. Reconnect it in Settings first.`,
+          'CLOUD_PROVIDER_NOT_CONNECTED'
+        );
+      }
+      rec.cloudAccountEmail = st.accountEmail || rec.cloudAccountEmail;
+    }
+
     if (rec.destination === 'google_drive') {
       const { summary } = await getUserDriveStatus(recOwnerId);
       if (!summary.connected) {
@@ -1119,6 +1236,22 @@ recordingDownloadRouter.post(
   })
 );
 
+recordingDownloadRouter.post(
+  '/:id/support-consent',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const session = await grantRecordingSupportConsent({
+      recordingId: req.params.id,
+      supportAdminEmail: req.body?.supportAdminEmail || '',
+      reason: req.body?.reason || 'Owner granted troubleshooting playback consent',
+      durationMinutes: req.body?.durationMinutes || 30,
+      ownerUser: req.user,
+      ipAddress: req.ip || '',
+    });
+    res.status(201).json({ ok: true, data: { supportSession: session } });
+  })
+);
+
 recordingDownloadRouter.delete(
   '/:id',
   requireAuth,
@@ -1128,19 +1261,7 @@ recordingDownloadRouter.delete(
 
     await authorizeRecordingAccess(rec, req.user._id, { ownerOnly: true });
 
-    if (rec.destination === 'google_drive' && rec.driveFileId) {
-      await deleteDriveFile({
-        userId: rec.ownerId || rec.startedByUserId,
-        fileId: rec.driveFileId,
-      }).catch(() => {});
-    }
-    if (rec.cloudinaryPublicId) {
-      await deleteCloudinaryAsset({
-        publicId: rec.cloudinaryPublicId,
-        resourceType: rec.resourceType || 'video',
-        deliveryType: rec.deliveryType || 'authenticated',
-      }).catch(() => {});
-    }
+    await deleteRecordingFromStorageProvider(rec).catch(() => {});
 
     await rec.deleteOne();
     res.json({ ok: true, data: { deleted: true } });

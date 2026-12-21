@@ -31,7 +31,7 @@ import { AppHeader } from '@/components/layout/AppHeader';
 import { LegalFooter } from '@/components/legal/LegalFooter';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Badge, Card, Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/surfaces';
+import { Badge, Card, EmptyState, Skeleton, Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/surfaces';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -391,22 +391,21 @@ export function DashboardPage() {
 
                 <TabsContent value="upcoming" className="mt-4 space-y-3">
                   {loadingUpcoming ? (
-                    <div className="py-10 text-center text-sm text-[var(--text-muted)]">
-                      Loading schedule...
+                    <div className="space-y-3 py-2">
+                      <Skeleton className="h-16 w-full rounded-xl" />
+                      <Skeleton className="h-16 w-full rounded-xl" />
                     </div>
                   ) : upcomingMeetings.length === 0 ? (
-                    <div className="py-10 text-center space-y-3">
-                      <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[var(--bg-surface-subtle)] text-[var(--text-muted)]">
-                        <Calendar className="h-5 w-5" />
-                      </div>
-                      <div className="text-sm font-medium">No upcoming meetings</div>
-                      <p className="text-xs text-[var(--text-muted)] max-w-xs mx-auto">
-                        Schedule a one-time or recurring call to send invitations and reminders.
-                      </p>
-                      <Button variant="secondary" size="sm" onClick={() => navigate('/schedule')}>
-                        Schedule a meeting
-                      </Button>
-                    </div>
+                    <EmptyState
+                      icon={Calendar}
+                      title="No upcoming meetings"
+                      description="Schedule a one-time or recurring call to send invitations and reminders."
+                      action={
+                        <Button variant="secondary" size="sm" onClick={() => navigate('/schedule')}>
+                          Schedule a meeting
+                        </Button>
+                      }
+                    />
                   ) : (
                     upcomingMeetings.map((m) => (
                       <div

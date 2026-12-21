@@ -102,6 +102,7 @@ export async function generateLiveKitParticipantToken({
   canSpeak = true,
   canShareVideo = true,
   canShareScreen = true,
+  canPublishData = true,
   metadata = {},
 }) {
   if (!isLiveKitConfigured()) {
@@ -131,7 +132,7 @@ export async function generateLiveKitParticipantToken({
     canPublish: canPublishSources.length > 0,
     canPublishSources,
     canSubscribe: true,
-    canPublishData: true,
+    canPublishData: Boolean(canPublishData),
     canUpdateOwnMetadata: true,
   });
 

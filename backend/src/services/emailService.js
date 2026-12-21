@@ -1,85 +1,290 @@
-import nodemailer from 'nodemailer';
-import { env, isBrevoConfigured } from '../config/env.js';
+import mongoose from 'mongoose';
+import { env } from '../config/env.js';
 import { logger } from '../config/logger.js';
+import { EmailLog, NewsletterSubscriber } from '../database/models/index.js';
+import { BrevoProvider } from './email/brevoProvider.js';
+import { GmailSmtpProvider } from './email/gmailSmtpProvider.js';
+import { getRawEmailConfig } from './email/emailConfigService.js';
+import { isTransientEmailError, normalizeSendResult } from './email/emailProvider.interface.js';
 
-let transporter = null;
 let testTransportOverride = null;
 
 export function setEmailTransportOverride(customTransport) {
   testTransportOverride = customTransport;
-  transporter = null;
 }
 
-function getTransporter() {
-  if (testTransportOverride) return testTransportOverride;
-  if (!isBrevoConfigured()) return null;
-  if (!transporter) {
-    transporter = nodemailer.createTransport({
-      host: env.brevo.smtpHost,
-      port: env.brevo.smtpPort,
-      secure: env.brevo.smtpPort === 465,
-      requireTLS: env.brevo.smtpPort === 587,
-      auth: {
-        user: env.brevo.smtpUser,
-        pass: env.brevo.smtpKey,
-      },
-      connectionTimeout: 10000,
-      greetingTimeout: 10000,
-    });
-  }
-  return transporter;
+function getProviderImpl(name) {
+  if (name === 'gmail_smtp') return GmailSmtpProvider;
+  if (name === 'brevo') return BrevoProvider;
+  return null;
+}
+
+function resolveProviderOrder(cfg, category = 'transactional') {
+  const categoryPref = cfg?.routing?.[category] || 'primary';
+  const primary =
+    categoryPref === 'brevo' || categoryPref === 'gmail_smtp'
+      ? categoryPref
+      : cfg?.primaryProvider || 'brevo';
+
+  const fallback =
+    cfg?.fallbackProvider && cfg.fallbackProvider !== 'none' && cfg.fallbackProvider !== primary
+      ? cfg.fallbackProvider
+      : null;
+
+  return { primary, fallback };
 }
 
 export async function verifyBrevoConnection() {
-  if (!isBrevoConfigured()) {
-    return { configured: false, reachable: false, status: 'unconfigured' };
-  }
-  try {
-    const client = getTransporter();
-    await client.verify();
-    return {
-      configured: true,
-      reachable: true,
-      status: 'connected',
-      host: env.brevo.smtpHost,
-      port: env.brevo.smtpPort,
-      senderEmail: env.brevo.senderEmail,
-    };
-  } catch (err) {
-    logger.warn({ message: err?.message }, 'Brevo SMTP verification failed');
-    return {
-      configured: true,
-      reachable: false,
-      status: 'error',
-      error: err?.message || 'SMTP verification failed',
-    };
-  }
+  const cfg = await getRawEmailConfig();
+  return BrevoProvider.verifyConnection(cfg);
 }
 
-export async function sendEmail({ to, subject, html, text, attachments = [] }) {
-  const client = getTransporter();
-  if (!client) {
-    logger.info({ to, subject }, 'Brevo SMTP not configured; skipping outbound email safely');
-    return { skipped: true, reason: 'BREVO_UNCONFIGURED' };
+export async function verifyEmailProviders() {
+  const cfg = await getRawEmailConfig();
+  const [brevo, gmail] = await Promise.all([
+    BrevoProvider.verifyConnection(cfg),
+    GmailSmtpProvider.verifyConnection(cfg),
+  ]);
+  return { brevo, gmail };
+}
+
+export async function sendEmail({
+  to,
+  subject,
+  html,
+  text,
+  attachments = [],
+  category = 'transactional',
+  templateKey = '',
+  campaignId = null,
+  idempotencyKey = '',
+  forceProvider = '',
+}) {
+  const normalizedTo = Array.isArray(to) ? to.map((x) => String(x).trim().toLowerCase()) : [String(to).trim().toLowerCase()];
+  const recipientStr = normalizedTo.join(', ');
+
+  // 1. Idempotency check (no duplicate sends across retries)
+  if (idempotencyKey && mongoose.connection.readyState === 1) {
+    const existingLog = await EmailLog.findOne({ idempotencyKey });
+    if (existingLog && ['sent', 'accepted', 'delivered'].includes(existingLog.status)) {
+      return {
+        duplicate: true,
+        messageId: existingLog.messageId,
+        provider: existingLog.provider,
+        status: existingLog.status,
+      };
+    }
   }
 
-  const senderEmail = env.brevo.senderEmail || 'no-reply@meridian.local';
-  const senderName = env.brevo.senderName || env.appName || 'Meridian';
+  // 2. Suppression check for newsletter & app_update marketing sends (transactional/security stay separate!)
+  if (
+    (category === 'newsletter' || category === 'app_update') &&
+    normalizedTo.length === 1 &&
+    mongoose.connection.readyState === 1
+  ) {
+    const suppressed = await NewsletterSubscriber.findOne({
+      email: normalizedTo[0],
+      suppressed: true,
+    });
+    if (suppressed) {
+      await EmailLog.create({
+        to: normalizedTo[0],
+        subject,
+        category,
+        templateKey,
+        campaignId,
+        provider: 'none',
+        status: 'suppressed',
+        errorMessage: `Recipient suppressed (${suppressed.suppressionReason || 'unsubscribed'})`,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      }).catch(() => {});
+      return { skipped: true, suppressed: true, reason: 'RECIPIENT_SUPPRESSED' };
+    }
+  }
 
-  const info = await client.sendMail({
-    from: `"${senderName.replace(/"/g, '')}" <${senderEmail}>`,
-    to: Array.isArray(to) ? to.join(', ') : to,
-    subject,
-    html,
-    ...(text ? { text } : {}),
-    ...(attachments.length ? { attachments } : {}),
-  });
+  const cfg = await getRawEmailConfig();
+  const senderEmail = cfg.senderEmail || cfg.brevo.senderEmail || cfg.gmail.userEmail || 'no-reply@meridian.local';
+  const senderName = (cfg.senderName || env.appName || 'Meridian').replace(/"/g, '');
 
-  logger.info(
-    { messageId: info?.messageId, recipientCount: Array.isArray(to) ? to.length : 1, subject },
-    'Transactional email sent via Brevo'
-  );
-  return { messageId: info?.messageId || 'sent', accepted: info?.accepted || [] };
+  // Test transport override hook (preserves all unit/integration tests!)
+  if (testTransportOverride) {
+    const info = await testTransportOverride.sendMail({
+      from: `"${senderName}" <${senderEmail}>`,
+      to: recipientStr,
+      subject,
+      html,
+      ...(text ? { text } : {}),
+      ...(attachments.length ? { attachments } : {}),
+    });
+    const norm = normalizeSendResult(info, 'custom_test');
+    if (mongoose.connection.readyState === 1) {
+      await EmailLog.findOneAndUpdate(
+        idempotencyKey ? { idempotencyKey } : { _id: new mongoose.Types.ObjectId() },
+        {
+          $set: {
+            messageId: norm.messageId,
+            to: recipientStr,
+            from: senderEmail,
+            subject,
+            category,
+            templateKey,
+            campaignId,
+            provider: 'custom_test',
+            status: norm.status,
+            providerResponse: norm.providerResponse,
+            sentAt: new Date(),
+          },
+        },
+        { upsert: true }
+      ).catch(() => {});
+    }
+    return { messageId: norm.messageId, accepted: info?.accepted || [], provider: 'custom_test' };
+  }
+
+  const { primary, fallback } = forceProvider
+    ? { primary: forceProvider, fallback: null }
+    : resolveProviderOrder(cfg, category);
+
+  const primaryImpl = getProviderImpl(primary);
+  const fallbackImpl = fallback ? getProviderImpl(fallback) : null;
+
+  const logDoc =
+    mongoose.connection.readyState === 1
+      ? await EmailLog.findOneAndUpdate(
+          idempotencyKey ? { idempotencyKey } : { _id: new mongoose.Types.ObjectId() },
+          {
+            $setOnInsert: {
+              to: recipientStr,
+              from: senderEmail,
+              subject,
+              category,
+              templateKey,
+              campaignId,
+              provider: primary || 'none',
+              status: 'queued',
+            },
+          },
+          { upsert: true, new: true }
+        ).catch(() => null)
+      : null;
+
+  // Attempt primary provider
+  let primaryErr = null;
+  if (primaryImpl && primaryImpl.isConfigured(cfg)) {
+    try {
+      const res = await primaryImpl.send(cfg, {
+        to: normalizedTo,
+        subject,
+        html,
+        text,
+        attachments,
+        category,
+      });
+      if (logDoc) {
+        await EmailLog.updateOne(
+          { _id: logDoc._id },
+          {
+            $set: {
+              messageId: res.messageId,
+              from: res.from || senderEmail,
+              provider: res.provider,
+              fallbackUsed: false,
+              status: res.status,
+              providerResponse: res.providerResponse,
+              sentAt: new Date(),
+            },
+          }
+        ).catch(() => {});
+      }
+      logger.info({ provider: res.provider, messageId: res.messageId, category }, 'Email delivered to SMTP relay');
+      return { ...res, fallbackUsed: false };
+    } catch (err) {
+      primaryErr = err;
+      logger.warn({ provider: primary, err: err?.message }, 'Primary email provider failed');
+    }
+  } else if (fallbackImpl && fallbackImpl.isConfigured(cfg)) {
+    // Primary unconfigured -> try configured fallback directly
+    primaryErr = new Error(`${primary} provider not configured`);
+  } else {
+    logger.info({ to: recipientStr, subject }, 'No email provider configured; skipping email safely');
+    if (logDoc) {
+      await EmailLog.updateOne(
+        { _id: logDoc._id },
+        { $set: { status: 'skipped', errorMessage: 'No active email provider configured' } }
+      ).catch(() => {});
+    }
+    return { skipped: true, reason: 'EMAIL_UNCONFIGURED' };
+  }
+
+  // Fallback ONLY if primary did NOT accept AND error is transient (or primary unconfigured)
+  const canTryFallback =
+    fallbackImpl &&
+    fallbackImpl.isConfigured(cfg) &&
+    (isTransientEmailError(primaryErr) || !primaryImpl?.isConfigured(cfg));
+
+  if (canTryFallback) {
+    try {
+      const res = await fallbackImpl.send(cfg, {
+        to: normalizedTo,
+        subject,
+        html,
+        text,
+        attachments,
+        category,
+      });
+      if (logDoc) {
+        await EmailLog.updateOne(
+          { _id: logDoc._id },
+          {
+            $set: {
+              messageId: res.messageId,
+              from: res.from || senderEmail,
+              provider: res.provider,
+              fallbackUsed: true,
+              status: res.status,
+              providerResponse: res.providerResponse,
+              errorMessage: `Primary (${primary}) failed: ${primaryErr?.message || ''}`.slice(0, 400),
+              retryCount: 1,
+              sentAt: new Date(),
+            },
+          }
+        ).catch(() => {});
+      }
+      return { ...res, fallbackUsed: true };
+    } catch (fbErr) {
+      const errMsg = `Primary (${primary}): ${primaryErr?.message}; Fallback (${fallback}): ${fbErr?.message}`;
+      if (logDoc) {
+        await EmailLog.updateOne(
+          { _id: logDoc._id },
+          {
+            $set: {
+              provider: fallback,
+              fallbackUsed: true,
+              status: 'failed',
+              errorMessage: errMsg.slice(0, 500),
+              retryCount: 2,
+            },
+          }
+        ).catch(() => {});
+      }
+      throw new Error(errMsg);
+    }
+  }
+
+  // Permanent failure or no fallback available
+  if (logDoc) {
+    await EmailLog.updateOne(
+      { _id: logDoc._id },
+      {
+        $set: {
+          status: 'failed',
+          errorMessage: String(primaryErr?.message || 'Send failed').slice(0, 500),
+          retryCount: 1,
+        },
+      }
+    ).catch(() => {});
+  }
+  throw primaryErr;
 }
 
 function escapeHtml(str) {
@@ -320,11 +525,11 @@ export function buildRecordingReadyEmail({
   recordingsUrl,
   driveLink = '',
 }) {
-  const destLabel = destination === 'google_drive' ? 'your Google Drive' : 'Meridian application storage';
+  const destLabel = destination === 'google_drive' ? 'your Google Drive' : destination === 'onedrive' ? 'your OneDrive' : destination === 'dropbox' ? 'your Dropbox' : 'Meridian application storage';
   const bodyHtml = `
     <p style="margin: 0 0 12px;">Hi ${escapeHtml(name || 'there')},</p>
     <p style="margin: 0 0 12px;">Your recording <strong>${escapeHtml(recordingTitle || meetingTitle)}</strong> from <strong>${escapeHtml(meetingTitle)}</strong> is ready in ${escapeHtml(destLabel)}.</p>
-    ${driveLink ? `<p style="margin: 0;"><a href="${escapeHtml(driveLink)}">Open directly in Google Drive</a></p>` : ''}
+    ${driveLink ? `<p style="margin: 0;"><a href="${escapeHtml(driveLink)}">Open directly in ${escapeHtml(destLabel)}</a></p>` : ''}
   `;
 
   return {
@@ -349,7 +554,7 @@ export function buildRecordingUploadFailedEmail({
 }) {
   const bodyHtml = `
     <p style="margin: 0 0 12px;">Hi ${escapeHtml(name || 'there')},</p>
-    <p style="margin: 0 0 12px;">We could not finish uploading <strong>${escapeHtml(recordingTitle || meetingTitle)}</strong> to Google Drive.</p>
+    <p style="margin: 0 0 12px;">We could not finish uploading <strong>${escapeHtml(recordingTitle || meetingTitle)}</strong> to your connected cloud storage.</p>
     <div style="background: #FEF2F2; color: #991B1B; border-radius: 10px; padding: 10px 14px; font-size: 13px;">
       ${escapeHtml(errorMessage || 'Upload interrupted')}
     </div>
@@ -365,5 +570,31 @@ export function buildRecordingUploadFailedEmail({
       ctaUrl: recordingsUrl,
     }),
     text: `Upload failed for "${recordingTitle || meetingTitle}": ${errorMessage}. Retry at: ${recordingsUrl}`,
+  };
+}
+
+export function buildNewsletterVerificationEmail({
+  name,
+  verifyUrl,
+  preferencesUrl,
+}) {
+  const bodyHtml = `
+    <p style="margin: 0 0 12px;">Hi ${escapeHtml(name || 'there')},</p>
+    <p style="margin: 0 0 12px;">Please confirm your subscription to Meridian product updates and release notes. If you did not request this, you can safely ignore this message.</p>
+  `;
+
+  return {
+    subject: 'Confirm your Meridian newsletter subscription',
+    html: wrapEmailLayout({
+      eyebrow: 'Newsletter Verification',
+      title: 'Confirm your email address',
+      bodyHtml,
+      ctaLabel: 'Confirm Subscription',
+      ctaUrl: verifyUrl,
+      footerNote: preferencesUrl
+        ? `Manage email preferences anytime at ${preferencesUrl}`
+        : 'You can unsubscribe at any time from your preference center.',
+    }),
+    text: `Confirm your Meridian newsletter subscription: ${verifyUrl}`,
   };
 }

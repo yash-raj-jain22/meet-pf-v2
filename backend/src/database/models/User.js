@@ -26,6 +26,10 @@ const userSchema = new mongoose.Schema(
       type: String,
       default: '',
     },
+    avatarPublicId: {
+      type: String,
+      default: '',
+    },
     avatarColor: {
       type: String,
       default: '#2563EB',
@@ -40,6 +44,15 @@ const userSchema = new mongoose.Schema(
       type: String,
       enum: ['owner', 'member'],
       default: 'member',
+    },
+    adminRoleKey: {
+      type: String,
+      default: '',
+      index: true,
+    },
+    tokenVersion: {
+      type: Number,
+      default: 0,
     },
     isActive: {
       type: Boolean,
@@ -106,7 +119,7 @@ const userSchema = new mongoose.Schema(
       recording: {
         defaultDestination: {
           type: String,
-          enum: ['google_drive', 'app_storage', 'ask'],
+          enum: ['google_drive', 'onedrive', 'dropbox', 'app_storage', 'ask'],
           default: 'ask',
         },
         defaultMode: {
@@ -126,6 +139,17 @@ const userSchema = new mongoose.Schema(
         emailEnabled: { type: Boolean, default: true },
         inAppEnabled: { type: Boolean, default: true },
         meetingRemindersEnabled: { type: Boolean, default: true },
+        chatPreviewMode: {
+          type: String,
+          enum: ['full', 'sender_only', 'hidden'],
+          default: 'full',
+        },
+        muteChatToasts: { type: Boolean, default: false },
+        muteDuringScreenShare: { type: Boolean, default: false },
+        desktopNotifications: { type: Boolean, default: false },
+      },
+      privacy: {
+        allowExternalAi: { type: Boolean, default: true },
       },
       appearance: {
         theme: {

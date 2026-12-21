@@ -33,6 +33,8 @@ import { LegalFooter } from '@/components/legal/LegalFooter';
 import { CAPTION_LANGUAGES } from '@/components/meeting/LiveCaptionsBar';
 import { DiagnosticsPanel } from '@/components/meeting/DiagnosticsPanel';
 import { GoogleDriveCard } from '@/components/settings/GoogleDriveCard';
+import { CloudStorageCards } from '@/components/settings/CloudStorageCards';
+import { AvatarUploaderCard } from '@/components/settings/AvatarUploaderCard';
 import { LegalPrivacySection } from '@/components/settings/LegalPrivacySection';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -210,30 +212,16 @@ export function SettingsPage() {
 
           {/* 1. ACCOUNT */}
           <TabsContent value="account" className="space-y-4">
-            <Card className="p-6 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-                <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-full border border-[var(--border-subtle)] flex items-center justify-center text-base font-semibold text-white"
-                  style={{ backgroundColor: avatarColor }}
-                >
-                  {avatarUrl.trim() ? (
-                    <img
-                      src={avatarUrl.trim()}
-                      alt={name || user?.name || 'Profile'}
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    getInitials(name || user?.name || 'U')
-                  )}
-                </div>
-                <div>
-                  <h2 className="text-base font-semibold">Profile details</h2>
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    Signed in as <span className="font-medium text-[var(--text-primary)]">{user?.email}</span>
-                  </p>
-                </div>
-              </div>
+            <Card className="p-6 space-y-5">
+              <AvatarUploaderCard
+                user={user}
+                onUserUpdated={(updatedUser) => {
+                  dispatch(setUser(updatedUser));
+                  setAvatarUrl(updatedUser?.avatarUrl || '');
+                }}
+              />
 
-              <form onSubmit={handleSaveProfile} className="space-y-4">
+              <form onSubmit={handleSaveProfile} className="space-y-4 border-t border-[var(--border-subtle)] pt-4">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1.5">
                     <label className="text-xs font-medium text-[var(--text-secondary)]">Display name</label>
@@ -246,7 +234,7 @@ export function SettingsPage() {
                   </div>
                   <div className="space-y-1.5">
                     <label className="text-xs font-medium text-[var(--text-secondary)]">
-                      Profile picture URL (optional)
+                      Fallback avatar URL (optional)
                     </label>
                     <Input
                       type="url"
@@ -773,6 +761,7 @@ export function SettingsPage() {
           {/* 4. RECORDING */}
           <TabsContent value="recording" className="space-y-4">
             <GoogleDriveCard />
+            <CloudStorageCards />
 
             <Card className="p-6 space-y-4 text-sm">
               <h2 className="text-base font-semibold">Recording preferences</h2>
@@ -871,6 +860,88 @@ export function SettingsPage() {
                       savePreferences('notifications', { meetingRemindersEnabled: v })
                     }
                   />
+                </div>
+
+                <div className="border-t border-[var(--border-subtle)] pt-4 space-y-3">
+                  <div className="font-medium">Real-time chat toast notifications</div>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-medium">Message preview level</div>
+                      <div className="text-xs text-[var(--text-muted)]">
+                        Choose whether incoming chat toasts display message content when the chat panel is closed.
+                      </div>
+                    </div>
+                    <select
+                      value={userPrefs.notifications?.chatPreviewMode || 'full'}
+                      onChange={(e) =>
+                        savePreferences('notifications', { chatPreviewMode: e.target.value })
+                      }
+                      className="h-9 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-xs"
+                    >
+                      <option value="full">Show sender &amp; message preview</option>
+                      <option value="sender_only">Show sender name only</option>
+                      <option value="hidden">Hide chat toasts completely</option>
+                    </select>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <div className="font-medium">Mute chat notifications</div>
+                      <div className="text-xs text-[var(--text-muted)]">
+                        Silence in-meeting toast popups while keeping unread badges active.
+                      </div>
+                    </div>
+                    <Switch
+                      checked={Boolean(userPrefs.notifications?.muteChatToasts)}
+                      onCheckedChange={(v) => savePreferences('notifications', { muteChatToasts: v })}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <div className="font-medium">Mute notifications during screen sharing</div>
+                      <div className="text-xs text-[var(--text-muted)]">
+                        Automatically suppress incoming message popups while you present your screen.
+                      </div>
+                    </div>
+                    <Switch
+                      checked={Boolean(userPrefs.notifications?.muteDuringScreenShare)}
+                      onCheckedChange={(v) =>
+                        savePreferences('notifications', { muteDuringScreenShare: v })
+                      }
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <div className="font-medium">Desktop browser notifications</div>
+                      <div className="text-xs text-[var(--text-muted)]">
+                        Use native browser notifications when permitted and the meeting tab is backgrounded.
+                      </div>
+                    </div>
+                    <Switch
+                      checked={Boolean(userPrefs.notifications?.desktopNotifications)}
+                      onCheckedChange={async (v) => {
+                        if (v && typeof Notification !== 'undefined' && Notification.permission === 'default') {
+                          await Notification.requestPermission().catch(() => {});
+                        }
+                        savePreferences('notifications', { desktopNotifications: v });
+                      }}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 border-t border-[var(--border-subtle)] pt-3">
+                    <div>
+                      <div className="font-medium">External AI processing (Groq / Gemini)</div>
+                      <div className="text-xs text-[var(--text-muted)]">
+                        Allow sending your meeting transcripts to external AI providers for summaries &amp; Q&amp;A. When off, only local extractive processing runs.
+                      </div>
+                    </div>
+                    <Switch
+                      checked={userPrefs.privacy?.allowExternalAi !== false}
+                      onCheckedChange={(v) => savePreferences('privacy', { allowExternalAi: v })}
+                    />
+                  </div>
                 </div>
               </div>
             </Card>

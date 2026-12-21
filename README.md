@@ -13,12 +13,13 @@ A private, Google Meet-inspired video conferencing platform built with JavaScrip
 cp backend/.env.example backend/.env
 cp frontend/.env.example frontend/.env
 ```
-Populate `MONGODB_URI`, `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `BREVO_SMTP_*` / `BREVO_SENDER_EMAIL`, `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_REDIRECT_URI` / `GOOGLE_TOKEN_ENCRYPTION_KEY`, and optionally `CLOUDINARY_*`, `OPENAI_API_KEY` / `GEMINI_API_KEY`.
+Populate `MONGODB_URI`, `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `BREVO_SMTP_*` / `BREVO_SENDER_EMAIL` (and optional `GMAIL_SMTP_*` / `GMAIL_OAUTH_*`), `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_REDIRECT_URI` / `GOOGLE_TOKEN_ENCRYPTION_KEY` (plus optional `ONEDRIVE_*` / `DROPBOX_*` user storage OAuth), `CLOUDINARY_*` (avatars & chat attachments), and optional `GROQ_API_KEY` / `GEMINI_API_KEY`.
 
-### Google Drive OAuth 2.0 Setup (Recordings)
-1. Create an OAuth 2.0 **Web application** client in Google Cloud Console and enable the **Google Drive API**.
-2. Add your backend callback URL as an authorized redirect URI (default local: `http://localhost:5000/api/v1/integrations/google-drive/callback`, production: `https://<api-domain>/api/v1/integrations/google-drive/callback`).
-3. Requests use narrow non-restricted scopes (`drive.file` and `userinfo.email`) and store per-user encrypted refresh tokens (`GOOGLE_TOKEN_ENCRYPTION_KEY`, AES-256-GCM).
+### Personal Cloud Storage & OAuth Setup (Drive, OneDrive, Dropbox)
+1. **Google Drive:** Create an OAuth 2.0 **Web application** client in Google Cloud Console, enable the Google Drive API, and add `http://localhost:5000/api/v1/integrations/google-drive/callback` (production: `https://<api-domain>/api/v1/integrations/google-drive/callback`). Uses narrow `drive.file` + `userinfo.email` scopes; each user owns their encrypted refresh token (`GOOGLE_TOKEN_ENCRYPTION_KEY`, AES-256-GCM).
+2. **OneDrive & Dropbox (Optional):** Configure OAuth client credentials in `.env` or inside **Admin Panel → Storage & Retention** (`https://<api-domain>/api/v1/integrations/storage/onedrive/callback` and `.../dropbox/callback`).
+3. **Email Providers (Brevo & Gmail SMTP):** Configure Brevo SMTP and/or Gmail OAuth 2.0 (`https://<api-domain>/api/v1/admin/email/gmail/callback`), sender identity, templates, automations, and announcements in **Admin Panel → Email & Automation**.
+4. **Cloudinary Avatars:** Signed uploads target `avatars/<userId>` with `cloudinary_cloud_name`, `cloudinary_api_key`, and `cloudinary_api_secret`.
 
 ### 2. Install & Run
 ```bash

@@ -1,6 +1,7 @@
 import { Meeting, MeetingParticipant } from '../../database/models/index.js';
 import { verifyMeetingSessionToken } from '../../services/tokenService.js';
 import { handleBeaconLeave, recordHeartbeat } from '../../services/presenceService.js';
+import { respondToMeetingObserverRequest } from '../../services/supportModeService.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { normalizeMeetingCode } from '../../utils/meetingCode.js';
@@ -163,4 +164,22 @@ export const getAuditEvents = asyncHandler(async (req, res) => {
 export const getMeetingSummary = asyncHandler(async (req, res) => {
   const data = await meetingsService.getMeetingSummaryData(req.params.code, req.user._id);
   res.json({ ok: true, data });
+});
+
+export const respondObserverRequest = asyncHandler(async (req, res) => {
+  if (!req.user) {
+    throw ApiError.unauthorized('Signed-in host account required to approve observer access');
+  }
+  const { sessionId, decision } = req.body;
+  if (!['approve', 'deny'].includes(decision)) {
+    throw ApiError.badRequest('decision must be approve or deny');
+  }
+  const session = await respondToMeetingObserverRequest({
+    meetingCode: req.params.code,
+    sessionId,
+    decision,
+    actorUser: req.user,
+    ipAddress: req.ip || '',
+  });
+  res.json({ ok: true, data: { supportSession: session } });
 });

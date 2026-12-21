@@ -37,6 +37,7 @@ import {
   enumerateMediaDevices,
   getMediaCapabilities,
   playSpeakerTestTone,
+  recoverVideoElementAttachment,
   writeTabMediaIntent,
 } from '@/services/mediaEngine';
 import {
@@ -156,10 +157,28 @@ export function PreJoinPage() {
       }
       localVideoTrackRef.current = track;
       if (videoRef.current) {
-        track.attach(videoRef.current);
+        recoverVideoElementAttachment(track, videoRef.current, { forceReattach: true });
       }
+      const msTrack = track.mediaStreamTrack;
+      msTrack?.addEventListener?.('ended', () => {
+        if (unmountedRef.current || runId !== videoRunIdRef.current || storeCamOffRef.current) return;
+        setPermissionError('Camera preview was interrupted. Retrying camera connection...');
+        setTimeout(() => {
+          if (!unmountedRef.current && !storeCamOffRef.current && localVideoTrackRef.current === track) {
+            initVideoPreview();
+          }
+        }, 400);
+      });
+      msTrack?.addEventListener?.('unmute', () => {
+        if (videoRef.current && localVideoTrackRef.current === track) {
+          recoverVideoElementAttachment(track, videoRef.current);
+        }
+      });
       if (prefs.backgroundEffect !== 'none') {
-        applyVideoBackgroundEffect(track, prefs.backgroundEffect, prefs.virtualBackgroundId).catch(() => {});
+        await applyVideoBackgroundEffect(track, prefs.backgroundEffect, prefs.virtualBackgroundId).catch(() => {});
+        if (!unmountedRef.current && runId === videoRunIdRef.current && videoRef.current) {
+          recoverVideoElementAttachment(track, videoRef.current, { forceReattach: true });
+        }
       }
       setPermissionError((prev) => (prev.toLowerCase().includes('camera') ? '' : prev));
       if (missingPreferred) {
@@ -257,12 +276,39 @@ export function PreJoinPage() {
     const unsubscribe = subscribeDeviceChanges(() => {
       enumerateMediaDevices().then(setDevices).catch(() => {});
     });
+
+    const handleVisibility = () => {
+      if (
+        typeof document !== 'undefined' &&
+        !document.hidden &&
+        localVideoTrackRef.current &&
+        videoRef.current &&
+        !storeCamOffRef.current
+      ) {
+        recoverVideoElementAttachment(localVideoTrackRef.current, videoRef.current);
+      }
+    };
+    const watchdog = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      const track = localVideoTrackRef.current;
+      const el = videoRef.current;
+      if (!track || !el || storeCamOffRef.current) return;
+      if (track.mediaStreamTrack?.readyState === 'ended') {
+        initVideoPreview();
+        return;
+      }
+      recoverVideoElementAttachment(track, el);
+    }, 2000);
+
+    document?.addEventListener?.('visibilitychange', handleVisibility);
     return () => {
       unmountedRef.current = true;
+      clearInterval(watchdog);
+      document?.removeEventListener?.('visibilitychange', handleVisibility);
       unsubscribe();
       cleanupTracks();
     };
-  }, [cleanupTracks]);
+  }, [cleanupTracks, initVideoPreview]);
 
   const handleToggleBg = async (effect, virtualId = prefs.virtualBackgroundId) => {
     dispatch(updateMediaPrefs({ backgroundEffect: effect, virtualBackgroundId: virtualId }));
@@ -359,6 +405,8 @@ export function PreJoinPage() {
         camOff: Boolean(prefs.camOff),
       };
       writeTabMediaIntent(res.meeting.meetingCode, selectedMediaIntent);
+      videoRunIdRef.current += 1;
+      audioRunIdRef.current += 1;
       cleanupTracks();
 
       navigate(`/meet/${res.meeting.meetingCode}`, {
@@ -490,7 +538,11 @@ export function PreJoinPage() {
                   <button
                     type="button"
                     aria-label={prefs.camOff ? 'Turn camera on' : 'Turn camera off'}
-                    onClick={() => dispatch(updateMediaPrefs({ camOff: !prefs.camOff }))}
+                    onClick={() => {
+                      const next = !prefs.camOff;
+                      storeCamOffRef.current = next;
+                      dispatch(updateMediaPrefs({ camOff: next }));
+                    }}
                     className={`flex h-12 w-12 items-center justify-center rounded-full border transition-all cursor-pointer shadow-md ${
                       prefs.camOff
                         ? 'border-transparent bg-[var(--danger)] text-white hover:bg-[var(--danger-hover)]'

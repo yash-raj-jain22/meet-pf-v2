@@ -1,6 +1,7 @@
 import { COOKIE_NAMES, PARTICIPANT_STATUS } from '../constants/index.js';
 import { User, Meeting, MeetingParticipant } from '../database/models/index.js';
 import { verifyAccessToken, verifyMeetingSessionToken } from '../services/tokenService.js';
+import { resolveUserPermissions } from '../services/rbacService.js';
 import { ApiError } from '../utils/ApiError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { normalizeMeetingCode } from '../utils/meetingCode.js';
@@ -36,10 +37,14 @@ export const requireAuth = asyncHandler(async (req, _res, next) => {
   if (!user || !user.isActive) {
     throw ApiError.unauthorized('Account not found or disabled', 'ACCOUNT_INACTIVE');
   }
+  if ((user.tokenVersion || 0) !== (payload.tv || 0)) {
+    throw ApiError.unauthorized('Session has been revoked. Please sign in again.', 'SESSION_REVOKED');
+  }
   if (!user.lastActiveAt || Date.now() - new Date(user.lastActiveAt).getTime() > 60_000) {
     User.updateOne({ _id: user._id }, { $set: { lastActiveAt: new Date() } }).catch(() => {});
   }
   req.user = user;
+  req.adminPermissions = await resolveUserPermissions(user);
   next();
 });
 
@@ -52,6 +57,44 @@ export const requireOwner = [
     return next();
   },
 ];
+
+export function requirePermission(permission) {
+  return [
+    requireAuth,
+    (req, _res, next) => {
+      if (req.user?.role === 'owner') return next();
+      const perms = req.adminPermissions || [];
+      if (!perms.includes(permission)) {
+        return next(
+          ApiError.forbidden(
+            `Administrator permission "${permission}" required`,
+            req.user?.adminRoleKey ? 'ADMIN_PERMISSION_REQUIRED' : 'OWNER_REQUIRED'
+          )
+        );
+      }
+      return next();
+    },
+  ];
+}
+
+export function requireAnyPermission(permissions = []) {
+  return [
+    requireAuth,
+    (req, _res, next) => {
+      if (req.user?.role === 'owner') return next();
+      const perms = req.adminPermissions || [];
+      if (!permissions.some((p) => perms.includes(p))) {
+        return next(
+          ApiError.forbidden(
+            'Administrator permission required',
+            req.user?.adminRoleKey ? 'ADMIN_PERMISSION_REQUIRED' : 'OWNER_REQUIRED'
+          )
+        );
+      }
+      return next();
+    },
+  ];
+}
 
 export const optionalAuth = asyncHandler(async (req, _res, next) => {
   const token = extractAccessToken(req);
@@ -68,7 +111,7 @@ export const optionalAuth = asyncHandler(async (req, _res, next) => {
     const payload = verifyAccessToken(token);
     if (payload.type === 'access' && payload.sub) {
       const user = await User.findById(payload.sub);
-      if (user && user.isActive) {
+      if (user && user.isActive && (user.tokenVersion || 0) === (payload.tv || 0)) {
         req.user = user;
       }
     }

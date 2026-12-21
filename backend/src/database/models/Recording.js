@@ -61,13 +61,13 @@ const recordingSchema = new mongoose.Schema(
     },
     destination: {
       type: String,
-      enum: ['google_drive', 'app_storage'],
+      enum: ['google_drive', 'onedrive', 'dropbox', 'app_storage'],
       default: 'google_drive',
       index: true,
     },
     storageProvider: {
       type: String,
-      enum: ['google_drive', 'app_storage'],
+      enum: ['google_drive', 'onedrive', 'dropbox', 'app_storage'],
       default: 'google_drive',
       index: true,
     },
@@ -146,6 +146,32 @@ const recordingSchema = new mongoose.Schema(
     },
     driveAccountEmail: {
       type: String,
+      default: '',
+    },
+    cloudFileId: {
+      type: String,
+      default: '',
+      index: true,
+    },
+    cloudWebUrl: {
+      type: String,
+      default: '',
+    },
+    cloudAccountEmail: {
+      type: String,
+      default: '',
+    },
+    retentionNotifiedAt: {
+      type: Date,
+      default: null,
+    },
+    retentionDeletedAt: {
+      type: Date,
+      default: null,
+    },
+    retentionDeleteStatus: {
+      type: String,
+      enum: ['', 'pending_retry', 'deleted', 'failed'],
       default: '',
     },
     cloudinaryPublicId: {

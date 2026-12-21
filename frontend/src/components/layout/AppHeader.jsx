@@ -24,6 +24,7 @@ import { clearUser } from '@/store/authSlice';
 import { setThemePreference } from '@/store/themeSlice';
 import { MeridianLogo } from '@/components/brand/MeridianLogo';
 import { Button } from '@/components/ui/button';
+import { UserAvatar } from '@/components/ui/UserAvatar';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -34,7 +35,6 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/overlays';
-import { getInitials } from '@/lib/utils';
 
 export function AppHeader() {
   const { user } = useSelector((s) => s.auth);
@@ -178,7 +178,8 @@ export function AppHeader() {
                   )}
                 </span>
               </Link>
-              {user.role === 'owner' && (
+              {(user.role === 'owner' ||
+                (Array.isArray(user.permissions) && user.permissions.length > 0)) && (
                 <Link to="/admin" className={navLinkClass('/admin')}>
                   Admin
                 </Link>
@@ -310,16 +311,28 @@ export function AppHeader() {
                   <button
                     type="button"
                     aria-label="Profile menu"
-                    className="flex h-9 w-9 items-center justify-center rounded-full text-xs font-semibold text-white shadow-xs transition-transform hover:scale-105 cursor-pointer"
-                    style={{ backgroundColor: user.avatarColor || '#2563EB' }}
+                    className="rounded-full transition-transform hover:scale-105 cursor-pointer focus-visible:outline-2"
                   >
-                    {getInitials(user.name)}
+                    <UserAvatar
+                      name={user.name}
+                      avatarUrl={user.avatarUrl}
+                      avatarColor={user.avatarColor}
+                      size="md"
+                    />
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-60">
-                  <div className="px-3 py-2">
-                    <div className="text-sm font-semibold truncate">{user.name}</div>
-                    <div className="text-xs text-[var(--text-muted)] truncate">{user.email}</div>
+                  <div className="flex items-center gap-2.5 px-3 py-2">
+                    <UserAvatar
+                      name={user.name}
+                      avatarUrl={user.avatarUrl}
+                      avatarColor={user.avatarColor}
+                      size="sm"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold truncate">{user.name}</div>
+                      <div className="text-xs text-[var(--text-muted)] truncate">{user.email}</div>
+                    </div>
                   </div>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem onClick={() => navigate('/schedule')} className="lg:hidden">
@@ -347,7 +360,8 @@ export function AppHeader() {
                     <Settings className="h-4 w-4" />
                     Personal Settings
                   </DropdownMenuItem>
-                  {user.role === 'owner' && (
+                  {(user.role === 'owner' ||
+                    (Array.isArray(user.permissions) && user.permissions.length > 0)) && (
                     <DropdownMenuItem onClick={() => navigate('/admin')}>
                       <Shield className="h-4 w-4 text-[var(--accent-primary)]" />
                       Admin Panel

@@ -7,6 +7,7 @@ import {
 } from '../../constants/index.js';
 import { Meeting, UploadedFile } from '../../database/models/index.js';
 import { optionalAuth, requireAuth, requireMeetingAccess } from '../../middleware/auth.js';
+import { uploadRateLimiter } from '../../middleware/rateLimit.js';
 import { validate } from '../../middleware/validate.js';
 import {
   createSignedUploadParams,
@@ -42,6 +43,7 @@ const router = Router();
 router.post(
   '/sign-upload',
   optionalAuth,
+  uploadRateLimiter,
   validate(signUploadSchema),
   asyncHandler(async (req, res, next) => {
     req.params.code = normalizeMeetingCode(req.body.meetingCode);

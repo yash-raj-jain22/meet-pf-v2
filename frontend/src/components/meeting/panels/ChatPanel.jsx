@@ -23,6 +23,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/surfaces';
+import { UserAvatar } from '@/components/ui/UserAvatar';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/overlays';
 
 const QUICK_EMOJIS = ['👍', '👏', '❤️', '😂', '🎉', '🙌', '👀', '🔥', '✅', '💡'];
@@ -175,13 +176,21 @@ export function ChatPanel({
       if (res?.data?.message) {
         dispatch(upsertServerMessage(res.data.message));
       }
-    } catch {
+      return true;
+    } catch (sockErr) {
       try {
         const res = await chatApi.send(meetingCode, msgPayload);
         if (res?.message) dispatch(upsertServerMessage(res.message));
+        return true;
       } catch (restErr) {
         dispatch(markMessageFailed(msgPayload.clientMessageId));
-        toast.error(getApiErrorMessage(restErr, 'Message failed to send'));
+        const errObj = restErr?.response?.data?.error;
+        const msg = errObj?.message || sockErr?.message || getApiErrorMessage(restErr, 'Message failed to send');
+        toast.error(msg);
+        if ((restErr?.response?.status === 429 || errObj?.code === 'RATE_LIMITED') && msgPayload.content) {
+          setText((prev) => prev || msgPayload.content);
+        }
+        return false;
       }
     }
   };
@@ -228,7 +237,8 @@ export function ChatPanel({
     });
   };
 
-  const chatDisabled = !meeting?.chatPolicy?.enabled && !isModerator;
+  const isObserver = Boolean(self?.isObserver || self?.role === 'observer');
+  const chatDisabled = isObserver || (!meeting?.chatPolicy?.enabled && !isModerator);
   const announcementsOnly = meeting?.chatPolicy?.announcementsOnly && !isModerator;
   const otherParticipants = participants.filter(
     (p) => p.participantIdentity !== self?.participantIdentity
@@ -239,9 +249,11 @@ export function ChatPanel({
       {/* Permission Banner */}
       {(chatDisabled || announcementsOnly) && (
         <div className="mb-2 rounded-xl bg-[var(--bg-surface-subtle)] px-3 py-2 text-xs text-[var(--text-secondary)]">
-          {chatDisabled
-            ? 'Chat is currently disabled by the host.'
-            : 'Host enabled announcement-only mode.'}
+          {isObserver
+            ? 'Support Observer mode is read-only — sending messages and attachments is disabled.'
+            : chatDisabled
+              ? 'Chat is currently disabled by the host.'
+              : 'Host enabled announcement-only mode.'}
         </div>
       )}
 
@@ -276,6 +288,13 @@ export function ChatPanel({
               >
                 <div className="flex items-center justify-between gap-2 text-[11px]">
                   <div className="flex items-center gap-1.5 font-semibold truncate">
+                    {!isMine && !isAnnouncement && (
+                      <UserAvatar
+                        name={m.senderName || 'Participant'}
+                        size="xs"
+                        className="h-5 w-5 text-[9px]"
+                      />
+                    )}
                     <span>{isMine ? 'You' : m.senderName}</span>
                     {isAnnouncement && (
                       <Badge variant="accent">

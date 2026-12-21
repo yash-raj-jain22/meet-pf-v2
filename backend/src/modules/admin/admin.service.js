@@ -20,6 +20,8 @@ import {
 import { deleteCloudinaryAsset, getSignedAuthenticatedUrl } from '../../services/cloudinaryService.js';
 import { verifyBrevoConnection } from '../../services/emailService.js';
 import { checkLiveKitHealth } from '../../services/livekitService.js';
+import { assertRecordingSupportAuthorization } from '../../services/supportModeService.js';
+import { UserStorageConnection } from '../../database/models/index.js';
 import { getSocketIO } from '../../socket/emitter.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { purgeMeetingRecords } from '../meetings/meetings.service.js';
@@ -174,7 +176,7 @@ export async function listAdminUsers({ q = '', status = 'all' }) {
   }
 
   const users = await User.find(filter)
-    .select('name email role isActive avatarColor personalMeetingCode twoFactor.enabled createdAt lastLoginAt lastActiveAt')
+    .select('name email role adminRoleKey isActive avatarUrl avatarColor personalMeetingCode twoFactor.enabled createdAt lastLoginAt lastActiveAt')
     .sort({ createdAt: -1 })
     .limit(100);
 
@@ -202,11 +204,11 @@ export async function listAdminUsers({ q = '', status = 'all' }) {
 
 export async function getAdminUserDetails(userId) {
   const user = await User.findById(userId).select(
-    'name email role isActive avatarColor personalMeetingCode twoFactor.enabled createdAt lastLoginAt lastActiveAt'
+    'name email role adminRoleKey isActive avatarUrl avatarColor personalMeetingCode twoFactor.enabled createdAt lastLoginAt lastActiveAt'
   );
   if (!user) throw ApiError.notFound('User not found');
 
-  const [sessions, hostedMeetings, participations, recStorageAgg, fileStorageAgg, hasDriveConn] =
+  const [sessions, hostedMeetings, participations, recStorageAgg, fileStorageAgg, hasDriveConn, cloudConns] =
     await Promise.all([
       Session.find({ userId: user._id, revokedAt: null, expiresAt: { $gt: new Date() } })
         .select('deviceLabel ipAddress lastUsedAt createdAt expiresAt')
@@ -228,6 +230,7 @@ export async function getAdminUserDetails(userId) {
         { $group: { _id: null, count: { $sum: 1 }, bytes: { $sum: '$sizeBytes' } } },
       ]),
       UserGoogleDriveConnection.exists({ userId: user._id, connectionStatus: 'connected' }),
+      UserStorageConnection.find({ userId: user._id, connectionStatus: 'connected' }).select('provider accountEmail'),
     ]);
 
   return {
@@ -241,6 +244,8 @@ export async function getAdminUserDetails(userId) {
       filesCount: fileStorageAgg[0]?.count || 0,
       filesBytes: fileStorageAgg[0]?.bytes || 0,
       googleDriveConnected: Boolean(hasDriveConn),
+      onedriveConnected: cloudConns.some((c) => c.provider === 'onedrive'),
+      dropboxConnected: cloudConns.some((c) => c.provider === 'dropbox'),
     },
   };
 }
@@ -413,8 +418,10 @@ export async function listAdminRecordings() {
     uploadStatus: r.uploadStatus || (r.status === 'ready' ? 'completed' : 'pending'),
     uploadError: r.uploadError ? String(r.uploadError).slice(0, 240) : '',
     hasPlayableAppMedia:
-      r.destination !== 'google_drive' && r.status === 'ready' && Boolean(r.cloudinaryPublicId),
-    canAdminDelete: r.destination !== 'google_drive',
+      !['google_drive', 'onedrive', 'dropbox'].includes(r.destination) &&
+      r.status === 'ready' &&
+      Boolean(r.cloudinaryPublicId),
+    canAdminDelete: !['google_drive', 'onedrive', 'dropbox'].includes(r.destination),
     format: r.format,
     durationSec: r.durationSec,
     sizeBytes: r.sizeBytes,
@@ -427,13 +434,17 @@ export async function listAdminRecordings() {
   }));
 }
 
-export async function getAdminRecordingSignedUrl(recordingId, download = false) {
+export async function getAdminRecordingSignedUrl(recordingId, download = false, actor = null) {
   const rec = await Recording.findById(recordingId);
   if (!rec) throw ApiError.notFound('Recording not found');
-  if (rec.destination === 'google_drive') {
+  if (['google_drive', 'onedrive', 'dropbox'].includes(rec.destination)) {
     throw ApiError.forbidden(
-      'Recordings stored in personal Google Drive are private to the owner account'
+      'Recordings stored in personal cloud storage are private to the owner account'
     );
+  }
+  const ownerId = rec.ownerId || rec.startedByUserId;
+  if (actor && String(ownerId) !== String(actor._id) && actor.role !== 'owner') {
+    await assertRecordingSupportAuthorization(rec, actor);
   }
   if (rec.status !== 'ready' || !rec.cloudinaryPublicId) {
     throw ApiError.badRequest('Recording media is not available for playback');
@@ -453,9 +464,9 @@ export async function deleteAdminRecording(actor, recordingId, ipAddress) {
   const rec = await Recording.findById(recordingId);
   if (!rec) throw ApiError.notFound('Recording not found');
 
-  if (rec.destination === 'google_drive') {
+  if (['google_drive', 'onedrive', 'dropbox'].includes(rec.destination)) {
     throw ApiError.forbidden(
-      'Admins cannot delete recordings stored in a user’s personal Google Drive',
+      'Admins cannot delete recordings stored in a user’s personal cloud drive',
       'ADMIN_DRIVE_FORBIDDEN'
     );
   }

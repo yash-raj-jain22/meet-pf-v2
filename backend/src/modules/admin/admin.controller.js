@@ -61,7 +61,8 @@ export const listRecordings = asyncHandler(async (_req, res) => {
 export const getRecordingDownload = asyncHandler(async (req, res) => {
   const data = await adminService.getAdminRecordingSignedUrl(
     req.params.id,
-    req.query.download === '1'
+    req.query.download === '1',
+    req.user
   );
   res.json({ ok: true, data });
 });

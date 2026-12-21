@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import {
   Captions,
@@ -102,8 +103,9 @@ export function MeetingToolbar({
     return () => window.removeEventListener('keydown', onKey);
   }, [hostControlsOpen]);
 
-  const micMuted = localMediaTruth ? localMediaTruth.micMuted : (self?.isMuted ?? prefs.micMuted);
-  const camOff = localMediaTruth ? localMediaTruth.camOff : (self?.isCameraOff ?? prefs.camOff);
+  const isObserver = Boolean(self?.isObserver || self?.role === 'observer');
+  const micMuted = isObserver ? true : localMediaTruth ? localMediaTruth.micMuted : (self?.isMuted ?? prefs.micMuted);
+  const camOff = isObserver ? true : localMediaTruth ? localMediaTruth.camOff : (self?.isCameraOff ?? prefs.camOff);
 
   const toolBtnClass = (active, danger = false) =>
     cn(
@@ -146,10 +148,11 @@ export function MeetingToolbar({
               <TooltipTrigger asChild>
                 <button
                   type="button"
+                  disabled={isObserver}
                   onClick={onToggleMic}
                   aria-label={micMuted ? 'Unmute microphone' : 'Mute microphone'}
                   className={cn(
-                    'flex h-10 w-10 items-center justify-center rounded-full transition-colors cursor-pointer',
+                    'flex h-10 w-10 items-center justify-center rounded-full transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed',
                     micMuted
                       ? 'bg-[var(--danger)] text-white hover:bg-[var(--danger-hover)]'
                       : 'hover:bg-[var(--bg-surface-subtle)]'
@@ -158,7 +161,9 @@ export function MeetingToolbar({
                   {micMuted ? <MicOff className="h-[18px] w-[18px]" /> : <Mic className="h-[18px] w-[18px]" />}
                 </button>
               </TooltipTrigger>
-              <TooltipContent>{micMuted ? 'Turn on microphone' : 'Turn off microphone'}</TooltipContent>
+              <TooltipContent>
+                {isObserver ? 'Read-only Support Observer mode' : micMuted ? 'Turn on microphone' : 'Turn off microphone'}
+              </TooltipContent>
             </Tooltip>
 
             <Popover>
@@ -183,10 +188,11 @@ export function MeetingToolbar({
               <TooltipTrigger asChild>
                 <button
                   type="button"
+                  disabled={isObserver}
                   onClick={onToggleCam}
                   aria-label={camOff ? 'Turn camera on' : 'Turn camera off'}
                   className={cn(
-                    'flex h-10 w-10 items-center justify-center rounded-full transition-colors cursor-pointer',
+                    'flex h-10 w-10 items-center justify-center rounded-full transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed',
                     camOff
                       ? 'bg-[var(--danger)] text-white hover:bg-[var(--danger-hover)]'
                       : 'hover:bg-[var(--bg-surface-subtle)]'
@@ -195,7 +201,9 @@ export function MeetingToolbar({
                   {camOff ? <VideoOff className="h-[18px] w-[18px]" /> : <Video className="h-[18px] w-[18px]" />}
                 </button>
               </TooltipTrigger>
-              <TooltipContent>{camOff ? 'Turn on camera' : 'Turn off camera'}</TooltipContent>
+              <TooltipContent>
+                {isObserver ? 'Read-only Support Observer mode' : camOff ? 'Turn on camera' : 'Turn off camera'}
+              </TooltipContent>
             </Tooltip>
 
             <Popover>
@@ -234,8 +242,9 @@ export function MeetingToolbar({
             <PopoverTrigger asChild>
               <button
                 type="button"
+                disabled={isObserver}
                 aria-label="Send reaction"
-                className={cn(toolBtnClass(false), 'hidden sm:flex')}
+                className={cn(toolBtnClass(false), 'hidden sm:flex disabled:opacity-45 disabled:cursor-not-allowed')}
               >
                 <Smile className="h-[18px] w-[18px]" />
               </button>
@@ -261,23 +270,27 @@ export function MeetingToolbar({
             <TooltipTrigger asChild>
               <button
                 type="button"
+                disabled={isObserver}
                 aria-label="Raise hand"
                 onClick={onToggleHand}
-                className={cn(toolBtnClass(Boolean(self?.isHandRaised)), 'hidden sm:flex')}
+                className={cn(toolBtnClass(Boolean(self?.isHandRaised)), 'hidden sm:flex disabled:opacity-45 disabled:cursor-not-allowed')}
               >
                 <Hand className="h-[18px] w-[18px]" />
               </button>
             </TooltipTrigger>
-            <TooltipContent>{self?.isHandRaised ? 'Lower hand' : 'Raise hand'}</TooltipContent>
+            <TooltipContent>
+              {isObserver ? 'Read-only Support Observer mode' : self?.isHandRaised ? 'Lower hand' : 'Raise hand'}
+            </TooltipContent>
           </Tooltip>
 
           {/* Present Now */}
-          <Popover open={presentOpen} onOpenChange={setPresentOpen}>
+          <Popover open={presentOpen} onOpenChange={(nextOpen) => !isObserver && setPresentOpen(nextOpen)}>
             <PopoverTrigger asChild>
               <button
                 type="button"
+                disabled={isObserver}
                 aria-label="Present screen"
-                className={cn(toolBtnClass(isPresenting), 'hidden sm:flex')}
+                className={cn(toolBtnClass(isPresenting), 'hidden sm:flex disabled:opacity-45 disabled:cursor-not-allowed')}
               >
                 <MonitorUp className="h-[18px] w-[18px]" />
               </button>
@@ -591,28 +604,31 @@ export function MeetingToolbar({
                     <span className="absolute bottom-0.5 right-0.5 h-2.5 w-2.5 rounded-full bg-[var(--accent-primary)] ring-2 ring-[var(--bg-surface)]" />
                   )}
                 </button>
-                {hostControlsOpen && (
-                  <div
-                    className="fixed inset-0 z-50 flex flex-col justify-end bg-black/45 p-2"
-                    onClick={() => setHostControlsOpen(false)}
-                  >
+                {hostControlsOpen &&
+                  typeof document !== 'undefined' &&
+                  createPortal(
                     <div
-                      className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-lg)] overflow-hidden"
-                      onClick={(e) => e.stopPropagation()}
+                      className="fixed inset-0 z-50 flex flex-col justify-end bg-black/45 p-2"
+                      onClick={() => setHostControlsOpen(false)}
                     >
-                      <HostControlsPopover
-                        meetingCode={meeting?.meetingCode}
-                        meeting={meeting}
-                        participants={participants}
-                        selfIdentity={self?.participantIdentity}
-                        isPrimaryHost={isPrimaryHost}
-                        recordingControls={recordingControls}
-                        onEndMeetingClick={onEndMeetingClick}
-                        onClose={() => setHostControlsOpen(false)}
-                      />
-                    </div>
-                  </div>
-                )}
+                      <div
+                        className="max-h-[82dvh] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-lg)] overflow-hidden"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <HostControlsPopover
+                          meetingCode={meeting?.meetingCode}
+                          meeting={meeting}
+                          participants={participants}
+                          selfIdentity={self?.participantIdentity}
+                          isPrimaryHost={isPrimaryHost}
+                          recordingControls={recordingControls}
+                          onEndMeetingClick={onEndMeetingClick}
+                          onClose={() => setHostControlsOpen(false)}
+                        />
+                      </div>
+                    </div>,
+                    document.body
+                  )}
               </>
             ) : (
               <Popover open={hostControlsOpen} onOpenChange={setHostControlsOpen}>
@@ -642,7 +658,7 @@ export function MeetingToolbar({
                 <PopoverContent
                   side="top"
                   align="end"
-                  className="w-[385px] max-w-[calc(100vw-24px)] p-0 overflow-hidden"
+                  className="w-[420px] max-w-[calc(100vw-24px)] p-0 overflow-hidden"
                 >
                   <HostControlsPopover
                     meetingCode={meeting?.meetingCode}

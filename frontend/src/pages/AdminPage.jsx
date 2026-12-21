@@ -30,6 +30,28 @@ import { adminApi } from '@/api/endpoints';
 import { getApiErrorMessage } from '@/api/client';
 import { AppHeader } from '@/components/layout/AppHeader';
 import { AdminLegalSection } from '@/components/admin/AdminLegalSection';
+import { useEffect as useAdminEffect } from 'react';
+import { useQuery as useAdminQuery } from '@tanstack/react-query';
+import { useSelector as useAdminSelector } from 'react-redux';
+import {
+  BarChart3 as IconBarChart,
+  Gauge as IconGauge,
+  Headphones as IconHeadphones,
+  KeyRound as IconKeyRound,
+  Mail as IconMail,
+  MailCheck as IconMailCheck,
+  SlidersHorizontal as IconSliders,
+  Sparkles as IconSparkles,
+} from 'lucide-react';
+import { UserAvatar } from '@/components/ui/UserAvatar';
+import { AdminAiSection } from '@/components/admin/AdminAiSection';
+import { AdminAnalyticsSection } from '@/components/admin/AdminAnalyticsSection';
+import { AdminEmailSection } from '@/components/admin/AdminEmailSection';
+import { AdminNewsletterSection } from '@/components/admin/AdminNewsletterSection';
+import { AdminRateLimitsSection } from '@/components/admin/AdminRateLimitsSection';
+import { AdminRolesSection } from '@/components/admin/AdminRolesSection';
+import { AdminStoragePolicySection } from '@/components/admin/AdminStoragePolicySection';
+import { AdminSupportSection } from '@/components/admin/AdminSupportSection';
 import { LegalFooter } from '@/components/legal/LegalFooter';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -43,13 +65,66 @@ import {
 } from '@/components/ui/dialog';
 import { formatBytes, formatDuration } from '@/lib/utils';
 
-const NAV_ITEMS = [
-  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-  { id: 'users', label: 'Users', icon: Users },
-  { id: 'meetings', label: 'Meetings', icon: Video },
-  { id: 'storage', label: 'Recordings & Storage', icon: HardDrive },
-  { id: 'legal', label: 'Legal & Compliance', icon: Scale },
-  { id: 'health', label: 'System Health & Audit', icon: Activity },
+const ALL_NAV_ITEMS = [
+  { id: 'overview', label: 'Overview', icon: LayoutDashboard, permissions: ['view_overview'] },
+  { id: 'analytics', label: 'Analytics', icon: IconBarChart, permissions: ['view_analytics'] },
+  { id: 'users', label: 'Users', icon: Users, permissions: ['view_users', 'manage_users'] },
+  { id: 'roles', label: 'Roles & RBAC', icon: IconKeyRound, permissions: ['manage_roles'] },
+  { id: 'meetings', label: 'Meetings', icon: Video, permissions: ['view_meetings', 'manage_meetings'] },
+  {
+    id: 'support',
+    label: 'Support Mode',
+    icon: IconHeadphones,
+    permissions: ['enter_support_observer_mode', 'view_audit_logs'],
+  },
+  {
+    id: 'storage',
+    label: 'Recordings & Files',
+    icon: HardDrive,
+    permissions: ['view_recordings', 'manage_recording_policies'],
+  },
+  {
+    id: 'storage_policy',
+    label: 'Storage & Retention',
+    icon: IconSliders,
+    permissions: ['manage_storage_providers', 'manage_recording_policies'],
+  },
+  {
+    id: 'email',
+    label: 'Email & Automation',
+    icon: IconMail,
+    permissions: ['manage_email_config', 'send_email_campaigns'],
+  },
+  {
+    id: 'newsletter',
+    label: 'Newsletter',
+    icon: IconMailCheck,
+    permissions: ['manage_subscribers'],
+  },
+  {
+    id: 'ai',
+    label: 'AI Providers',
+    icon: IconSparkles,
+    permissions: ['configure_ai', 'view_ai_usage'],
+  },
+  {
+    id: 'rate_limits',
+    label: 'Rate Limits',
+    icon: IconGauge,
+    permissions: ['manage_rate_limits', 'view_audit_logs'],
+  },
+  {
+    id: 'legal',
+    label: 'Legal & Compliance',
+    icon: Scale,
+    permissions: ['manage_legal', 'manage_app_settings'],
+  },
+  {
+    id: 'health',
+    label: 'System Health & Audit',
+    icon: Activity,
+    permissions: ['view_audit_logs', 'manage_app_settings', 'view_overview'],
+  },
 ];
 
 export function AdminPage() {
@@ -57,12 +132,12 @@ export function AdminPage() {
   const queryClient = useQueryClient();
   const [section, setSection] = useState(() => {
     const initial = searchParams.get('section');
-    return NAV_ITEMS.some((i) => i.id === initial) ? initial : 'overview';
+    return ALL_NAV_ITEMS.some((i) => i.id === initial) ? initial : 'overview';
   });
 
   useEffect(() => {
     const qSec = searchParams.get('section');
-    if (qSec && NAV_ITEMS.some((i) => i.id === qSec)) {
+    if (qSec && ALL_NAV_ITEMS.some((i) => i.id === qSec)) {
       setSection(qSec);
     }
   }, [searchParams]);
@@ -180,22 +255,73 @@ export function AdminPage() {
     }
   };
 
+  const currentAdminUser = useAdminSelector((s) => s.auth.user);
+  const userPerms = new Set(currentAdminUser?.permissions || []);
+  const isOwnerUser = currentAdminUser?.role === 'owner';
+  const visibleNavItems = ALL_NAV_ITEMS.filter((item) => {
+    if (isOwnerUser) return true;
+    if (!userPerms.size) return item.id === 'overview';
+    return item.permissions.some((p) => userPerms.has(p));
+  });
+
+  const { data: auditLogsData } = useAdminQuery({
+    queryKey: ['admin-audit-logs'],
+    queryFn: () => adminApi.auditLogs(100),
+    enabled: section === 'health',
+  });
+
+  useAdminEffect(() => {
+    if (visibleNavItems.length > 0 && !visibleNavItems.some((item) => item.id === section)) {
+      const firstId = visibleNavItems[0].id;
+      setSection(firstId);
+      setSearchParams({ section: firstId }, { replace: true });
+    }
+  }, [section, visibleNavItems, setSearchParams]);
+
   return (
     <div className="flex min-h-screen flex-col bg-[var(--bg-canvas)]">
       <AppHeader />
 
       <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col lg:flex-row gap-6 px-4 py-6 sm:px-6">
         {/* Sidebar Navigation */}
-        <aside className="lg:w-60 shrink-0">
+        <aside className="lg:w-64 shrink-0">
           <Card className="p-3 space-y-1">
-            <div className="flex items-center gap-2 px-3 py-2 mb-1 border-b border-[var(--border-subtle)]">
-              <Shield className="h-4 w-4 text-[var(--accent-primary)]" />
-              <span className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                Owner Admin
-              </span>
+            <div className="flex items-center justify-between gap-2 px-3 py-2 mb-1 border-b border-[var(--border-subtle)]">
+              <div className="flex items-center gap-2 min-w-0">
+                <Shield className="h-4 w-4 shrink-0 text-[var(--accent-primary)]" />
+                <span className="truncate text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                  {isOwnerUser
+                    ? 'Owner Admin'
+                    : (currentAdminUser?.adminRoleKey || 'Admin Console').replace(/_/g, ' ')}
+                </span>
+              </div>
+              <Badge variant="default" className="text-[10px] shrink-0">
+                {visibleNavItems.length}
+              </Badge>
             </div>
-            <div className="flex lg:flex-col gap-1 overflow-x-auto pb-1 lg:pb-0">
-              {NAV_ITEMS.map((item) => {
+
+            {/* Compact mobile section picker */}
+            <div className="lg:hidden px-1 pb-2">
+              <select
+                value={section}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setSection(next);
+                  setSearchParams({ section: next }, { replace: true });
+                }}
+                aria-label="Admin section"
+                className="h-9 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-xs font-medium"
+              >
+                {visibleNavItems.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="hidden lg:flex lg:flex-col gap-1">
+              {visibleNavItems.map((item) => {
                 const Icon = item.icon;
                 const active = section === item.id;
                 return (
@@ -206,7 +332,7 @@ export function AdminPage() {
                       setSection(item.id);
                       setSearchParams({ section: item.id }, { replace: true });
                     }}
-                    className={`flex items-center gap-2.5 whitespace-nowrap rounded-xl px-3 py-2.5 text-sm font-medium transition-colors cursor-pointer ${
+                    className={`flex items-center gap-2.5 whitespace-nowrap rounded-xl px-3 py-2 text-sm font-medium transition-colors cursor-pointer ${
                       active
                         ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
                         : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]'
@@ -429,13 +555,25 @@ export function AdminPage() {
                       usersData.users.map((u) => (
                         <tr key={u.id || u._id} className="hover:bg-[var(--bg-surface-subtle)]/40">
                           <td className="px-4 py-3">
-                            <div className="font-medium text-sm">{u.name}</div>
-                            <div className="text-[var(--text-muted)]">{u.email}</div>
+                            <div className="flex items-center gap-2.5">
+                              <UserAvatar user={u} size="sm" />
+                              <div className="min-w-0">
+                                <div className="font-medium text-sm truncate">{u.name}</div>
+                                <div className="text-[var(--text-muted)] truncate">{u.email}</div>
+                              </div>
+                            </div>
                           </td>
                           <td className="px-4 py-3">
-                            <Badge variant={u.role === 'owner' ? 'accent' : 'default'}>
-                              {u.role}
-                            </Badge>
+                            <div className="flex flex-wrap items-center gap-1">
+                              <Badge variant={u.role === 'owner' ? 'accent' : 'default'}>
+                                {u.role}
+                              </Badge>
+                              {u.adminRoleKey && u.adminRoleKey !== u.role && (
+                                <Badge variant="default" className="text-[10px]">
+                                  {u.adminRoleKey}
+                                </Badge>
+                              )}
+                            </div>
                           </td>
                           <td className="px-4 py-3">
                             <Badge variant={u.isActive ? 'success' : 'danger'}>
@@ -826,6 +964,30 @@ export function AdminPage() {
             </>
           )}
 
+          {/* APPLICATION ANALYTICS */}
+          {section === 'analytics' && <AdminAnalyticsSection />}
+
+          {/* ROLES & RBAC */}
+          {section === 'roles' && <AdminRolesSection />}
+
+          {/* SUPPORT & OBSERVER MODE */}
+          {section === 'support' && <AdminSupportSection />}
+
+          {/* STORAGE PROVIDERS & RETENTION POLICY */}
+          {section === 'storage_policy' && <AdminStoragePolicySection />}
+
+          {/* EMAIL INFRASTRUCTURE, TEMPLATES & AUTOMATION */}
+          {section === 'email' && <AdminEmailSection />}
+
+          {/* NEWSLETTER SUBSCRIBERS */}
+          {section === 'newsletter' && <AdminNewsletterSection />}
+
+          {/* AI PROVIDERS & MONITORING */}
+          {section === 'ai' && <AdminAiSection />}
+
+          {/* RATE LIMITS */}
+          {section === 'rate_limits' && <AdminRateLimitsSection />}
+
           {/* LEGAL & COMPLIANCE */}
           {section === 'legal' && <AdminLegalSection />}
 
@@ -904,10 +1066,10 @@ export function AdminPage() {
                     <Card className="p-5 space-y-3">
                       <h2 className="text-sm font-semibold">Admin Audit Log</h2>
                       <div className="space-y-2 max-h-72 overflow-y-auto text-xs">
-                        {(healthData?.adminAuditLogs || []).length === 0 ? (
+                        {((auditLogsData?.logs?.length ? auditLogsData.logs : healthData?.adminAuditLogs) || []).length === 0 ? (
                           <div className="text-[var(--text-muted)] py-4 text-center">No admin actions yet</div>
                         ) : (
-                          healthData.adminAuditLogs.map((log) => (
+                          ((auditLogsData?.logs?.length ? auditLogsData.logs : healthData?.adminAuditLogs) || []).map((log) => (
                             <div key={log._id} className="rounded-lg bg-[var(--bg-canvas)] p-2.5 space-y-0.5">
                               <div className="flex justify-between">
                                 <span className="font-semibold">{log.action}</span>

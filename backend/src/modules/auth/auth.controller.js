@@ -2,6 +2,7 @@ import { asyncHandler } from '../../utils/asyncHandler.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { COOKIE_NAMES } from '../../constants/index.js';
 import { clearAuthCookies, setAuthCookies } from '../../services/tokenService.js';
+import { attachResolvedPermissions } from '../../services/rbacService.js';
 import { env } from '../../config/env.js';
 import { User } from '../../database/models/index.js';
 import * as authService from './auth.service.js';
@@ -30,7 +31,9 @@ export const register = asyncHandler(async (req, res) => {
     getReqMeta(req)
   );
   setAuthCookies(res, { accessToken, refreshToken }, req);
-  res.status(201).json({ ok: true, data: { user, accessToken, refreshToken } });
+  res
+    .status(201)
+    .json({ ok: true, data: { user: await attachResolvedPermissions(user), accessToken, refreshToken } });
 });
 
 export const login = asyncHandler(async (req, res) => {
@@ -46,7 +49,7 @@ export const login = asyncHandler(async (req, res) => {
     ok: true,
     data: {
       requiresTwoFactor: false,
-      user: result.user,
+      user: await attachResolvedPermissions(result.user),
       accessToken: result.accessToken,
       refreshToken: result.refreshToken,
     },
@@ -59,7 +62,10 @@ export const verifyTwoFactorLogin = asyncHandler(async (req, res) => {
     getReqMeta(req)
   );
   setAuthCookies(res, { accessToken, refreshToken }, req);
-  res.json({ ok: true, data: { user, accessToken, refreshToken } });
+  res.json({
+    ok: true,
+    data: { user: await attachResolvedPermissions(user), accessToken, refreshToken },
+  });
 });
 
 export const refresh = asyncHandler(async (req, res) => {
@@ -69,7 +75,10 @@ export const refresh = asyncHandler(async (req, res) => {
     getReqMeta(req)
   );
   setAuthCookies(res, { accessToken, refreshToken }, req);
-  res.json({ ok: true, data: { user, accessToken, refreshToken } });
+  res.json({
+    ok: true,
+    data: { user: await attachResolvedPermissions(user), accessToken, refreshToken },
+  });
 });
 
 export const logout = asyncHandler(async (req, res) => {
@@ -80,7 +89,7 @@ export const logout = asyncHandler(async (req, res) => {
 });
 
 export const me = asyncHandler(async (req, res) => {
-  res.json({ ok: true, data: { user: req.user } });
+  res.json({ ok: true, data: { user: await attachResolvedPermissions(req.user) } });
 });
 
 export const session = asyncHandler(async (req, res) => {
@@ -94,7 +103,7 @@ export const session = asyncHandler(async (req, res) => {
     ok: true,
     data: {
       authenticated: Boolean(req.user),
-      user: req.user || null,
+      user: req.user ? await attachResolvedPermissions(req.user) : null,
     },
   });
 });

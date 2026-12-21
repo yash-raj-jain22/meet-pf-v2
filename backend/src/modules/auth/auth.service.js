@@ -8,6 +8,7 @@ import { decryptSecret, encryptSecret, randomToken, sha256 } from '../../utils/c
 import { generateMeetingCode } from '../../utils/meetingCode.js';
 import { buildOtpAuthUri, generateBase32Secret, verifyTotpCode } from '../../utils/totp.js';
 import { buildPasswordResetEmail, buildSecurityAlertEmail } from '../../services/emailService.js';
+import { renderTemplateByKey } from '../../services/email/emailTemplateService.js';
 import { enqueueJob } from '../../services/jobQueueService.js';
 import { getActiveRequiredVersions, recordPolicyAcceptance } from '../../services/legalService.js';
 import {
@@ -120,6 +121,29 @@ export async function registerUser(
     ipAddress: meta.ipAddress || '',
     userAgent: meta.userAgent || '',
   });
+
+  // Queue non-blocking welcome email (strictly separate from newsletter marketing opt-in)
+  renderTemplateByKey('welcome', {
+    userName: user.name,
+    appName: env.appName || 'Meridian',
+    dashboardUrl: env.frontendUrl,
+  })
+    .then((rendered) =>
+      enqueueJob({
+        type: JOB_TYPE.SEND_EMAIL,
+        payload: {
+          to: user.email,
+          category: 'transactional',
+          templateKey: 'welcome',
+          subject: rendered.subject,
+          html: rendered.html,
+          text: rendered.text,
+          idempotencyKey: `welcome:${user._id}`,
+        },
+        idempotencyKey: `welcome_job:${user._id}`,
+      })
+    )
+    .catch(() => {});
 
   return createAuthSession(user, meta);
 }

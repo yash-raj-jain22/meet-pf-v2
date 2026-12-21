@@ -7,6 +7,7 @@ export function signAccessToken(user) {
     {
       sub: String(user._id),
       role: user.role,
+      tv: user.tokenVersion || 0,
       type: 'access',
     },
     env.jwt.accessSecret,

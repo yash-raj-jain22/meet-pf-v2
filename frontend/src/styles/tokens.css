@@ -3,8 +3,9 @@
   color-scheme: light;
 
   /* Surfaces */
-  --bg-canvas: #f7f9fc;
+  --bg-canvas: #f8fafc;
   --bg-surface: #ffffff;
+  --bg-elevated: #ffffff;
   --bg-surface-subtle: #f1f5f9;
   --bg-surface-hover: #e8eef6;
   --bg-stage: #eef2f7;
@@ -20,6 +21,7 @@
   /* Borders */
   --border-subtle: #e2e8f0;
   --border-strong: #cbd5e1;
+  --border-focus: #2563eb;
 
   /* Accent */
   --accent-primary: #2563eb;
@@ -69,13 +71,14 @@
   color-scheme: dark;
 
   /* Surfaces (Independently calibrated dark studio theme, not inverted) */
-  --bg-canvas: #111318;
-  --bg-surface: #1a1d24;
-  --bg-surface-subtle: #232731;
-  --bg-surface-hover: #2c313d;
-  --bg-stage: #0b0d11;
-  --bg-tile: #1f232c;
-  --bg-toolbar: rgba(24, 27, 34, 0.94);
+  --bg-canvas: #0f1218;
+  --bg-surface: #171b23;
+  --bg-elevated: #1e2430;
+  --bg-surface-subtle: #202530;
+  --bg-surface-hover: #29303e;
+  --bg-stage: #090b0f;
+  --bg-tile: #1c2029;
+  --bg-toolbar: rgba(22, 26, 34, 0.94);
 
   /* Text */
   --text-primary: #f1f5f9;
@@ -84,8 +87,9 @@
   --text-on-accent: #ffffff;
 
   /* Borders */
-  --border-subtle: #2a2f3b;
-  --border-strong: #394152;
+  --border-subtle: #272d3a;
+  --border-strong: #374051;
+  --border-focus: #60a5fa;
 
   /* Accent */
   --accent-primary: #3b82f6;

@@ -32,11 +32,25 @@ import {
 } from '../services/jobQueueService.js';
 import { createNotification } from '../services/notificationService.js';
 import { sweepStalePresence } from '../services/presenceService.js';
+import { executeCampaignJob, sweepDueEmailAutomations } from '../services/email/emailAutomationService.js';
+import {
+  deleteRecordingFromStorageProvider,
+  getCloudProviderImpl,
+  runRecordingRetentionSweep,
+} from '../services/storage/storageService.js';
 
 async function executeJob(job) {
   switch (job.type) {
     case JOB_TYPE.SEND_EMAIL: {
       return sendEmail(job.payload);
+    }
+
+    case JOB_TYPE.EMAIL_CAMPAIGN: {
+      return executeCampaignJob(job.payload.campaignId);
+    }
+
+    case JOB_TYPE.EMAIL_AUTOMATION: {
+      return sweepDueEmailAutomations();
     }
 
     case JOB_TYPE.MEETING_REMINDER: {
@@ -264,6 +278,51 @@ async function executeJob(job) {
           }
           throw err;
         }
+      } else if (rec.destination === 'onedrive' || rec.destination === 'dropbox') {
+        if (rec.cloudFileId) {
+          rec.status = RECORDING_STATUS.READY;
+          rec.uploadStatus = 'completed';
+          rec.uploadProgress = 100;
+          rec.uploadedAt = rec.uploadedAt || new Date();
+          await rec.save();
+          return { recordingId: rec._id, status: rec.status, deduplicated: true };
+        }
+        const impl = getCloudProviderImpl(rec.destination);
+        const st = await impl.getStatus(ownerUserId);
+        if (!st.connected) {
+          rec.uploadStatus = 'action_required';
+          rec.uploadError = `${rec.destination} is disconnected or authorization expired. Reconnect in Settings and retry upload.`;
+          rec.errorDetails = rec.uploadError;
+          rec.status = RECORDING_STATUS.FAILED;
+          await rec.save();
+          return { recordingId: rec._id, uploadStatus: 'action_required' };
+        }
+        if (!location) {
+          throw new Error(`No source recording URL available to transfer to ${rec.destination}`);
+        }
+        rec.uploadStatus = 'uploading';
+        rec.uploadAttempts = (rec.uploadAttempts || 0) + 1;
+        rec.retryCount = rec.uploadAttempts;
+        await rec.save();
+
+        const uploaded = await impl.uploadFromUrl(ownerUserId, {
+          sourceUrl: location,
+          fileName: `${rec.title || meeting?.title || 'Recording'}.${rec.format || 'mp4'}`,
+          folderId: rec.destinationFolderId || st.selectedFolderId || '',
+          recordingId: String(rec._id),
+        });
+        rec.cloudFileId = uploaded.fileId;
+        rec.cloudWebUrl = uploaded.webUrl || '';
+        rec.driveWebViewLink = uploaded.webUrl || '';
+        rec.cloudAccountEmail = uploaded.accountEmail || st.accountEmail || '';
+        if (uploaded.sizeBytes > 0) rec.sizeBytes = uploaded.sizeBytes;
+        rec.uploadStatus = 'completed';
+        rec.uploadProgress = 100;
+        rec.uploadError = '';
+        rec.errorDetails = '';
+        rec.uploadedAt = new Date();
+        rec.status = RECORDING_STATUS.READY;
+        await rec.save();
       } else {
         // Explicit app_storage destination only (never silent fallback for Drive!)
         if (location && isCloudinaryConfigured() && rec.sizeBytes < 95 * 1024 * 1024) {
@@ -319,7 +378,7 @@ async function executeJob(job) {
     }
 
     case JOB_TYPE.GENERATE_AI_SUMMARY: {
-      const { meetingId } = job.payload;
+      const { meetingId, userId = null } = job.payload;
       const [meeting, transcript] = await Promise.all([
         Meeting.findById(meetingId),
         Transcript.findOne({ meetingId }),
@@ -333,6 +392,8 @@ async function executeJob(job) {
         const summary = await generateTranscriptSummary({
           title: meeting.title,
           segments: transcript.segments,
+          userId: userId || meeting.hostId || null,
+          meetingId: meeting._id,
         });
 
         transcript.aiSummary = {
@@ -366,24 +427,7 @@ async function executeJob(job) {
     }
 
     case JOB_TYPE.CLEANUP_EXPIRED: {
-      const expired = await Recording.find({ expiresAt: { $lte: new Date() } }).limit(50);
-      for (const rec of expired) {
-        if (rec.destination === 'google_drive' && rec.driveFileId) {
-          await deleteDriveFile({
-            userId: rec.startedByUserId,
-            fileId: rec.driveFileId,
-          }).catch(() => {});
-        }
-        if (rec.cloudinaryPublicId) {
-          await deleteCloudinaryAsset({
-            publicId: rec.cloudinaryPublicId,
-            resourceType: rec.resourceType || 'video',
-            deliveryType: rec.deliveryType || 'authenticated',
-          }).catch(() => {});
-        }
-        await rec.deleteOne();
-      }
-      return { cleanedRecordings: expired.length };
+      return runRecordingRetentionSweep();
     }
 
     default:
@@ -428,6 +472,8 @@ export function startEmbeddedWorkerLoop() {
         }
         if (active) {
           await sweepStalePresence();
+          await sweepDueEmailAutomations().catch(() => {});
+          await runRecordingRetentionSweep().catch(() => {});
         }
       } catch (err) {
         logger.error({ err, workerId: WORKER_ID }, 'Worker tick error');

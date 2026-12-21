@@ -22,6 +22,8 @@ import { AdminPage } from '@/pages/AdminPage';
 import { NotificationsPage } from '@/pages/NotificationsPage';
 import { RecordingsPage } from '@/pages/RecordingsPage';
 import { LegalPage } from '@/pages/LegalPage';
+import { PublicHomePage } from '@/pages/PublicHomePage';
+import { NewsletterPage } from '@/pages/NewsletterPage';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -55,6 +57,18 @@ function RequireAuth({ children }) {
   return children;
 }
 
+function HomeRoute() {
+  const { user, initialized } = useSelector((s) => s.auth);
+  if (!initialized) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[var(--bg-canvas)] text-sm text-[var(--text-secondary)]">
+        Loading Meridian...
+      </div>
+    );
+  }
+  return user ? <DashboardPage /> : <PublicHomePage />;
+}
+
 function RequireOwner({ children }) {
   const { user, initialized } = useSelector((s) => s.auth);
   if (!initialized) {
@@ -65,7 +79,10 @@ function RequireOwner({ children }) {
     );
   }
   if (!user) return <Navigate to="/login?redirect=/admin" replace />;
-  if (user.role !== 'owner') return <Navigate to="/" replace />;
+  const hasAdminAccess =
+    user.role === 'owner' ||
+    (Array.isArray(user.permissions) && user.permissions.length > 0);
+  if (!hasAdminAccess) return <Navigate to="/" replace />;
   return children;
 }
 
@@ -100,14 +117,10 @@ function AppShell() {
           <Route path="/register" element={<RegisterPage />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
           <Route path="/reset-password" element={<ResetPasswordPage />} />
-          <Route
-            path="/"
-            element={
-              <RequireAuth>
-                <DashboardPage />
-              </RequireAuth>
-            }
-          />
+          <Route path="/" element={<HomeRoute />} />
+          <Route path="/newsletter/verify" element={<NewsletterPage mode="verify" />} />
+          <Route path="/newsletter/preferences" element={<NewsletterPage mode="preferences" />} />
+          <Route path="/newsletter/unsubscribe" element={<NewsletterPage mode="unsubscribe" />} />
           <Route
             path="/schedule"
             element={

@@ -1,41 +1,57 @@
-import rateLimit from 'express-rate-limit';
-import { env } from '../config/env.js';
+import { consumeRateLimit } from '../services/rateLimitService.js';
 
-export const apiRateLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: env.isTest ? 5000 : 450,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    ok: false,
-    error: { code: 'RATE_LIMITED', message: 'Too many requests. Please slow down.' },
-  },
-});
+export function createMongoRateLimiter(category, { keyResolver } = {}) {
+  return async (req, res, next) => {
+    try {
+      const explicitHeader = req.headers['x-enforce-rate-limit'] === '1';
+      const overrideMax = req.headers['x-test-rate-limit-max']
+        ? Number(req.headers['x-test-rate-limit-max'])
+        : null;
 
-export const authRateLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: env.isTest ? 500 : 30,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    ok: false,
-    error: {
-      code: 'AUTH_RATE_LIMITED',
-      message: 'Too many authentication attempts. Please try again later.',
-    },
-  },
-});
+      const identifier = keyResolver
+        ? keyResolver(req)
+        : req.user?._id
+          ? `u:${req.user._id}`
+          : `ip:${req.ip || req.socket?.remoteAddress || 'anon'}`;
 
-export const adminRateLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: env.isTest ? 5000 : 120,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    ok: false,
-    error: {
-      code: 'ADMIN_RATE_LIMITED',
-      message: 'Too many administrative requests. Please slow down.',
-    },
-  },
-});
+      const result = await consumeRateLimit({
+        category,
+        identifier,
+        userId: req.user?._id || null,
+        ipAddress: req.ip || req.socket?.remoteAddress || '',
+        meetingCode: req.params?.code || req.body?.meetingCode || '',
+        route: `${req.method} ${req.baseUrl}${req.path}`,
+        bypassTestHeader: explicitHeader,
+        overrideMax: Number.isFinite(overrideMax) && overrideMax > 0 ? overrideMax : null,
+      });
+
+      res.setHeader('RateLimit-Limit', String(result.limit));
+      res.setHeader('RateLimit-Remaining', String(result.remaining));
+
+      if (!result.allowed) {
+        res.setHeader('Retry-After', String(result.retryAfterSec));
+        return res.status(429).json({
+          ok: false,
+          error: {
+            code: category === 'auth' ? 'AUTH_RATE_LIMITED' : 'RATE_LIMITED',
+            message: result.message,
+            retryAfterSec: result.retryAfterSec,
+            category,
+          },
+        });
+      }
+      return next();
+    } catch {
+      return next();
+    }
+  };
+}
+
+export const apiRateLimiter = createMongoRateLimiter('api');
+export const authRateLimiter = createMongoRateLimiter('auth');
+export const adminRateLimiter = createMongoRateLimiter('admin');
+export const chatRateLimiter = createMongoRateLimiter('chat_message');
+export const aiRateLimiter = createMongoRateLimiter('ai');
+export const uploadRateLimiter = createMongoRateLimiter('uploads');
+export const emailRateLimiter = createMongoRateLimiter('email');
+export const meetingsRateLimiter = createMongoRateLimiter('meetings');

@@ -62,6 +62,10 @@ export function RecordingDestinationModal({
     driveStatus?.configured ?? capData?.capabilities?.googleDriveConfigured
   );
   const appStorageAvailable = Boolean(capData?.capabilities?.appStorageAvailable);
+  const cloudProviders = capData?.capabilities?.cloudProviders || {};
+  const recordingStorageAllowed =
+    capData?.capabilities?.allowMeetingRecording !== false &&
+    capData?.capabilities?.allowPersistentRecordingStorage !== false;
 
   const { data: foldersData, refetch: refetchFolders } = useQuery({
     queryKey: ['google-drive-folders'],
@@ -149,6 +153,14 @@ export function RecordingDestinationModal({
       toast.error('Connect Google Drive first or select another recording destination.');
       return;
     }
+    if (destination === 'onedrive' && !cloudProviders?.onedrive?.connected) {
+      toast.error('Connect Microsoft OneDrive first or pick another recording destination.');
+      return;
+    }
+    if (destination === 'dropbox' && !cloudProviders?.dropbox?.connected) {
+      toast.error('Connect Dropbox first or pick another recording destination.');
+      return;
+    }
     if (destination === 'app_storage' && !appStorageAvailable) {
       toast.error('Application storage is not configured on this server.');
       return;
@@ -158,22 +170,29 @@ export function RecordingDestinationModal({
     try {
       if (rememberChoice) {
         await integrationsApi
-          .updateGoogleDrivePreferences({
+          .updateStoragePreferences({
             defaultDestination: destination,
             ...(destination === 'google_drive'
-              ? { selectedFolderId: folderId, selectedFolderName: folderName }
+              ? { provider: 'google_drive', selectedFolderId: folderId, selectedFolderName: folderName }
               : {}),
           })
           .catch(() => {});
       }
 
+      const chosenCloud = cloudProviders?.[destination];
       await onConfirmStart({
         destination,
         mode,
         accessPolicy,
         retentionDays,
-        folderId: destination === 'google_drive' ? folderId : undefined,
-        folderName: destination === 'google_drive' ? folderName : undefined,
+        folderId:
+          destination === 'google_drive'
+            ? folderId
+            : chosenCloud?.selectedFolderId || undefined,
+        folderName:
+          destination === 'google_drive'
+            ? folderName
+            : chosenCloud?.selectedFolderName || undefined,
       });
       onOpenChange(false);
     } finally {
@@ -195,6 +214,19 @@ export function RecordingDestinationModal({
         {loadingCaps ? (
           <div className="py-6 text-center text-sm text-[var(--text-muted)]">
             Checking storage options...
+          </div>
+        ) : !recordingStorageAllowed ? (
+          <div className="space-y-4 py-2 text-sm">
+            <div className="rounded-xl border border-[var(--warning)]/35 bg-[var(--warning-soft)] p-4 text-xs text-[var(--warning)]">
+              {capData?.capabilities?.allowMeetingRecording === false
+                ? 'Meeting recording is currently disabled by administrator policy.'
+                : 'Persistent recording storage is currently turned off by administrator policy. New stored recordings cannot be started right now.'}
+            </div>
+            <div className="flex justify-end">
+              <Button variant="outline" onClick={() => onOpenChange(false)}>
+                Close
+              </Button>
+            </div>
           </div>
         ) : capData?.capabilities?.canStartRecording === false ? (
           <div className="space-y-4 py-2 text-sm">
@@ -358,6 +390,62 @@ export function RecordingDestinationModal({
                 </div>
               )}
             </div>
+
+            {/* Connected OneDrive & Dropbox options */}
+            {[
+              { key: 'onedrive', title: 'Save to my Microsoft OneDrive' },
+              { key: 'dropbox', title: 'Save to my Dropbox' },
+            ].map((cp) => {
+              const info = cloudProviders?.[cp.key];
+              if (!info?.enabledByAdmin && !info?.connected) return null;
+              return (
+                <div
+                  key={cp.key}
+                  onClick={() => info?.connected && setDestination(cp.key)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if ((e.key === 'Enter' || e.key === ' ') && info?.connected) setDestination(cp.key);
+                  }}
+                  className={`rounded-xl border p-3.5 transition-colors cursor-pointer ${
+                    destination === cp.key
+                      ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)]/35'
+                      : 'border-[var(--border-subtle)] hover:bg-[var(--bg-surface-subtle)]/50'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2.5">
+                      <Cloud className="h-4 w-4 text-[var(--accent-primary)] mt-0.5 shrink-0" />
+                      <div>
+                        <div className="font-semibold text-sm flex items-center gap-2">
+                          {cp.title}
+                          {info?.connected ? (
+                            <Badge variant="success">
+                              <CheckCircle2 className="h-3 w-3" />
+                              Connected
+                            </Badge>
+                          ) : (
+                            <Badge variant="default">Not connected</Badge>
+                          )}
+                        </div>
+                        <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                          {info?.connected
+                            ? `Saves privately to ${info.accountEmail || cp.key} · Folder: ${info.selectedFolderName || 'Root'}`
+                            : `Connect your ${cp.key} account in Settings → Storage & Recordings to use this destination.`}
+                        </p>
+                      </div>
+                    </div>
+                    <input
+                      type="radio"
+                      name="rec-destination"
+                      disabled={!info?.connected}
+                      checked={destination === cp.key}
+                      onChange={() => setDestination(cp.key)}
+                    />
+                  </div>
+                </div>
+              );
+            })}
 
             {/* Option B: Application Storage (rendered only when configured) */}
             {appStorageAvailable && (

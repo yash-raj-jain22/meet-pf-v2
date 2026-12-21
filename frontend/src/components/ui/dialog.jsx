@@ -53,3 +53,12 @@ export function DialogDescription({ className, ...props }) {
     />
   );
 }
+
+export function DialogFooter({ className, ...props }) {
+  return (
+    <div
+      className={cn('mt-5 flex flex-col-reverse sm:flex-row sm:justify-end gap-2', className)}
+      {...props}
+    />
+  );
+}

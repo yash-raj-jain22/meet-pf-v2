@@ -11,8 +11,9 @@ import {
   User,
   UserGoogleDriveConnection,
 } from '../../database/models/index.js';
-import { deleteCloudinaryAsset } from '../../services/cloudinaryService.js';
+import { deleteCloudinaryAsset, createSignedUploadParams } from '../../services/cloudinaryService.js';
 import { disconnectGoogleDrive } from '../../services/googleDriveService.js';
+import { attachResolvedPermissions } from '../../services/rbacService.js';
 import { clearAuthCookies } from '../../services/tokenService.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { ApiError } from '../../utils/ApiError.js';
@@ -23,11 +24,63 @@ export const updateProfile = asyncHandler(async (req, res) => {
   if (avatarColor !== undefined) req.user.avatarColor = avatarColor;
   if (avatarUrl !== undefined) req.user.avatarUrl = avatarUrl;
   await req.user.save();
-  res.json({ ok: true, data: { user: req.user } });
+  res.json({ ok: true, data: { user: await attachResolvedPermissions(req.user) } });
+});
+
+export const getAvatarUploadSignature = asyncHandler(async (req, res) => {
+  const folder = 'meridian/avatars';
+  const publicId = `user_${String(req.user._id)}_${Date.now()}`;
+  const params = createSignedUploadParams({
+    folder,
+    publicId,
+    resourceType: 'image',
+    deliveryType: 'upload',
+  });
+  res.json({ ok: true, data: params });
+});
+
+export const saveUploadedAvatar = asyncHandler(async (req, res) => {
+  const { avatarUrl, publicId } = req.body;
+  const expectedPrefix = `meridian/avatars/user_${String(req.user._id)}_`;
+  if (!publicId.startsWith(expectedPrefix) && !publicId.startsWith(`user_${String(req.user._id)}_`)) {
+    throw ApiError.forbidden('Avatar asset does not match your account', 'AVATAR_OWNERSHIP_MISMATCH');
+  }
+
+  const oldPublicId = req.user.avatarPublicId;
+  req.user.avatarUrl = avatarUrl;
+  req.user.avatarPublicId = publicId;
+  await req.user.save();
+
+  if (oldPublicId && oldPublicId !== publicId) {
+    await deleteCloudinaryAsset({
+      publicId: oldPublicId,
+      resourceType: 'image',
+      deliveryType: 'upload',
+    }).catch(() => {});
+  }
+
+  res.json({ ok: true, data: { user: await attachResolvedPermissions(req.user) } });
+});
+
+export const removeAvatar = asyncHandler(async (req, res) => {
+  const oldPublicId = req.user.avatarPublicId;
+  req.user.avatarUrl = '';
+  req.user.avatarPublicId = '';
+  await req.user.save();
+
+  if (oldPublicId) {
+    await deleteCloudinaryAsset({
+      publicId: oldPublicId,
+      resourceType: 'image',
+      deliveryType: 'upload',
+    }).catch(() => {});
+  }
+
+  res.json({ ok: true, data: { user: await attachResolvedPermissions(req.user) } });
 });
 
 export const updatePreferences = asyncHandler(async (req, res) => {
-  const sections = ['audio', 'video', 'meeting', 'recording', 'notifications', 'appearance'];
+  const sections = ['audio', 'video', 'meeting', 'recording', 'notifications', 'appearance', 'privacy'];
   for (const section of sections) {
     if (req.body[section]) {
       req.user.preferences[section] = req.user.preferences[section] || {};
@@ -35,7 +88,7 @@ export const updatePreferences = asyncHandler(async (req, res) => {
     }
   }
   await req.user.save();
-  res.json({ ok: true, data: { user: req.user } });
+  res.json({ ok: true, data: { user: await attachResolvedPermissions(req.user) } });
 });
 
 export const getNotifications = asyncHandler(async (req, res) => {

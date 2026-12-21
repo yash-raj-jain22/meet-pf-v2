@@ -156,6 +156,7 @@ export function VideoStage({
   onTogglePin,
   onStopPresenting,
   onAudioPlaybackBlocked,
+  onLocalCameraRecoveryNeeded,
   participantActions,
 }) {
   const stageRef = useRef(null);
@@ -240,6 +241,7 @@ export function VideoStage({
         compact={compact}
         onDimensionsDetected={handleDimensionsDetected}
         onAudioPlaybackBlocked={onAudioPlaybackBlocked}
+        onLocalCameraRecoveryNeeded={onLocalCameraRecoveryNeeded}
         onTogglePin={onTogglePin}
         {...participantActions}
       />

@@ -16,8 +16,9 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import { VIDEO_QUALITY_PRESETS } from '@/services/mediaEngine';
-import { cn, getInitials } from '@/lib/utils';
+import { VIDEO_QUALITY_PRESETS, recoverVideoElementAttachment } from '@/services/mediaEngine';
+import { UserAvatar } from '@/components/ui/UserAvatar';
+import { cn } from '@/lib/utils';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -64,6 +65,7 @@ export function VideoTile({
   compact = false,
   onDimensionsDetected = null,
   onAudioPlaybackBlocked = null,
+  onLocalCameraRecoveryNeeded = null,
   onTogglePin,
   onMuteParticipant,
   onToggleCanSpeak,
@@ -157,13 +159,29 @@ export function VideoTile({
       readDims();
     };
 
+    const handleTrackEnded = () => {
+      if (isSelf) {
+        setVideoHealth('failed');
+        onLocalCameraRecoveryNeeded?.();
+      }
+    };
+
+    const handleVisibilityResume = () => {
+      if (typeof document !== 'undefined' && !document.hidden && videoTrack && el) {
+        recoverVideoElementAttachment(videoTrack, el);
+        readDims();
+      }
+    };
+
     readDims();
     el.addEventListener('loadedmetadata', readDims);
     el.addEventListener('playing', readDims);
     el.addEventListener('resize', readDims);
+    document?.addEventListener?.('visibilitychange', handleVisibilityResume);
 
     const msTrack = videoTrack.mediaStreamTrack;
     msTrack?.addEventListener?.('unmute', handleResumePlayback);
+    msTrack?.addEventListener?.('ended', handleTrackEnded);
     videoTrack.on?.(TrackEvent.Restarted, handleResumePlayback);
     videoTrack.on?.(TrackEvent.UpstreamResumed, handleResumePlayback);
 
@@ -171,7 +189,9 @@ export function VideoTile({
       el.removeEventListener('loadedmetadata', readDims);
       el.removeEventListener('playing', readDims);
       el.removeEventListener('resize', readDims);
+      document?.removeEventListener?.('visibilitychange', handleVisibilityResume);
       msTrack?.removeEventListener?.('unmute', handleResumePlayback);
+      msTrack?.removeEventListener?.('ended', handleTrackEnded);
       videoTrack.off?.(TrackEvent.Restarted, handleResumePlayback);
       videoTrack.off?.(TrackEvent.UpstreamResumed, handleResumePlayback);
       videoTrack.detach(el);
@@ -186,17 +206,25 @@ export function VideoTile({
     remoteTrackMuted,
     videoPublication,
     onDimensionsDetected,
+    onLocalCameraRecoveryNeeded,
   ]);
 
-  // Remote video delivery watchdog: detects silent black/frozen frames & safely recovers without disrupting room
+  // Unified local + remote video delivery watchdog: prevents silent black/frozen frames without disrupting room
   useEffect(() => {
-    if (isSelf || !showVideo || !videoTrack) return undefined;
+    if (!showVideo || !videoTrack) return undefined;
 
     const timer = setInterval(() => {
       const el = videoRef.current;
       if (!el || typeof document === 'undefined' || document.hidden) return;
 
-      if (videoTrack.streamState === Track.StreamState.Paused) {
+      const msTrack = videoTrack.mediaStreamTrack;
+      if (isSelf && msTrack?.readyState === 'ended') {
+        setVideoHealth('failed');
+        onLocalCameraRecoveryNeeded?.();
+        return;
+      }
+
+      if (!isSelf && videoTrack.streamState === Track.StreamState.Paused) {
         setVideoHealth('paused_adaptive');
         if (videoPublication?.isEnabled === false) {
           videoPublication.setEnabled?.(true);
@@ -204,7 +232,16 @@ export function VideoTile({
         return;
       }
 
-      const healthy = Boolean(el.srcObject && el.videoWidth > 0 && el.readyState >= 2 && !el.paused);
+      const streamTracks =
+        el.srcObject && typeof el.srcObject.getVideoTracks === 'function'
+          ? el.srcObject.getVideoTracks()
+          : [];
+      const matchingLive = Boolean(
+        msTrack && streamTracks.some((t) => t.id === msTrack.id && t.readyState === 'live')
+      );
+      const healthy = Boolean(
+        el.srcObject && matchingLive && el.videoWidth > 0 && el.readyState >= 2 && !el.paused
+      );
       if (healthy) {
         recoveryAttemptsRef.current = 0;
         setVideoHealth('healthy');
@@ -213,32 +250,44 @@ export function VideoTile({
 
       if (recoveryAttemptsRef.current >= 3) {
         setVideoHealth('failed');
+        if (isSelf) onLocalCameraRecoveryNeeded?.();
         return;
       }
 
       recoveryAttemptsRef.current += 1;
       setVideoHealth('stalled');
-      console.warn('[Meridian Media] Remote video stall detected; reattaching track', {
-        participantIdentity: participant.participantIdentity,
-        trackSid: videoPublication?.trackSid,
-        streamState: videoTrack.streamState,
-        paused: el.paused,
-        readyState: el.readyState,
-        videoWidth: el.videoWidth,
-        hasSrcObject: Boolean(el.srcObject),
-        attempt: recoveryAttemptsRef.current,
-      });
+      console.warn(
+        isSelf
+          ? '[Meridian Media] Local self-preview stall detected; reattaching track'
+          : '[Meridian Media] Remote video stall detected; reattaching track',
+        {
+          participantIdentity: participant.participantIdentity,
+          trackSid: videoPublication?.trackSid,
+          streamState: videoTrack.streamState,
+          paused: el.paused,
+          readyState: el.readyState,
+          videoWidth: el.videoWidth,
+          hasSrcObject: Boolean(el.srcObject),
+          matchingLive,
+          attempt: recoveryAttemptsRef.current,
+        }
+      );
 
-      if (videoPublication?.isEnabled === false) {
+      if (!isSelf && videoPublication?.isEnabled === false) {
         videoPublication.setEnabled?.(true);
       }
-      videoTrack.detach(el);
-      videoTrack.attach(el);
-      el.play().catch(() => {});
-    }, 2500);
+      recoverVideoElementAttachment(videoTrack, el, { forceReattach: true });
+    }, isSelf ? 2000 : 2500);
 
     return () => clearInterval(timer);
-  }, [isSelf, showVideo, videoTrack, videoPublication, participant.participantIdentity]);
+  }, [
+    isSelf,
+    showVideo,
+    videoTrack,
+    videoPublication,
+    participant.participantIdentity,
+    onLocalCameraRecoveryNeeded,
+  ]);
 
   // Attach audio output for remote participants + handle browser autoplay blocks
   useEffect(() => {
@@ -336,16 +385,16 @@ export function VideoTile({
         </div>
       ) : (
         <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[var(--bg-tile)]">
-          <div
+          <UserAvatar
+            name={participant.displayName}
+            avatarUrl={participant.avatarUrl}
+            avatarColor={participant.avatarColor}
+            size={compact ? 'lg' : 'xl'}
             className={cn(
-              'flex items-center justify-center rounded-full font-semibold text-white shadow-sm transition-transform',
-              compact ? 'h-12 w-12 text-sm' : 'h-20 w-20 text-xl',
+              'shadow-sm transition-transform',
               isSpeaking ? 'scale-105 ring-4 ring-[var(--accent-primary)]/30' : ''
             )}
-            style={{ backgroundColor: participant.avatarColor || '#2563EB' }}
-          >
-            {getInitials(participant.displayName)}
-          </div>
+          />
           {!compact && (
             <span className="text-xs text-[var(--text-muted)] flex items-center gap-1">
               <VideoOff className="h-3 w-3" />
@@ -376,10 +425,10 @@ export function VideoTile({
               {!compact ? 'Reconnecting...' : '...'}
             </span>
           )}
-          {!isSelf && showVideo && (videoHealth === 'stalled' || videoHealth === 'paused_adaptive' || videoHealth === 'failed') && (
+          {showVideo && (videoHealth === 'stalled' || videoHealth === 'paused_adaptive' || videoHealth === 'failed') && (
             <span className="inline-flex items-center gap-1 rounded-full bg-black/75 px-2.5 py-1 text-[11px] font-medium text-amber-300 shadow-sm">
               {videoHealth === 'failed'
-                ? 'Video unavailable'
+                ? 'Camera unavailable'
                 : videoHealth === 'paused_adaptive'
                   ? 'Low bandwidth pause'
                   : 'Recovering video...'}

@@ -20,9 +20,11 @@ import { meetingAiRouter, meetingTranscriptRouter } from './modules/transcripts/
 import schedulingRoutes from './modules/scheduling/scheduling.routes.js';
 import adminRoutes from './modules/admin/admin.routes.js';
 import googleDriveRoutes from './modules/integrations/googleDrive.routes.js';
+import storageRoutes from './modules/integrations/storage.routes.js';
 import templatesRoutes from './modules/templates/templates.routes.js';
 import notesRoutes from './modules/notes/notes.routes.js';
 import legalRoutes from './modules/legal/legal.routes.js';
+import newsletterRoutes from './modules/newsletter/newsletter.routes.js';
 
 export function createApp() {
   const app = express();
@@ -107,7 +109,9 @@ export function createApp() {
   app.use('/api/v1/files', filesRoutes);
   app.use('/api/v1/scheduling', schedulingRoutes);
   app.use('/api/v1/integrations/google-drive', googleDriveRoutes);
+  app.use('/api/v1/integrations/storage', storageRoutes);
   app.use('/api/v1/legal', legalRoutes);
+  app.use('/api/v1/newsletter', newsletterRoutes);
   app.use('/api/v1/admin', adminRoutes);
 
   app.use(notFoundHandler);

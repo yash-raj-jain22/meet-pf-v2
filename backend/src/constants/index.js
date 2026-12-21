@@ -22,6 +22,7 @@ export const PARTICIPANT_ROLE = {
   COHOST: 'cohost',
   PARTICIPANT: 'participant',
   GUEST: 'guest',
+  OBSERVER: 'observer',
 };
 
 export const PARTICIPANT_STATUS = {
@@ -74,6 +75,8 @@ export const RECORDING_STATUS = {
 export const JOB_TYPE = {
   SEND_EMAIL: 'send_email',
   MEETING_REMINDER: 'meeting_reminder',
+  EMAIL_CAMPAIGN: 'email_campaign',
+  EMAIL_AUTOMATION: 'email_automation',
   PROCESS_RECORDING: 'process_recording',
   UPLOAD_RECORDING_DRIVE: 'upload_recording_drive',
   GENERATE_AI_SUMMARY: 'generate_ai_summary',

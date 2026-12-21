@@ -115,14 +115,14 @@ export function HostControlsPopover({
               key={item.id}
               type="button"
               onClick={() => setSection(item.id)}
-              className={`flex items-center justify-center gap-1 rounded-lg py-1.5 px-2 text-[11px] font-medium transition-colors cursor-pointer ${
+              className={`flex items-center justify-center gap-1 rounded-lg py-1.5 px-1.5 text-[11px] font-medium transition-colors cursor-pointer ${
                 active
                   ? 'bg-[var(--bg-surface)] text-[var(--accent-primary)] shadow-xs'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
               <Icon className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">{item.label}</span>
+              <span className="whitespace-nowrap">{item.label}</span>
             </button>
           );
         })}

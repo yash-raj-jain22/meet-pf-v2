@@ -20,6 +20,7 @@ import { participantsApi } from '@/api/endpoints';
 import { getApiErrorMessage } from '@/api/client';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { UserAvatar } from '@/components/ui/UserAvatar';
 import { Badge } from '@/components/ui/surfaces';
 import {
   DropdownMenu,
@@ -187,12 +188,12 @@ export function ParticipantsPanel({
               className="flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 hover:bg-[var(--bg-surface-subtle)] transition-colors"
             >
               <div className="flex items-center gap-2.5 min-w-0">
-                <div
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold text-white"
-                  style={{ backgroundColor: p.avatarColor || '#2563EB' }}
-                >
-                  {getInitials(p.displayName)}
-                </div>
+                <UserAvatar
+                  name={p.displayName}
+                  avatarUrl={p.avatarUrl}
+                  avatarColor={p.avatarColor}
+                  size="sm"
+                />
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 text-sm font-medium truncate">
                     <span className="truncate">
@@ -201,6 +202,9 @@ export function ParticipantsPanel({
                     </span>
                     {p.role === 'host' && <Crown className="h-3.5 w-3.5 text-amber-500 shrink-0" />}
                     {p.role === 'cohost' && <Shield className="h-3.5 w-3.5 text-sky-500 shrink-0" />}
+                    {p.isObserver && (
+                      <Badge variant="warning" className="text-[10px] px-1.5 py-0">Observer</Badge>
+                    )}
                   </div>
                   <div className="text-[11px] text-[var(--text-muted)] capitalize flex items-center gap-1.5">
                     <span>

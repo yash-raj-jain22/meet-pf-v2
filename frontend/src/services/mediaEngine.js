@@ -201,6 +201,52 @@ export async function playSpeakerTestTone(sinkId = '') {
   }, 1200);
 }
 
+export function recoverVideoElementAttachment(track, el, { forceReattach = false } = {}) {
+  if (!track || !el) return { attached: false, healthy: false };
+  const msTrack = track.mediaStreamTrack;
+  if (!msTrack || msTrack.readyState !== 'live') {
+    return { attached: false, healthy: false, ended: msTrack?.readyState === 'ended' };
+  }
+
+  const streamTracks =
+    el.srcObject && typeof el.srcObject.getVideoTracks === 'function'
+      ? el.srcObject.getVideoTracks()
+      : [];
+  const hasMatchingTrack = streamTracks.some(
+    (t) => t.id === msTrack.id && t.readyState === 'live'
+  );
+  const needsReattach = forceReattach || !hasMatchingTrack || el.readyState === 0;
+
+  if (needsReattach) {
+    try {
+      track.detach(el);
+    } catch {
+      // ignore detach errors on unattached elements
+    }
+    el.muted = true;
+    el.playsInline = true;
+    track.attach(el);
+  }
+
+  if (el.paused) {
+    el.play?.().catch(() => {});
+  }
+
+  return {
+    attached: true,
+    reattached: needsReattach,
+    healthy: Boolean(el.srcObject && el.videoWidth > 0 && el.readyState >= 2 && !el.paused),
+  };
+}
+
+function resyncAttachedVideoElements(track) {
+  if (!track) return;
+  const elements = Array.isArray(track.attachedElements) ? [...track.attachedElements] : [];
+  for (const el of elements) {
+    recoverVideoElementAttachment(track, el, { forceReattach: true });
+  }
+}
+
 export async function applyVideoBackgroundEffect(localVideoTrack, effect, virtualBgId) {
   if (!localVideoTrack) return { supported: false };
   if (!supportsBackgroundProcessors()) {
@@ -213,6 +259,7 @@ export async function applyVideoBackgroundEffect(localVideoTrack, effect, virtua
   if (effect === 'none') {
     if (existingProc) {
       await localVideoTrack.stopProcessor().catch(() => {});
+      resyncAttachedVideoElements(localVideoTrack);
     }
     return { supported: true, active: 'none' };
   }
@@ -225,18 +272,30 @@ export async function applyVideoBackgroundEffect(localVideoTrack, effect, virtua
   if (existingProc && typeof existingProc.switchTo === 'function') {
     try {
       await existingProc.switchTo(targetOptions);
+      resyncAttachedVideoElements(localVideoTrack);
       return { supported: true, active: effect };
     } catch {
       await localVideoTrack.stopProcessor().catch(() => {});
     }
   }
 
-  const freshProcessor = BackgroundProcessor({
-    ...targetOptions,
-    maskBlending: 'alpha',
-  });
-  await localVideoTrack.setProcessor(freshProcessor);
-  return { supported: true, active: effect };
+  try {
+    const freshProcessor = BackgroundProcessor({
+      ...targetOptions,
+      maskBlending: 'alpha',
+    });
+    await localVideoTrack.setProcessor(freshProcessor);
+    resyncAttachedVideoElements(localVideoTrack);
+    return { supported: true, active: effect };
+  } catch (err) {
+    // Roll back broken processor so raw camera feed never stays stuck on black frames
+    await localVideoTrack.stopProcessor().catch(() => {});
+    resyncAttachedVideoElements(localVideoTrack);
+    return {
+      supported: false,
+      reason: err?.message || 'Background processor could not initialize cleanly.',
+    };
+  }
 }
 
 function resolveTargetQuality(prefs = {}) {

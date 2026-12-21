@@ -79,6 +79,7 @@ import { RecordingDestinationModal } from '@/components/meeting/RecordingDestina
 import { VideoStage } from '@/components/meeting/VideoStage';
 import { FloatingMediaPip } from '@/components/meeting/FloatingMediaPip';
 import { LiveCaptionsBar } from '@/components/meeting/LiveCaptionsBar';
+import { ChatToastOverlay } from '@/components/meeting/ChatToastOverlay';
 import { ReactionsOverlay } from '@/components/meeting/ReactionsOverlay';
 import { MeetingToolbar } from '@/components/meeting/MeetingToolbar';
 import { ParticipantsPanel } from '@/components/meeting/panels/ParticipantsPanel';
@@ -124,6 +125,10 @@ export function MeetingRoomPage() {
   const [recordingConsentAck, setRecordingConsentAck] = useState(false);
   const [recordingModalOpen, setRecordingModalOpen] = useState(false);
   const [shareApprovalQueue, setShareApprovalQueue] = useState([]);
+  const [supportObserverRequests, setSupportObserverRequests] = useState([]);
+  const [activeObservers, setActiveObservers] = useState([]);
+  const [chatToasts, setChatToasts] = useState([]);
+  const seenChatToastIdsRef = useRef(new Set());
   const [endedNotice, setEndedNotice] = useState('');
   const [audioPlaybackBlocked, setAudioPlaybackBlocked] = useState(false);
   const [duplicateTabConflict, setDuplicateTabConflict] = useState(false);
@@ -133,10 +138,12 @@ export function MeetingRoomPage() {
   const clientRecorderRef = useRef(null);
   const stageContainerRef = useRef(null);
   const pipStageRef = useRef(null);
+  const localCamRecoveringRef = useRef({ active: false, lastAttemptAt: 0 });
   const pttActiveRef = useRef(false);
   const explicitLeaveRef = useRef(false);
   const livekitUrlTokenRef = useRef(null);
   const lastSyncedTruthRef = useRef('');
+  const mediaApplyingRef = useRef(Boolean(livekitConfigured));
   const initialMediaIntentRef = useRef(
     location.state?.initialMediaIntent || readTabMediaIntent(code, prefs)
   );
@@ -244,6 +251,32 @@ export function MeetingRoomPage() {
     [code, dispatch]
   );
 
+  const handleRecoverLocalCamera = useCallback(async () => {
+    const activeRoom = roomRef.current;
+    if (!activeRoom?.localParticipant) return;
+    if (initialMediaIntentRef.current?.camOff) return;
+    const now = Date.now();
+    if (
+      localCamRecoveringRef.current.active ||
+      now - localCamRecoveringRef.current.lastAttemptAt < 5000
+    ) {
+      return;
+    }
+    localCamRecoveringRef.current = { active: true, lastAttemptAt: now };
+    try {
+      await enableLocalCameraSafe(activeRoom, store.getState().mediaPrefs);
+      setMediaErrors((prev) => ({ ...prev, video: null }));
+    } catch (err) {
+      const classified = err?.classified || classifyMediaError(err, 'video');
+      setMediaErrors((prev) => ({ ...prev, video: classified }));
+      toast.warning(`${classified.message} ${classified.suggestion}`);
+    } finally {
+      await syncLocalMediaTruthToServer(activeRoom, { forceEmit: true });
+      setTrackVersion((v) => v + 1);
+      localCamRecoveringRef.current.active = false;
+    }
+  }, [syncLocalMediaTruthToServer]);
+
   // Connect / Switch LiveKit Room
   const connectLiveKit = useCallback(
     async ({ url, token }) => {
@@ -254,6 +287,7 @@ export function MeetingRoomPage() {
       }
 
       if (!url || !token) {
+        mediaApplyingRef.current = false;
         setLivekitConfigured(false);
         return;
       }
@@ -357,6 +391,14 @@ export function MeetingRoomPage() {
             setIsPresenting(true);
             attachScreenShareEndedHandler(pub);
           }
+          if (pub.track?.mediaStreamTrack) {
+            const msTrack = pub.track.mediaStreamTrack;
+            const onLocalTrackStopped = () => {
+              syncLocalMediaTruthToServer(room, { forceEmit: true });
+              bump();
+            };
+            msTrack.addEventListener?.('ended', onLocalTrackStopped, { once: true });
+          }
           if (
             pub.source === Track.Source.Camera &&
             pub.videoTrack &&
@@ -366,7 +408,14 @@ export function MeetingRoomPage() {
               pub.videoTrack,
               latestPrefs.backgroundEffect,
               latestPrefs.virtualBackgroundId
-            ).catch(() => {});
+            )
+              .then((res) => {
+                if (res?.supported === false && res?.reason) {
+                  toast.warning(res.reason);
+                }
+                bump();
+              })
+              .catch(() => bump());
           }
           if (pub.source === Track.Source.Camera) {
             setMediaErrors((prev) => (prev.video ? { ...prev, video: null } : prev));
@@ -438,6 +487,7 @@ export function MeetingRoomPage() {
           bump();
         });
 
+      mediaApplyingRef.current = true;
       await room.connect(url, token);
       roomRef.current = room;
       setAudioPlaybackBlocked(!room.canPlaybackAudio);
@@ -491,6 +541,7 @@ export function MeetingRoomPage() {
         emitWithAck('screenshare:state', { meetingCode: code, sharing: false }).catch(() => {});
       }
 
+      mediaApplyingRef.current = false;
       await syncLocalMediaTruthToServer(room, { forceEmit: true });
       bump();
     },
@@ -539,7 +590,17 @@ export function MeetingRoomPage() {
           return;
         }
         if (ack?.data?.state) {
-          dispatch(hydrateMeetingState(ack.data.state));
+          const hydratedState = { ...ack.data.state };
+          const bootIntent =
+            initialMediaIntentRef.current || readTabMediaIntent(code, store.getState().mediaPrefs);
+          if (hydratedState.self && !hydratedState.self.isObserver) {
+            hydratedState.self = {
+              ...hydratedState.self,
+              isMuted: Boolean(bootIntent.micMuted),
+              isCameraOff: Boolean(bootIntent.camOff),
+            };
+          }
+          dispatch(hydrateMeetingState(hydratedState));
           setWaitingStatus('admitted');
 
           // Connect LiveKit if we don't have an active room yet, else reconcile local tracks with server
@@ -705,6 +766,80 @@ export function MeetingRoomPage() {
 
     socket.on('chat:message', ({ message }) => {
       dispatch(upsertServerMessage(message));
+      if (!message) return;
+
+      const msgKey = message.clientMessageId || message._id;
+      const curState = store.getState();
+      const curSelfId = curState.meeting.self?.participantIdentity;
+      const chatOpen = curState.meeting.activePanel === 'chat';
+      const notifSettings = curState.auth.user?.preferences?.notifications || {};
+      const previewMode = notifSettings.chatPreviewMode || 'full';
+
+      if (
+        message.senderIdentity === curSelfId ||
+        chatOpen ||
+        notifSettings.muteChatToasts ||
+        previewMode === 'hidden' ||
+        (notifSettings.muteDuringScreenShare && isPresenting) ||
+        seenChatToastIdsRef.current.has(msgKey)
+      ) {
+        return;
+      }
+
+      if (message.scope === 'private' && message.recipientIdentity && message.recipientIdentity !== curSelfId) {
+        return;
+      }
+
+      seenChatToastIdsRef.current.add(msgKey);
+      const senderP = curState.meeting.participants.find(
+        (p) => p.participantIdentity === message.senderIdentity
+      );
+      const toastItem = {
+        id: msgKey,
+        senderName: message.senderName || senderP?.displayName || 'Participant',
+        senderAvatarUrl: senderP?.avatarUrl || '',
+        senderAvatarColor: senderP?.avatarColor || '#2563EB',
+        previewText: (message.content || '').slice(0, 90),
+        isPrivate: message.scope === 'private',
+        createdAt: message.createdAt,
+      };
+      setChatToasts((prev) => [...prev.slice(-2), toastItem]);
+      setTimeout(() => {
+        setChatToasts((prev) => prev.filter((item) => item.id !== toastItem.id));
+      }, 5500);
+
+      if (
+        notifSettings.desktopNotifications &&
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'granted' &&
+        document.hidden
+      ) {
+        new Notification(toastItem.senderName, {
+          body:
+            previewMode === 'sender_only'
+              ? 'Sent a new message in Meridian'
+              : toastItem.previewText || 'Sent an attachment',
+        });
+      }
+    });
+
+    socket.on('support:observer_requested', ({ supportSession }) => {
+      if (!supportSession) return;
+      setSupportObserverRequests((prev) =>
+        prev.some((s) => s.id === supportSession.id) ? prev : [...prev, supportSession]
+      );
+    });
+
+    socket.on('support:observer_joined', (obs) => {
+      if (!obs) return;
+      setActiveObservers((prev) =>
+        prev.some((o) => o.sessionId === obs.sessionId) ? prev : [...prev, obs]
+      );
+      toast.info(`Support Observer active: ${obs.observerName}`);
+    });
+
+    socket.on('support:observer_ended', ({ sessionId }) => {
+      setActiveObservers((prev) => prev.filter((o) => o.sessionId !== sessionId));
     });
 
     socket.on('reaction:burst', (reaction) => {
@@ -1321,16 +1456,25 @@ export function MeetingRoomPage() {
   const isPrimaryHost =
     Boolean(user) && String(meetingState.meeting?.hostId) === String(user?.id || user?._id);
 
-  const liveLocalTruth = livekitConfigured && room?.localParticipant ? readLocalMediaTruth(room) : null;
-  const effectiveSelf =
-    meetingState.self && liveLocalTruth
+  const liveLocalTruth =
+    livekitConfigured && room?.localParticipant && !mediaApplyingRef.current
+      ? readLocalMediaTruth(room)
+      : null;
+  const fallbackIntent = initialMediaIntentRef.current || readTabMediaIntent(code, prefs);
+  const effectiveSelf = meetingState.self
+    ? liveLocalTruth
       ? {
           ...meetingState.self,
           isMuted: liveLocalTruth.micMuted,
           isCameraOff: liveLocalTruth.camOff,
           isScreenSharing: liveLocalTruth.screenSharing,
         }
-      : meetingState.self;
+      : {
+          ...meetingState.self,
+          isMuted: Boolean(meetingState.self.isObserver || fallbackIntent.micMuted),
+          isCameraOff: Boolean(meetingState.self.isObserver || fallbackIntent.camOff),
+        }
+    : null;
 
   const selfTracks = trackMap.get(meetingState.self?.participantIdentity) || {};
   const showFloatingPip =
@@ -1489,6 +1633,52 @@ export function MeetingRoomPage() {
         </div>
       )}
 
+      {activeObservers.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-500/15 border-b border-amber-500/30 px-4 py-1.5 text-xs text-amber-700 dark:text-amber-300">
+          <span className="font-medium">
+            Support Observer Mode active: {activeObservers.map((o) => o.observerName).join(', ')} (read-only diagnostics, mic/camera/recording disabled)
+          </span>
+        </div>
+      )}
+
+      {supportObserverRequests.length > 0 && meetingState.isModerator && (
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-[var(--accent-soft)] px-4 py-2 text-xs border-b border-[var(--border-subtle)]">
+          <span>
+            Support admin <strong>{supportObserverRequests[0].adminName}</strong> requests temporary read-only Observer Mode access: &ldquo;{supportObserverRequests[0].reason}&rdquo;
+          </span>
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              className="h-7 text-xs"
+              onClick={async () => {
+                const reqItem = supportObserverRequests[0];
+                try {
+                  await meetingsApi.respondObserverRequest(code, reqItem.id, 'approve');
+                  toast.success('Observer access approved (visible badge shown to all attendees)');
+                } catch (err) {
+                  toast.error(getApiErrorMessage(err));
+                }
+                setSupportObserverRequests((q) => q.slice(1));
+              }}
+            >
+              Approve Observer
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 text-xs"
+              onClick={async () => {
+                const reqItem = supportObserverRequests[0];
+                await meetingsApi.respondObserverRequest(code, reqItem.id, 'deny').catch(() => {});
+                setSupportObserverRequests((q) => q.slice(1));
+              }}
+            >
+              Deny
+            </Button>
+          </div>
+        </div>
+      )}
+
       {shareApprovalQueue.length > 0 && meetingState.isModerator && (
         <div className="flex flex-wrap items-center justify-between gap-2 bg-[var(--accent-soft)] px-4 py-2 text-xs border-b border-[var(--border-subtle)]">
           <span>
@@ -1553,6 +1743,7 @@ export function MeetingRoomPage() {
               onTogglePin={(id) => dispatch(setPinnedIdentity(id))}
               onStopPresenting={handleStopAnyPresentation}
               onAudioPlaybackBlocked={() => setAudioPlaybackBlocked(true)}
+              onLocalCameraRecoveryNeeded={handleRecoverLocalCamera}
               participantActions={{
                 onMuteParticipant: (id) => participantsApi.mute(code, id),
                 onToggleCanSpeak: (id, canSpeak) =>
@@ -1577,6 +1768,7 @@ export function MeetingRoomPage() {
             floatingScreenShare={floatingScreenShare}
             onExpandPresentation={() => setFloatingScreenShare(false)}
             onStopScreenShare={handleStopAnyPresentation}
+            onLocalCameraRecoveryNeeded={handleRecoverLocalCamera}
             visible={showFloatingPip}
           />
 
@@ -1715,6 +1907,16 @@ export function MeetingRoomPage() {
         }}
         onEndMeetingClick={handleEndForAll}
         recordingControls={recordingControls}
+      />
+
+      <ChatToastOverlay
+        toasts={chatToasts}
+        previewMode={user?.preferences?.notifications?.chatPreviewMode || 'full'}
+        onOpenChat={(item) => {
+          dispatch(setActivePanel('chat'));
+          setChatToasts((prev) => prev.filter((x) => x.id !== item.id));
+        }}
+        onDismiss={(id) => setChatToasts((prev) => prev.filter((x) => x.id !== id))}
       />
 
       <RecordingDestinationModal

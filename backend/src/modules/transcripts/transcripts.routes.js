@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { JOB_TYPE } from '../../constants/index.js';
 import { Meeting, Transcript } from '../../database/models/index.js';
 import { optionalAuth, requireAuth, requireMeetingAccess } from '../../middleware/auth.js';
+import { aiRateLimiter } from '../../middleware/rateLimit.js';
 import { validate } from '../../middleware/validate.js';
 import { answerTranscriptQuestion } from '../../services/aiSummaryService.js';
 import { enqueueJob } from '../../services/jobQueueService.js';
@@ -129,6 +130,7 @@ export const meetingAiRouter = Router({ mergeParams: true });
 meetingAiRouter.post(
   '/summary',
   requireAuth,
+  aiRateLimiter,
   asyncHandler(async (req, res) => {
     const code = normalizeMeetingCode(req.params.code);
     const meeting = await Meeting.findOne({ meetingCode: code });
@@ -144,7 +146,7 @@ meetingAiRouter.post(
 
     await enqueueJob({
       type: JOB_TYPE.GENERATE_AI_SUMMARY,
-      payload: { meetingId: String(meeting._id) },
+      payload: { meetingId: String(meeting._id), userId: String(req.user._id) },
     });
 
     res.json({ ok: true, data: { status: 'queued' } });
@@ -154,6 +156,7 @@ meetingAiRouter.post(
 meetingAiRouter.post(
   '/ask',
   requireAuth,
+  aiRateLimiter,
   validate(askSchema),
   asyncHandler(async (req, res) => {
     const code = normalizeMeetingCode(req.params.code);
@@ -165,6 +168,8 @@ meetingAiRouter.post(
       title: meeting.title,
       segments: transcript?.segments || [],
       question: req.body.question,
+      userId: req.user._id,
+      meetingId: meeting._id,
     });
 
     res.json({ ok: true, data: result });

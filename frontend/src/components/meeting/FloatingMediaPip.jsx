@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { TrackEvent } from 'livekit-client';
 import {
   Camera,
   CornerUpLeft,
@@ -12,7 +13,9 @@ import {
   StopCircle,
   VideoOff,
 } from 'lucide-react';
-import { cn, getInitials } from '@/lib/utils';
+import { recoverVideoElementAttachment } from '@/services/mediaEngine';
+import { UserAvatar } from '@/components/ui/UserAvatar';
+import { cn } from '@/lib/utils';
 
 const SIZE_WIDTHS = {
   sm: 168,
@@ -48,13 +51,16 @@ export function FloatingMediaPip({
   floatingScreenShare = false,
   onExpandPresentation,
   onStopScreenShare,
+  onLocalCameraRecoveryNeeded = null,
   visible = true,
 }) {
   const [state, setState] = useState(() => readPipPrefs(meetingCode));
   const [videoDims, setVideoDims] = useState({ width: 16, height: 9 });
+  const [previewHealth, setPreviewHealth] = useState('idle');
   const pipRef = useRef(null);
   const videoElRef = useRef(null);
   const dragOriginRef = useRef(null);
+  const stallAttemptsRef = useRef(0);
 
   useEffect(() => {
     try {
@@ -74,29 +80,101 @@ export function FloatingMediaPip({
   }, [floatingScreenShare, isSelfPresenting]);
 
   const showScreenMode = isSelfPresenting && floatingScreenShare && state.activeMode === 'screen';
-  const activeTrack = showScreenMode ? selfScreenTrack : !selfParticipant?.isCameraOff ? selfVideoTrack : null;
+  const activeTrack = showScreenMode
+    ? selfScreenTrack
+    : !selfParticipant?.isCameraOff && selfVideoTrack?.mediaStreamTrack?.readyState !== 'ended'
+      ? selfVideoTrack
+      : null;
 
   useEffect(() => {
     const el = videoElRef.current;
-    if (!el || !activeTrack || state.minimized) return undefined;
+    if (!el || !activeTrack || state.minimized) {
+      setPreviewHealth('idle');
+      return undefined;
+    }
 
-    activeTrack.attach(el);
-    el.play().catch(() => {});
+    stallAttemptsRef.current = 0;
+    recoverVideoElementAttachment(activeTrack, el, { forceReattach: true });
+
     const updateDims = () => {
       const settings = activeTrack.mediaStreamTrack?.getSettings?.() || {};
       const w = el.videoWidth || settings.width || 16;
       const h = el.videoHeight || settings.height || 9;
       if (w > 0 && h > 0) setVideoDims({ width: w, height: h });
+      if (el.videoWidth > 0 && el.readyState >= 2 && !el.paused) {
+        stallAttemptsRef.current = 0;
+        setPreviewHealth('healthy');
+      }
     };
+
+    const resumePreview = () => {
+      if (activeTrack && el) {
+        recoverVideoElementAttachment(activeTrack, el);
+        updateDims();
+      }
+    };
+
+    const handleEnded = () => {
+      setPreviewHealth('failed');
+      if (!showScreenMode) onLocalCameraRecoveryNeeded?.();
+    };
+
+    const handleVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden) resumePreview();
+    };
+
     updateDims();
     el.addEventListener('loadedmetadata', updateDims);
+    el.addEventListener('playing', updateDims);
     el.addEventListener('resize', updateDims);
+    document?.addEventListener?.('visibilitychange', handleVisibility);
+
+    const msTrack = activeTrack.mediaStreamTrack;
+    msTrack?.addEventListener?.('unmute', resumePreview);
+    msTrack?.addEventListener?.('ended', handleEnded);
+    activeTrack.on?.(TrackEvent.Restarted, resumePreview);
+
+    const watchdogId = setInterval(() => {
+      if (!el || typeof document === 'undefined' || document.hidden) return;
+      const curMs = activeTrack.mediaStreamTrack;
+      if (!curMs || curMs.readyState === 'ended') {
+        handleEnded();
+        return;
+      }
+      const res = recoverVideoElementAttachment(activeTrack, el);
+      if (res.healthy) {
+        stallAttemptsRef.current = 0;
+        setPreviewHealth('healthy');
+        return;
+      }
+      if (stallAttemptsRef.current >= 3) {
+        setPreviewHealth('failed');
+        if (!showScreenMode) onLocalCameraRecoveryNeeded?.();
+        return;
+      }
+      stallAttemptsRef.current += 1;
+      setPreviewHealth('stalled');
+      recoverVideoElementAttachment(activeTrack, el, { forceReattach: true });
+    }, 2000);
+
     return () => {
+      clearInterval(watchdogId);
       el.removeEventListener('loadedmetadata', updateDims);
+      el.removeEventListener('playing', updateDims);
       el.removeEventListener('resize', updateDims);
+      document?.removeEventListener?.('visibilitychange', handleVisibility);
+      msTrack?.removeEventListener?.('unmute', resumePreview);
+      msTrack?.removeEventListener?.('ended', handleEnded);
+      activeTrack.off?.(TrackEvent.Restarted, resumePreview);
       activeTrack.detach(el);
     };
-  }, [activeTrack, activeTrack?.mediaStreamTrack?.id, state.minimized]);
+  }, [
+    activeTrack,
+    activeTrack?.mediaStreamTrack?.id,
+    state.minimized,
+    showScreenMode,
+    onLocalCameraRecoveryNeeded,
+  ]);
 
   // Re-clamp custom coordinates if viewport resizes
   useEffect(() => {
@@ -305,29 +383,37 @@ export function FloatingMediaPip({
         style={{ aspectRatio: computedAspect, maxHeight: '280px' }}
       >
         {activeTrack ? (
-          <video
-            ref={videoElRef}
-            autoPlay
-            muted
-            playsInline
-            style={
-              lowLightEnhance && !showScreenMode
-                ? { filter: 'brightness(1.16) contrast(1.06)' }
-                : undefined
-            }
-            className={cn(
-              'h-full w-full object-contain',
-              !showScreenMode && mirrorVideo ? '-scale-x-100' : ''
+          <>
+            <video
+              ref={videoElRef}
+              autoPlay
+              muted
+              playsInline
+              style={
+                lowLightEnhance && !showScreenMode
+                  ? { filter: 'brightness(1.16) contrast(1.06)' }
+                  : undefined
+              }
+              className={cn(
+                'h-full w-full object-contain',
+                !showScreenMode && mirrorVideo ? '-scale-x-100' : ''
+              )}
+            />
+            {(previewHealth === 'stalled' || previewHealth === 'failed') && (
+              <span className="absolute top-2 left-2 rounded-full bg-black/75 px-2 py-0.5 text-[10px] font-medium text-amber-300">
+                {previewHealth === 'failed' ? 'Camera unavailable' : 'Recovering preview...'}
+              </span>
             )}
-          />
+          </>
         ) : (
           <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-[var(--bg-tile)] py-4">
-            <div
-              className="flex h-12 w-12 items-center justify-center rounded-full text-sm font-semibold text-white shadow-sm"
-              style={{ backgroundColor: selfParticipant.avatarColor || '#2563EB' }}
-            >
-              {getInitials(selfParticipant.displayName)}
-            </div>
+            <UserAvatar
+              name={selfParticipant.displayName}
+              avatarUrl={selfParticipant.avatarUrl}
+              avatarColor={selfParticipant.avatarColor}
+              size="lg"
+              className="shadow-sm"
+            />
             <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
               <VideoOff className="h-3 w-3" />
               Camera off
