@@ -10,7 +10,7 @@ process.env.GOOGLE_REDIRECT_URI = 'http://localhost:5000/api/v1/integrations/goo
 
 const { connectDatabase, disconnectDatabase } = await import('../src/database/connect.js');
 const { createApp } = await import('../src/app.js');
-const { OAuthExchange, User } = await import('../src/database/models/index.js');
+const { OAuthExchange, SystemSetting, User } = await import('../src/database/models/index.js');
 const {
   setGoogleSignInOAuthTestHandlers,
   setGoogleSignInTestVerifier,
@@ -232,5 +232,38 @@ describe('Google Sign-In Server-Side OAuth Code Flow', () => {
       .query({ code: 'drive-code-123', state: driveState });
     assert.equal(driveCb.status, 302);
     assert.match(driveCb.headers.location, /drive=connected/);
+  });
+
+  it('falls back to server GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET when SystemSetting has a stale googleClientId', async () => {
+    await SystemSetting.findOneAndUpdate(
+      { key: 'auth' },
+      {
+        $set: {
+          value: {
+            googleSignInEnabled: true,
+            googleClientId: 'stale-old-client-id.apps.googleusercontent.com',
+          },
+        },
+      },
+      { upsert: true }
+    );
+
+    const res = await request(app)
+      .post('/api/v1/auth/google/url')
+      .set('Origin', 'http://localhost:5173')
+      .send({ mode: 'login' });
+
+    assert.equal(res.status, 200);
+    const parsed = new URL(res.body.data.authUrl);
+    assert.equal(
+      parsed.searchParams.get('client_id'),
+      'test-google-client-id.apps.googleusercontent.com'
+    );
+    assert.equal(
+      parsed.searchParams.get('redirect_uri'),
+      'http://localhost:5000/api/v1/integrations/google-drive/callback'
+    );
+
+    await SystemSetting.deleteOne({ key: 'auth' });
   });
 });

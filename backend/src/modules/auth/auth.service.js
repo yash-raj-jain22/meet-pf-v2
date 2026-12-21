@@ -507,19 +507,36 @@ function sanitizeRelativePath(target = '/') {
 }
 
 function resolveGoogleSignInOAuthConfig(authSettings, backendOrigin = '') {
-  const clientId = String(authSettings?.googleClientId || env.googleSignIn.clientId || '').trim();
+  const configuredClientId = String(authSettings?.googleClientId || '').trim();
+  const signInEnvId = String(env.googleSignIn.clientId || '').trim();
+  const signInEnvSecret = String(env.googleSignIn.clientSecret || '').trim();
+  const driveEnvId = String(env.googleDrive.clientId || '').trim();
+  const driveEnvSecret = String(env.googleDrive.clientSecret || '').trim();
+
+  let clientId = '';
+  let clientSecret = '';
+
+  if (configuredClientId && configuredClientId === signInEnvId && signInEnvSecret) {
+    clientId = configuredClientId;
+    clientSecret = signInEnvSecret;
+  } else if (configuredClientId && configuredClientId === driveEnvId && driveEnvSecret) {
+    clientId = configuredClientId;
+    clientSecret = driveEnvSecret;
+  } else if (signInEnvId && signInEnvSecret) {
+    clientId = signInEnvId;
+    clientSecret = signInEnvSecret;
+  } else if (driveEnvId && driveEnvSecret) {
+    clientId = driveEnvId;
+    clientSecret = driveEnvSecret;
+  } else {
+    clientId = configuredClientId || signInEnvId || driveEnvId;
+  }
+
   if (!clientId) {
     throw ApiError.serviceUnavailable(
       'Google Sign-In Client ID is not configured yet.',
       'GOOGLE_SIGNIN_UNCONFIGURED'
     );
-  }
-
-  let clientSecret = '';
-  if (env.googleSignIn.clientSecret && (!env.googleSignIn.clientId || clientId === env.googleSignIn.clientId)) {
-    clientSecret = env.googleSignIn.clientSecret;
-  } else if (env.googleDrive.clientSecret && clientId === env.googleDrive.clientId) {
-    clientSecret = env.googleDrive.clientSecret;
   }
 
   if (!clientSecret && !googleOAuthTestHandlers?.exchangeCode) {
@@ -532,7 +549,7 @@ function resolveGoogleSignInOAuthConfig(authSettings, backendOrigin = '') {
   let redirectUri = '';
   if (env.googleSignIn.redirectUri) {
     redirectUri = env.googleSignIn.redirectUri;
-  } else if (env.googleDrive.redirectUri && clientId === env.googleDrive.clientId) {
+  } else if (env.googleDrive.redirectUri && clientId === driveEnvId) {
     redirectUri = env.googleDrive.redirectUri;
   } else if (backendOrigin) {
     redirectUri = `${String(backendOrigin).replace(/\/+$/, '')}/api/v1/auth/google/callback`;
