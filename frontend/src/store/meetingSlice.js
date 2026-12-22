@@ -24,6 +24,7 @@ const initialState = {
   breakoutBroadcast: null,
   activeBreakoutRoom: null,
   hostReconnecting: null,
+  departedVersions: {},
 };
 
 const meetingSlice = createSlice({
@@ -39,8 +40,11 @@ const meetingSlice = createSlice({
       state.self = s.self || null;
       state.isModerator = Boolean(s.isModerator);
       const seenParticipants = new Set();
+      state.departedVersions = {};
       state.participants = (s.participants || []).filter((p) => {
         if (!p?.participantIdentity || seenParticipants.has(p.participantIdentity)) return false;
+        if (p.status && p.status !== 'admitted') return false;
+        if (p.presenceState === 'left') return false;
         seenParticipants.add(p.participantIdentity);
         return true;
       });
@@ -90,6 +94,8 @@ const meetingSlice = createSlice({
       const seen = new Set();
       state.participants = (action.payload || []).filter((p) => {
         if (!p?.participantIdentity || seen.has(p.participantIdentity)) return false;
+        if (p.status && p.status !== 'admitted') return false;
+        if (p.presenceState === 'left') return false;
         seen.add(p.participantIdentity);
         return true;
       });
@@ -105,6 +111,31 @@ const meetingSlice = createSlice({
     },
     upsertParticipant(state, action) {
       const p = action.payload;
+      if (!p?.participantIdentity) return;
+
+      const isDeparted =
+        (p.status && p.status !== 'admitted') || p.presenceState === 'left';
+      if (isDeparted) {
+        state.participants = state.participants.filter(
+          (x) => x.participantIdentity !== p.participantIdentity
+        );
+        state.departedVersions[p.participantIdentity] = Math.max(
+          state.departedVersions[p.participantIdentity] || 0,
+          Number(p.presenceVersion || 0)
+        );
+        if (state.pinnedIdentity === p.participantIdentity) state.pinnedIdentity = null;
+        return;
+      }
+
+      const departedVer = state.departedVersions[p.participantIdentity];
+      const incomingVer = Number(p.presenceVersion || 0);
+      if (departedVer !== undefined && incomingVer <= departedVer) {
+        return;
+      }
+      if (departedVer !== undefined && incomingVer > departedVer) {
+        delete state.departedVersions[p.participantIdentity];
+      }
+
       const idx = state.participants.findIndex(
         (x) => x.participantIdentity === p.participantIdentity
       );
@@ -117,7 +148,16 @@ const meetingSlice = createSlice({
       }
     },
     removeParticipantById(state, action) {
-      const identity = action.payload;
+      const payload = action.payload;
+      const identity = typeof payload === 'string' ? payload : payload?.participantIdentity;
+      if (!identity) return;
+      const ver = typeof payload === 'object' ? Number(payload?.presenceVersion || 0) : 0;
+      const existing = state.participants.find((p) => p.participantIdentity === identity);
+      state.departedVersions[identity] = Math.max(
+        state.departedVersions[identity] || 0,
+        ver,
+        Number(existing?.presenceVersion || 0)
+      );
       state.participants = state.participants.filter((p) => p.participantIdentity !== identity);
       if (state.pinnedIdentity === identity) state.pinnedIdentity = null;
     },
@@ -211,15 +251,29 @@ const meetingSlice = createSlice({
     },
     pushCaptionSegment(state, action) {
       const seg = action.payload;
+      if (!seg?.id || !seg?.text) return;
+
       const idx = state.liveCaptions.findIndex((c) => c.id === seg.id);
-      if (idx === -1) state.liveCaptions.push(seg);
-      else state.liveCaptions[idx] = seg;
+      if (idx === -1) {
+        state.liveCaptions.push(seg);
+      } else {
+        const existing = state.liveCaptions[idx];
+        // Prevent older non-final updates from overwriting newer/finalized text
+        if (existing.isFinal && !seg.isFinal) return;
+        if ((seg.timestampMs || 0) < (existing.timestampMs || 0) && existing.isFinal === seg.isFinal) return;
+        state.liveCaptions[idx] = seg;
+      }
+      state.liveCaptions.sort((a, b) => (a.timestampMs || 0) - (b.timestampMs || 0));
       if (state.liveCaptions.length > 4) {
         state.liveCaptions = state.liveCaptions.slice(-4);
       }
+
       if (seg.isFinal) {
-        if (!state.transcriptSegments.some((t) => t.id === seg.id)) {
+        const tIdx = state.transcriptSegments.findIndex((t) => t.id === seg.id);
+        if (tIdx === -1) {
           state.transcriptSegments.push(seg);
+        } else {
+          state.transcriptSegments[tIdx] = seg;
         }
       }
     },

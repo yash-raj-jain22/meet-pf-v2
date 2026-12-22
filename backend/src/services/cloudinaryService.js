@@ -63,10 +63,10 @@ export function getSignedAuthenticatedUrl({ publicId, resourceType = 'raw', deli
   const sdk = ensureCloudinary();
   const expiresAt = Math.floor(Date.now() / 1000) + expiresInSec;
 
-  if (deliveryType === 'private') {
+  if (deliveryType === 'private' || (resourceType === 'raw' && attachment)) {
     return sdk.utils.private_download_url(publicId, format || undefined, {
       resource_type: resourceType,
-      type: 'private',
+      type: deliveryType,
       expires_at: expiresAt,
       attachment,
     });
@@ -78,7 +78,7 @@ export function getSignedAuthenticatedUrl({ publicId, resourceType = 'raw', deli
     sign_url: true,
     secure: true,
     expires_at: expiresAt,
-    ...(attachment ? { flags: 'attachment' } : {}),
+    ...(attachment && resourceType !== 'raw' ? { flags: 'attachment' } : {}),
     ...(format ? { format } : {}),
   });
 }

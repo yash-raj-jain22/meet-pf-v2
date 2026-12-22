@@ -65,6 +65,7 @@ export async function markParticipantConnecting(meeting, participant, { now = ne
   participant.reconnectGraceUntil = null;
   participant.leftAt = null;
   participant.leftReason = '';
+  participant.presenceVersion = (participant.presenceVersion || 0) + 1;
   await participant.save();
 
   if (isPrimaryHostParticipant(meeting, participant) && meeting.hostReconnectGraceUntil) {
@@ -166,6 +167,7 @@ export async function registerSocketConnection(
   participant.reconnectGraceUntil = null;
   participant.leftAt = null;
   participant.leftReason = '';
+  participant.presenceVersion = (participant.presenceVersion || 0) + 1;
   await participant.save();
 
   if (isPrimaryHostParticipant(meeting, participant)) {
@@ -196,9 +198,11 @@ export async function registerSocketConnection(
 export async function recordHeartbeat(meeting, participant, { connectionQuality, now = new Date() } = {}) {
   if (!meeting || !participant) return participant;
   if (
+    participant.status === PARTICIPANT_STATUS.LEFT ||
     participant.status === PARTICIPANT_STATUS.REMOVED ||
     participant.status === PARTICIPANT_STATUS.BLOCKED ||
-    participant.status === PARTICIPANT_STATUS.REJECTED
+    participant.status === PARTICIPANT_STATUS.REJECTED ||
+    participant.presenceState === PRESENCE_STATE.LEFT
   ) {
     return participant;
   }
@@ -271,6 +275,7 @@ async function beginReconnectGrace(meeting, participant, { reason = '', unload =
       ? participant.reconnectGraceUntil
       : deadline;
   if (reason) participant.leftReason = reason;
+  participant.presenceVersion = (participant.presenceVersion || 0) + 1;
   await clearStaleScreenShareForParticipant(meeting, participant, { reason: reason || 'disconnect' });
   await participant.save();
 
@@ -327,7 +332,12 @@ export async function handleSocketDisconnected(io, socket, { now = new Date() } 
     await clearStaleScreenShareForParticipant(meeting, participant, { reason: 'sharer_disconnected' });
   }
 
-  if (remaining.length > 0 || participant.status !== PARTICIPANT_STATUS.ADMITTED) {
+  if (participant.status !== PARTICIPANT_STATUS.ADMITTED) {
+    await participant.save();
+    return participant;
+  }
+
+  if (remaining.length > 0) {
     await participant.save();
     emitToMeeting(meeting.meetingCode, 'participant:updated', { participant });
     return participant;
@@ -477,12 +487,15 @@ export async function finalizeParticipantDeparture(
   participant.activeSocketIds = [];
   participant.activeConnections = [];
   participant.reconnectGraceUntil = null;
+  participant.presenceVersion = (participant.presenceVersion || 0) + 1;
   await clearStaleScreenShareForParticipant(meeting, participant, { reason });
   await participant.save();
 
   emitToMeeting(meeting.meetingCode, 'participant:left', {
     participantIdentity: participant.participantIdentity,
     reason,
+    leftAt: now.getTime(),
+    presenceVersion: participant.presenceVersion,
   });
 
   await logMeetingAudit({
@@ -619,7 +632,13 @@ export async function handleLiveKitPresenceEvent(event, { now = new Date() } = {
       meetingId: meeting._id,
       participantIdentity: identity,
     });
-    if (!p || p.status !== PARTICIPANT_STATUS.ADMITTED) return null;
+    if (!p || p.status !== PARTICIPANT_STATUS.ADMITTED || p.presenceState === PRESENCE_STATE.LEFT) {
+      return null;
+    }
+    const eventTsMs = event?.createdAt ? Number(event.createdAt) * 1000 : 0;
+    if (eventTsMs && p.leftAt && eventTsMs <= new Date(p.leftAt).getTime()) {
+      return null;
+    }
 
     const hadHostGrace = Boolean(
       isPrimaryHostParticipant(meeting, p) &&
@@ -632,6 +651,7 @@ export async function handleLiveKitPresenceEvent(event, { now = new Date() } = {
     p.reconnectGraceUntil = null;
     p.leftAt = null;
     p.leftReason = '';
+    p.presenceVersion = (p.presenceVersion || 0) + 1;
     await p.save();
 
     if (hadHostGrace) {

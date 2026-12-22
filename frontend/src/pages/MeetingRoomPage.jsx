@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ConnectionQuality, DisconnectReason, Room, RoomEvent, Track } from 'livekit-client';
+import { AudioPresets, ConnectionQuality, DisconnectReason, Room, RoomEvent, Track } from 'livekit-client';
 import {
   AlertTriangle,
   Disc,
@@ -68,6 +68,7 @@ import {
 } from '@/services/mediaEngine';
 import {
   classifyMediaError,
+  buildSafeAudioCaptureOptions,
   subscribeDeviceChanges,
 } from '@/services/deviceDiagnosticsService';
 import { ClientMeetingRecorder } from '@/services/clientRecorder';
@@ -296,10 +297,17 @@ export function MeetingRoomPage() {
       livekitUrlTokenRef.current = { url, token };
       setDuplicateTabConflict(false);
 
+      const currentPrefs = store.getState().mediaPrefs;
       const room = new Room({
         adaptiveStream: true,
         dynacast: true,
         stopLocalTrackOnUnpublish: true,
+        audioCaptureDefaults: buildSafeAudioCaptureOptions(currentPrefs),
+        publishDefaults: {
+          audioPreset: currentPrefs.originalSound ? AudioPresets.music : AudioPresets.speech,
+          dtx: !currentPrefs.originalSound,
+          red: true,
+        },
       });
 
       const bump = () => setTrackVersion((v) => v + 1);
@@ -408,7 +416,8 @@ export function MeetingRoomPage() {
             applyVideoBackgroundEffect(
               pub.videoTrack,
               latestPrefs.backgroundEffect,
-              latestPrefs.virtualBackgroundId
+              latestPrefs.virtualBackgroundId,
+              latestPrefs.blurIntensity ?? 14
             )
               .then((res) => {
                 if (res?.supported === false && res?.reason) {
@@ -735,8 +744,8 @@ export function MeetingRoomPage() {
       dispatch(upsertParticipant(participant));
     });
 
-    socket.on('participant:left', ({ participantIdentity }) => {
-      dispatch(removeParticipantById(participantIdentity));
+    socket.on('participant:left', (payload) => {
+      dispatch(removeParticipantById(payload));
     });
 
     socket.on('waiting:queue_updated', ({ waiting }) => {
@@ -986,9 +995,12 @@ export function MeetingRoomPage() {
         await syncLocalMediaTruthToServer(activeRoom, { forceEmit: true });
       }
       if (camPub?.track && camPub.track.mediaStreamTrack?.readyState === 'ended' && !camPub.isMuted) {
-        toast.warning('Active camera disconnected. Attempting fallback camera...');
+        toast.warning('Selected camera disconnected. Attempting fallback camera...');
         try {
-          await enableLocalCameraSafe(activeRoom, store.getState().mediaPrefs);
+          const camRes = await enableLocalCameraSafe(activeRoom, store.getState().mediaPrefs);
+          if (camRes?.missingPreferred && camRes.actual?.label) {
+            toast.info(`Switched to fallback camera: ${camRes.actual.label}`);
+          }
         } catch (err) {
           const classified = classifyMediaError(err, 'video');
           setMediaErrors((prev) => ({ ...prev, video: classified }));
@@ -1287,6 +1299,8 @@ export function MeetingRoomPage() {
               mode,
               destination: res.recording.destination || destination,
               recordingTitle: res.recording.title || meetingState.meeting?.title || 'Meeting Recording',
+              meetingTitle: meetingState.meeting?.title || 'Meridian Meeting',
+              branding: res.branding || null,
               room: roomRef.current,
             });
             recorder.start();

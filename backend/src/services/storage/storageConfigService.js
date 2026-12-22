@@ -6,6 +6,17 @@ import { maskSecretValue } from '../email/emailConfigService.js';
 
 const SETTING_KEY = 'storage_policy';
 
+export const DEFAULT_RECORDING_BRANDING = {
+  brandName: 'Meridian',
+  tagline: 'Private Video Conferencing',
+  accentColor: '#4F46E5',
+  showIntro: true,
+  introDurationSec: 3.5,
+  showOutro: true,
+  outroDurationSec: 2.5,
+  showWatermark: true,
+};
+
 export const DEFAULT_STORAGE_POLICY = {
   allowMeetingRecording: true,
   allowPersistentRecordingStorage: true,
@@ -13,6 +24,7 @@ export const DEFAULT_STORAGE_POLICY = {
   retentionDays: 30,
   maxRetentionDays: 365,
   notifyDaysBeforeDeletion: 3,
+  recordingBranding: DEFAULT_RECORDING_BRANDING,
   providers: {
     google_drive: {
       enabled: true,
@@ -83,6 +95,30 @@ export async function getRawStoragePolicy() {
     ),
     maxRetentionDays: Math.max(1, Math.min(3650, Number(stored.maxRetentionDays || base.maxRetentionDays))),
     notifyDaysBeforeDeletion: Math.max(1, Math.min(30, Number(stored.notifyDaysBeforeDeletion || 3))),
+    recordingBranding: {
+      brandName: String(stored.recordingBranding?.brandName || DEFAULT_RECORDING_BRANDING.brandName).trim().slice(0, 60),
+      tagline: String(stored.recordingBranding?.tagline || DEFAULT_RECORDING_BRANDING.tagline).trim().slice(0, 100),
+      accentColor: /^#[0-9A-Fa-f]{6}$/.test(stored.recordingBranding?.accentColor || '')
+        ? stored.recordingBranding.accentColor
+        : DEFAULT_RECORDING_BRANDING.accentColor,
+      showIntro: stored.recordingBranding?.showIntro !== undefined
+        ? Boolean(stored.recordingBranding.showIntro)
+        : DEFAULT_RECORDING_BRANDING.showIntro,
+      introDurationSec: Math.max(
+        1.5,
+        Math.min(6, Number(stored.recordingBranding?.introDurationSec ?? DEFAULT_RECORDING_BRANDING.introDurationSec) || 3.5)
+      ),
+      showOutro: stored.recordingBranding?.showOutro !== undefined
+        ? Boolean(stored.recordingBranding.showOutro)
+        : DEFAULT_RECORDING_BRANDING.showOutro,
+      outroDurationSec: Math.max(
+        1.5,
+        Math.min(5, Number(stored.recordingBranding?.outroDurationSec ?? DEFAULT_RECORDING_BRANDING.outroDurationSec) || 2.5)
+      ),
+      showWatermark: stored.recordingBranding?.showWatermark !== undefined
+        ? Boolean(stored.recordingBranding.showWatermark)
+        : DEFAULT_RECORDING_BRANDING.showWatermark,
+    },
     providers: {
       google_drive: {
         ...base.providers.google_drive,
@@ -207,6 +243,29 @@ export async function updateStoragePolicy(patch = {}, actorUserId = null) {
   }
   if (patch.notifyDaysBeforeDeletion !== undefined) {
     next.notifyDaysBeforeDeletion = Math.max(1, Math.min(30, Number(patch.notifyDaysBeforeDeletion) || 3));
+  }
+  if (patch.recordingBranding && typeof patch.recordingBranding === 'object') {
+    const rb = patch.recordingBranding;
+    const cur = { ...DEFAULT_RECORDING_BRANDING, ...(next.recordingBranding || {}) };
+    if (typeof rb.brandName === 'string' && rb.brandName.trim()) {
+      cur.brandName = rb.brandName.trim().slice(0, 60);
+    }
+    if (typeof rb.tagline === 'string') {
+      cur.tagline = rb.tagline.trim().slice(0, 100);
+    }
+    if (typeof rb.accentColor === 'string' && /^#[0-9A-Fa-f]{6}$/.test(rb.accentColor.trim())) {
+      cur.accentColor = rb.accentColor.trim();
+    }
+    if (typeof rb.showIntro === 'boolean') cur.showIntro = rb.showIntro;
+    if (rb.introDurationSec !== undefined) {
+      cur.introDurationSec = Math.max(1.5, Math.min(6, Number(rb.introDurationSec) || 3.5));
+    }
+    if (typeof rb.showOutro === 'boolean') cur.showOutro = rb.showOutro;
+    if (rb.outroDurationSec !== undefined) {
+      cur.outroDurationSec = Math.max(1.5, Math.min(5, Number(rb.outroDurationSec) || 2.5));
+    }
+    if (typeof rb.showWatermark === 'boolean') cur.showWatermark = rb.showWatermark;
+    next.recordingBranding = cur;
   }
 
   if (patch.providers && typeof patch.providers === 'object') {

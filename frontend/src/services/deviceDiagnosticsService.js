@@ -293,13 +293,19 @@ export function inspectTrackSettingsAndCapabilities(mediaStreamTrack) {
   };
 }
 
-export function buildSafeAudioCaptureOptions(prefs = {}, { deviceId, useExactDevice = false } = {}) {
+export function buildSafeAudioCaptureOptions(
+  prefs = {},
+  { deviceId, useExactDevice = false, omitChannelCount = false } = {}
+) {
   const { supportedConstraints } = getBrowserMediaCapabilities();
   const resolvedId = deviceId !== undefined ? deviceId : prefs.preferredMicId || undefined;
   const opts = {};
 
   if (resolvedId) {
     opts.deviceId = useExactDevice ? { exact: resolvedId } : resolvedId;
+  }
+  if (!omitChannelCount && !prefs.originalSound && supportedConstraints.channelCount !== false) {
+    opts.channelCount = 1;
   }
   if (supportedConstraints.echoCancellation) {
     opts.echoCancellation = prefs.originalSound ? false : Boolean(prefs.echoCancellation);
@@ -342,8 +348,11 @@ export async function extractLiveKitStats(room) {
   }
 
   let rttMs = null;
+  let jitterMs = null;
   let packetsSent = 0;
   let packetsLost = 0;
+  let audioPacketsSent = 0;
+  let audioPacketsLost = 0;
   let videoFps = null;
 
   const tracks = [
@@ -364,10 +373,19 @@ export async function extractLiveKitStats(room) {
               if (typeof stat.roundTripTime === 'number' && rttMs === null) {
                 rttMs = Math.round(stat.roundTripTime * 1000);
               }
-              if (typeof stat.packetsLost === 'number') packetsLost += Math.max(0, stat.packetsLost);
+              if (typeof stat.jitter === 'number' && stat.kind === 'audio') {
+                jitterMs = Math.round(stat.jitter * 1000);
+              }
+              if (typeof stat.packetsLost === 'number') {
+                packetsLost += Math.max(0, stat.packetsLost);
+                if (stat.kind === 'audio') audioPacketsLost += Math.max(0, stat.packetsLost);
+              }
             }
             if (stat.type === 'outbound-rtp') {
-              if (typeof stat.packetsSent === 'number') packetsSent += stat.packetsSent;
+              if (typeof stat.packetsSent === 'number') {
+                packetsSent += stat.packetsSent;
+                if (stat.kind === 'audio') audioPacketsSent += stat.packetsSent;
+              }
               if (stat.kind === 'video' && typeof stat.framesPerSecond === 'number') {
                 videoFps = Math.round(stat.framesPerSecond);
               }
@@ -382,8 +400,11 @@ export async function extractLiveKitStats(room) {
 
   const totalPackets = packetsSent + packetsLost;
   const packetLossPct = totalPackets > 0 ? Number(((packetsLost / totalPackets) * 100).toFixed(2)) : null;
+  const totalAudioPackets = audioPacketsSent + audioPacketsLost;
+  const audioPacketLossPct =
+    totalAudioPackets > 0 ? Number(((audioPacketsLost / totalAudioPackets) * 100).toFixed(2)) : null;
 
-  return { rttMs, packetLossPct, reportedFps: videoFps };
+  return { rttMs, jitterMs, packetLossPct, audioPacketLossPct, reportedFps: videoFps };
 }
 
 export async function collectUnifiedMediaDiagnostics({

@@ -639,7 +639,13 @@ router.post(
         metadata: { mode, source: rec.source, destination },
       });
 
-      res.status(201).json({ ok: true, data: { recording: rec } });
+      res.status(201).json({
+        ok: true,
+        data: {
+          recording: rec,
+          branding: policy.recordingBranding,
+        },
+      });
     } catch (err) {
       if (rec) {
         rec.status = RECORDING_STATUS.FAILED;

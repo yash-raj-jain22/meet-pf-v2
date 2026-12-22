@@ -175,7 +175,12 @@ export function PreJoinPage() {
         }
       });
       if (prefs.backgroundEffect !== 'none') {
-        await applyVideoBackgroundEffect(track, prefs.backgroundEffect, prefs.virtualBackgroundId).catch(() => {});
+        await applyVideoBackgroundEffect(
+          track,
+          prefs.backgroundEffect,
+          prefs.virtualBackgroundId,
+          prefs.blurIntensity ?? 14
+        ).catch(() => {});
         if (!unmountedRef.current && runId === videoRunIdRef.current && videoRef.current) {
           recoverVideoElementAttachment(track, videoRef.current, { forceReattach: true });
         }
@@ -310,13 +315,41 @@ export function PreJoinPage() {
     };
   }, [cleanupTracks, initVideoPreview]);
 
-  const handleToggleBg = async (effect, virtualId = prefs.virtualBackgroundId) => {
-    dispatch(updateMediaPrefs({ backgroundEffect: effect, virtualBackgroundId: virtualId }));
+  const handleToggleBg = async (
+    effect,
+    virtualId = prefs.virtualBackgroundId,
+    intensity = prefs.blurIntensity ?? 14
+  ) => {
+    dispatch(
+      updateMediaPrefs({
+        backgroundEffect: effect,
+        virtualBackgroundId: virtualId,
+        blurIntensity: intensity,
+      })
+    );
     if (localVideoTrackRef.current) {
-      const res = await applyVideoBackgroundEffect(localVideoTrackRef.current, effect, virtualId);
+      const res = await applyVideoBackgroundEffect(
+        localVideoTrackRef.current,
+        effect,
+        virtualId,
+        intensity
+      );
       if (!res.supported && effect !== 'none') {
         toast.error(res.reason || 'Background effects unsupported in this browser');
       }
+    }
+  };
+
+  const handleBlurIntensityChange = async (value) => {
+    const intensity = Math.max(4, Math.min(30, Number(value) || 14));
+    dispatch(updateMediaPrefs({ blurIntensity: intensity }));
+    if (localVideoTrackRef.current && prefs.backgroundEffect === 'blur') {
+      await applyVideoBackgroundEffect(
+        localVideoTrackRef.current,
+        'blur',
+        prefs.virtualBackgroundId,
+        intensity
+      );
     }
   };
 
@@ -702,6 +735,27 @@ export function PreJoinPage() {
                       </Button>
                     ))}
                   </div>
+
+                  {prefs.backgroundEffect === 'blur' && capabilities.backgroundEffectsSupported && (
+                    <div className="mt-2.5 flex items-center gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2">
+                      <span className="text-xs font-medium text-[var(--text-secondary)] shrink-0">
+                        Blur intensity
+                      </span>
+                      <input
+                        type="range"
+                        min={4}
+                        max={30}
+                        step={1}
+                        aria-label="Pre-join background blur intensity"
+                        value={prefs.blurIntensity ?? 14}
+                        onChange={(e) => handleBlurIntensityChange(e.target.value)}
+                        className="flex-1 accent-[var(--accent-primary)] cursor-pointer"
+                      />
+                      <span className="text-xs font-mono text-[var(--text-primary)] w-9 text-right">
+                        {prefs.blurIntensity ?? 14}px
+                      </span>
+                    </div>
+                  )}
                 </div>
               </Card>
             </div>

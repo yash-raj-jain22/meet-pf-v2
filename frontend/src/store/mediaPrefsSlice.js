@@ -34,6 +34,10 @@ const initialState = {
   pushToTalk: saved.pushToTalk ?? false,
   captionsEnabled: saved.captionsEnabled ?? false,
   captionLanguage: saved.captionLanguage || 'en-US',
+  captionFontSize: saved.captionFontSize || 'md', // 'sm' | 'md' | 'lg'
+  captionContrast: saved.captionContrast || 'dark', // 'dark' | 'high' | 'light'
+  captionPosition: saved.captionPosition || 'bottom', // 'bottom' | 'top'
+  blurIntensity: typeof saved.blurIntensity === 'number' ? saved.blurIntensity : 14,
 };
 
 const mediaPrefsSlice = createSlice({

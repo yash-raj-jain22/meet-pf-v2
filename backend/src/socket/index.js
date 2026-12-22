@@ -566,15 +566,19 @@ export function initSocketServer(httpServer) {
         const text = String(payload.text || '').trim().slice(0, 2000);
         if (!text) return;
 
+        const nowMs = Date.now();
+        const clientTs = Number(payload.timestampMs);
+        const timestampMs =
+          Number.isFinite(clientTs) && Math.abs(nowMs - clientTs) <= 60_000 ? clientTs : nowMs;
         const segment = {
-          id: payload.id || randomToken(6),
+          id: String(payload.id || randomToken(6)).slice(0, 80),
           speakerIdentity: participant.participantIdentity,
           speakerName: participant.displayName,
           text,
           language: payload.language || 'en-US',
-          timestampMs: Date.now(),
+          timestampMs,
           relativeSec: meeting.startedAt
-            ? Math.max(0, Math.round((Date.now() - new Date(meeting.startedAt).getTime()) / 1000))
+            ? Math.max(0, Math.round((timestampMs - new Date(meeting.startedAt).getTime()) / 1000))
             : 0,
           isFinal: Boolean(payload.isFinal),
         };
@@ -582,22 +586,28 @@ export function initSocketServer(httpServer) {
         emitToMeeting(meeting.meetingCode, 'caption:segment', { segment });
 
         if (segment.isFinal && payload.saveToTranscript !== false) {
-          await Transcript.findOneAndUpdate(
-            { meetingId: meeting._id },
-            {
-              $setOnInsert: {
-                language: segment.language,
-                expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000),
-              },
-              $push: {
-                segments: {
-                  $each: [segment],
-                  $slice: -3000,
+          const updatedExisting = await Transcript.updateOne(
+            { meetingId: meeting._id, 'segments.id': segment.id },
+            { $set: { 'segments.$': segment } }
+          );
+          if (!updatedExisting?.modifiedCount) {
+            await Transcript.findOneAndUpdate(
+              { meetingId: meeting._id },
+              {
+                $setOnInsert: {
+                  language: segment.language,
+                  expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000),
+                },
+                $push: {
+                  segments: {
+                    $each: [segment],
+                    $slice: -3000,
+                  },
                 },
               },
-            },
-            { upsert: true, setDefaultsOnInsert: true }
-          );
+              { upsert: true, setDefaultsOnInsert: true }
+            );
+          }
         }
 
         if (ack) ack({ ok: true });

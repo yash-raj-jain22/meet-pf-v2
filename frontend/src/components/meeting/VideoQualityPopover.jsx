@@ -59,14 +59,33 @@ export function VideoQualityPopover({ room, videoError = null }) {
     }
   };
 
-  const handleBackgroundChange = async (effect, virtualId = prefs.virtualBackgroundId) => {
-    dispatch(updateMediaPrefs({ backgroundEffect: effect, virtualBackgroundId: virtualId }));
+  const handleBackgroundChange = async (
+    effect,
+    virtualId = prefs.virtualBackgroundId,
+    intensity = prefs.blurIntensity ?? 14
+  ) => {
+    dispatch(
+      updateMediaPrefs({
+        backgroundEffect: effect,
+        virtualBackgroundId: virtualId,
+        blurIntensity: intensity,
+      })
+    );
     const track = room?.localParticipant?.getTrackPublication(Track.Source.Camera)?.videoTrack;
     if (track) {
-      const res = await applyVideoBackgroundEffect(track, effect, virtualId);
+      const res = await applyVideoBackgroundEffect(track, effect, virtualId, intensity);
       if (!res.supported && effect !== 'none') {
         toast.error(res.reason || 'Background effects unsupported in this browser');
       }
+    }
+  };
+
+  const handleBlurIntensityChange = async (value) => {
+    const intensity = Math.max(4, Math.min(30, Number(value) || 14));
+    dispatch(updateMediaPrefs({ blurIntensity: intensity }));
+    const track = room?.localParticipant?.getTrackPublication(Track.Source.Camera)?.videoTrack;
+    if (track && prefs.backgroundEffect === 'blur') {
+      await applyVideoBackgroundEffect(track, 'blur', prefs.virtualBackgroundId, intensity);
     }
   };
 
@@ -264,6 +283,25 @@ export function VideoQualityPopover({ room, videoError = null }) {
             </button>
           ))}
         </div>
+
+        {prefs.backgroundEffect === 'blur' && caps.backgroundEffectsSupported && (
+          <div className="mt-2 space-y-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-medium text-[var(--text-secondary)]">Blur intensity</span>
+              <span className="font-mono text-[var(--text-primary)]">{prefs.blurIntensity ?? 14}px</span>
+            </div>
+            <input
+              type="range"
+              min={4}
+              max={30}
+              step={1}
+              aria-label="Background blur intensity"
+              value={prefs.blurIntensity ?? 14}
+              onChange={(e) => handleBlurIntensityChange(e.target.value)}
+              className="w-full accent-[var(--accent-primary)] cursor-pointer"
+            />
+          </div>
+        )}
       </div>
 
       {/* Live WebRTC Diagnostics */}

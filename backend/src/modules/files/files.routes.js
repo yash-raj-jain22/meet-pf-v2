@@ -38,6 +38,45 @@ const confirmUploadSchema = z.object({
   format: z.string().optional().default(''),
 });
 
+const EXT_MIME_MAP = {
+  '.pdf': 'application/pdf',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.zip': 'application/zip',
+  '.txt': 'text/plain',
+  '.md': 'text/markdown',
+  '.csv': 'text/csv',
+  '.json': 'application/json',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+};
+
+function resolveEffectiveMimeType(fileName = '', rawMime = '') {
+  const cleanMime = String(rawMime || '').split(';')[0].trim().toLowerCase();
+  if (cleanMime && cleanMime !== 'application/octet-stream') return cleanMime;
+  const dot = String(fileName || '').lastIndexOf('.');
+  const ext = dot >= 0 ? String(fileName).slice(dot).toLowerCase() : '';
+  return EXT_MIME_MAP[ext] || cleanMime || 'application/octet-stream';
+}
+
+function sanitizeAttachmentFileName(name = '') {
+  const base = String(name || 'attachment').replace(/[/\\?%*:|"<>]/g, '_').trim();
+  return (base || 'attachment').slice(0, 200);
+}
+
 const router = Router();
 
 router.post(
@@ -51,14 +90,17 @@ router.post(
   }),
   requireMeetingAccess(),
   asyncHandler(async (req, res) => {
-    const { purpose, mimeType, sizeBytes } = req.body;
+    const { purpose, fileName, sizeBytes } = req.body;
+    const mimeType = resolveEffectiveMimeType(fileName, req.body.mimeType);
 
     if (purpose === 'chat_attachment') {
       if (!req.meeting.chatPolicy.allowAttachments && !req.isModerator) {
         throw ApiError.forbidden('Attachments are disabled by the host');
       }
       if (!ALLOWED_CHAT_MIME_TYPES.has(mimeType)) {
-        throw ApiError.badRequest(`Unsupported attachment MIME type: ${mimeType}`);
+        throw ApiError.badRequest(
+          `Unsupported attachment type (${mimeType || fileName}). Supported: PDF, Office docs, images, audio, video, TXT/CSV/JSON, and ZIP.`
+        );
       }
       if (sizeBytes > MAX_CHAT_ATTACHMENT_BYTES) {
         throw ApiError.badRequest('Attachment exceeds the 10 MB limit');
@@ -87,7 +129,7 @@ router.post(
       deliveryType: 'authenticated',
     });
 
-    res.json({ ok: true, data: params });
+    res.json({ ok: true, data: { ...params, effectiveMimeType: mimeType, maxBytes: MAX_CHAT_ATTACHMENT_BYTES } });
   })
 );
 
@@ -101,7 +143,9 @@ router.post(
   }),
   requireMeetingAccess(),
   asyncHandler(async (req, res) => {
-    const { publicId, resourceType, originalName, mimeType, sizeBytes, format } = req.body;
+    const { publicId, resourceType, originalName, sizeBytes, format } = req.body;
+    const safeName = sanitizeAttachmentFileName(originalName);
+    const safeMime = resolveEffectiveMimeType(safeName, req.body.mimeType);
 
     const file = await UploadedFile.create({
       ownerUserId: req.user?._id || null,
@@ -110,8 +154,8 @@ router.post(
       cloudinaryPublicId: publicId,
       resourceType,
       deliveryType: 'authenticated',
-      originalName,
-      mimeType,
+      originalName: safeName,
+      mimeType: safeMime,
       sizeBytes,
       format,
     });

@@ -89,12 +89,158 @@ export function ChatPanel({
   const [scope, setScope] = useState('public'); // 'public' | 'private' | 'announcement'
   const [recipientIdentity, setRecipientIdentity] = useState('');
   const [pendingAttachments, setPendingAttachments] = useState([]);
-  const [uploading, setUploading] = useState(false);
+  const [uploadTasks, setUploadTasks] = useState([]); // { id, file, name, size, progress, status: 'uploading'|'failed', error }
   const [showScrollBtn, setShowScrollBtn] = useState(false);
 
   const listRef = useRef(null);
   const fileInputRef = useRef(null);
   const bottomRef = useRef(null);
+  const xhrMapRef = useRef(new Map());
+
+  const uploading = uploadTasks.some((t) => t.status === 'uploading');
+
+  const formatFileSize = (bytes = 0) => {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
+
+  const uploadSingleFile = async (file, existingTaskId = null) => {
+    const taskId = existingTaskId || `up-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setUploadTasks((prev) => {
+      const nextItem = {
+        id: taskId,
+        file,
+        name: file.name,
+        size: file.size,
+        progress: 0,
+        status: 'uploading',
+        error: '',
+      };
+      const idx = prev.findIndex((t) => t.id === taskId);
+      if (idx === -1) return [...prev, nextItem];
+      const copy = [...prev];
+      copy[idx] = nextItem;
+      return copy;
+    });
+
+    try {
+      if (file.size > 10 * 1024 * 1024) {
+        throw new Error(`${file.name} exceeds the 10 MB attachment limit`);
+      }
+
+      const sign = await filesApi.signUpload({
+        meetingCode,
+        purpose: 'chat_attachment',
+        fileName: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        sizeBytes: file.size,
+      });
+
+      const uploaded = await new Promise((resolve, reject) => {
+        const form = new FormData();
+        form.append('file', file);
+        form.append('api_key', sign.apiKey);
+        form.append('timestamp', String(sign.timestamp));
+        form.append('signature', sign.signature);
+        form.append('folder', sign.folder);
+        form.append('public_id', sign.publicId);
+        form.append('type', sign.deliveryType);
+
+        const xhr = new XMLHttpRequest();
+        xhrMapRef.current.set(taskId, xhr);
+        xhr.open('POST', sign.uploadUrl, true);
+        xhr.timeout = 60_000;
+
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable) {
+            const pct = Math.min(95, Math.round((ev.loaded / ev.total) * 95));
+            setUploadTasks((prev) =>
+              prev.map((t) => (t.id === taskId ? { ...t, progress: pct } : t))
+            );
+          }
+        };
+
+        xhr.onload = () => {
+          xhrMapRef.current.delete(taskId);
+          let parsed = null;
+          try {
+            parsed = JSON.parse(xhr.responseText || '{}');
+          } catch {
+            parsed = null;
+          }
+          if (xhr.status >= 200 && xhr.status < 300 && parsed?.public_id) {
+            resolve(parsed);
+          } else {
+            reject(
+              new Error(
+                parsed?.error?.message || `Storage upload failed (HTTP ${xhr.status || 0})`
+              )
+            );
+          }
+        };
+
+        xhr.onerror = () => {
+          xhrMapRef.current.delete(taskId);
+          reject(new Error('Network or CORS error while uploading attachment'));
+        };
+        xhr.ontimeout = () => {
+          xhrMapRef.current.delete(taskId);
+          reject(new Error('Upload timed out. Check your connection and retry.'));
+        };
+        xhr.onabort = () => {
+          xhrMapRef.current.delete(taskId);
+          reject(Object.assign(new Error('Upload cancelled'), { cancelled: true }));
+        };
+
+        xhr.send(form);
+      });
+
+      const confirmed = await filesApi.confirmUpload({
+        meetingCode,
+        publicId: uploaded.public_id,
+        resourceType: sign.resourceType,
+        originalName: file.name,
+        mimeType: sign.effectiveMimeType || file.type || 'application/octet-stream',
+        sizeBytes: file.size,
+        format: uploaded.format || '',
+      });
+
+      setUploadTasks((prev) => prev.filter((t) => t.id !== taskId));
+      setPendingAttachments((prev) => [
+        ...prev,
+        {
+          fileId: confirmed.file._id,
+          name: confirmed.file.originalName || file.name,
+          mimeType: confirmed.file.mimeType || file.type || 'application/octet-stream',
+          sizeBytes: file.size,
+          resourceType: sign.resourceType,
+        },
+      ]);
+      toast.success(`${file.name} attached`);
+    } catch (err) {
+      if (err?.cancelled) {
+        setUploadTasks((prev) => prev.filter((t) => t.id !== taskId));
+        return;
+      }
+      const msg = getApiErrorMessage(err, err?.message || 'Attachment upload failed');
+      setUploadTasks((prev) =>
+        prev.map((t) =>
+          t.id === taskId ? { ...t, status: 'failed', error: msg } : t
+        )
+      );
+      toast.error(msg);
+    }
+  };
+
+  const handleCancelUpload = (taskId) => {
+    const xhr = xhrMapRef.current.get(taskId);
+    if (xhr) {
+      xhr.abort();
+    } else {
+      setUploadTasks((prev) => prev.filter((t) => t.id !== taskId));
+    }
+  };
 
   const scrollToLatest = () => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -115,59 +261,11 @@ export function ChatPanel({
   };
 
   const handleFileUpload = async (e) => {
-    const file = e.target.files?.[0];
+    const files = Array.from(e.target.files || []).slice(0, 5);
     e.target.value = '';
-    if (!file) return;
+    if (files.length === 0) return;
 
-    setUploading(true);
-    try {
-      const sign = await filesApi.signUpload({
-        meetingCode,
-        purpose: 'chat_attachment',
-        fileName: file.name,
-        mimeType: file.type || 'application/octet-stream',
-        sizeBytes: file.size,
-      });
-
-      const form = new FormData();
-      form.append('file', file);
-      form.append('api_key', sign.apiKey);
-      form.append('timestamp', String(sign.timestamp));
-      form.append('signature', sign.signature);
-      form.append('folder', sign.folder);
-      form.append('public_id', sign.publicId);
-      form.append('type', sign.deliveryType);
-
-      const uploadRes = await fetch(sign.uploadUrl, { method: 'POST', body: form });
-      if (!uploadRes.ok) throw new Error('Cloudinary upload failed');
-      const uploaded = await uploadRes.json();
-
-      const confirmed = await filesApi.confirmUpload({
-        meetingCode,
-        publicId: uploaded.public_id,
-        resourceType: sign.resourceType,
-        originalName: file.name,
-        mimeType: file.type || 'application/octet-stream',
-        sizeBytes: file.size,
-        format: uploaded.format || '',
-      });
-
-      setPendingAttachments((prev) => [
-        ...prev,
-        {
-          fileId: confirmed.file._id,
-          name: file.name,
-          mimeType: file.type || 'application/octet-stream',
-          sizeBytes: file.size,
-          resourceType: sign.resourceType,
-        },
-      ]);
-      toast.success(`${file.name} attached`);
-    } catch (err) {
-      toast.error(getApiErrorMessage(err, 'Attachment upload failed'));
-    } finally {
-      setUploading(false);
-    }
+    await Promise.all(files.map((file) => uploadSingleFile(file)));
   };
 
   const deliverMessage = async (msgPayload) => {
@@ -404,6 +502,60 @@ export function ChatPanel({
             </div>
           )}
 
+          {uploadTasks.length > 0 && (
+            <div className="space-y-1.5">
+              {uploadTasks.map((task) => (
+                <div
+                  key={task.id}
+                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-2.5 py-2 text-[11px]"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate font-medium">
+                      {task.name}{' '}
+                      <span className="text-[var(--text-muted)] font-normal">
+                        ({formatFileSize(task.size)})
+                      </span>
+                    </span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {task.status === 'failed' ? (
+                        <button
+                          type="button"
+                          onClick={() => uploadSingleFile(task.file, task.id)}
+                          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-primary)] hover:bg-[var(--accent-soft)] cursor-pointer"
+                        >
+                          <RotateCw className="h-3 w-3" />
+                          Retry
+                        </button>
+                      ) : (
+                        <span className="text-[10px] text-[var(--text-muted)]">
+                          {task.progress}%
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleCancelUpload(task.id)}
+                        title={task.status === 'failed' ? 'Dismiss' : 'Cancel upload'}
+                        className="rounded p-0.5 hover:bg-[var(--bg-surface)] cursor-pointer"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                  {task.status === 'uploading' ? (
+                    <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-[var(--border-subtle)]">
+                      <div
+                        className="h-full bg-[var(--accent-primary)] transition-all duration-150"
+                        style={{ width: `${task.progress}%` }}
+                      />
+                    </div>
+                  ) : (
+                    <p className="mt-1 text-[10px] text-[var(--danger)]">{task.error}</p>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
           {pendingAttachments.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
               {pendingAttachments.map((att, idx) => (
@@ -430,6 +582,7 @@ export function ChatPanel({
             <input
               ref={fileInputRef}
               type="file"
+              multiple
               className="hidden"
               onChange={handleFileUpload}
             />

@@ -376,9 +376,17 @@ export function DiagnosticsPanel({
         </div>
 
         {videoStats && (
-          <div className="text-[11px] font-mono text-[var(--text-secondary)] pt-0.5">
-            Bitrate: {videoStats.bitrateKbps} kbps · RTT: {videoStats.rttMs ?? snapshot?.connection?.rttMs ?? '—'} ms · Loss:{' '}
-            {videoStats.packetLossPct ?? snapshot?.connection?.packetLossPct ?? 0}% · Codec: {videoStats.codec}
+          <div className="text-[11px] font-mono text-[var(--text-secondary)] pt-0.5 space-y-0.5">
+            <div>
+              Bitrate: {videoStats.bitrateKbps} kbps · RTT: {videoStats.rttMs ?? snapshot?.connection?.rttMs ?? '—'} ms · Loss:{' '}
+              {videoStats.packetLossPct ?? snapshot?.connection?.packetLossPct ?? 0}% · Codec: {videoStats.codec}
+            </div>
+            {(snapshot?.connection?.jitterMs != null || snapshot?.connection?.audioPacketLossPct != null) && (
+              <div>
+                Audio Jitter: {snapshot?.connection?.jitterMs ?? '—'} ms · Audio Loss:{' '}
+                {snapshot?.connection?.audioPacketLossPct ?? 0}%
+              </div>
+            )}
           </div>
         )}
 

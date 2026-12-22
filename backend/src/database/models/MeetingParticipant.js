@@ -62,6 +62,10 @@ const meetingParticipantSchema = new mongoose.Schema(
       default: PRESENCE_STATE.JOINING,
       index: true,
     },
+    presenceVersion: {
+      type: Number,
+      default: 0,
+    },
     lastHeartbeatAt: {
       type: Date,
       default: null,

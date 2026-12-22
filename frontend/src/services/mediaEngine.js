@@ -1,4 +1,5 @@
 import {
+  AudioPresets,
   Track,
   VideoPresets,
   VideoQuality,
@@ -247,12 +248,18 @@ function resyncAttachedVideoElements(track) {
   }
 }
 
-export async function applyVideoBackgroundEffect(localVideoTrack, effect, virtualBgId) {
+export async function applyVideoBackgroundEffect(
+  localVideoTrack,
+  effect,
+  virtualBgId,
+  blurIntensity = 14
+) {
   if (!localVideoTrack) return { supported: false };
   if (!supportsBackgroundProcessors()) {
     return { supported: false, reason: 'Background effects are not supported in this browser.' };
   }
 
+  const clampedBlur = Math.max(4, Math.min(30, Number(blurIntensity) || 14));
   const bgItem = VIRTUAL_BACKGROUNDS.find((b) => b.id === virtualBgId) || VIRTUAL_BACKGROUNDS[0];
   const existingProc = localVideoTrack.getProcessor?.();
 
@@ -266,36 +273,54 @@ export async function applyVideoBackgroundEffect(localVideoTrack, effect, virtua
 
   const targetOptions =
     effect === 'blur'
-      ? { mode: 'background-blur', blurRadius: 12 }
-      : { mode: 'virtual-background', imagePath: bgItem.url };
+      ? {
+          blurRadius: clampedBlur,
+          maskBlending: 'alpha',
+          alphaRange: [0.18, 0.86],
+          temporalSmoothing: true,
+        }
+      : {
+          imagePath: bgItem.url,
+          maskBlending: 'alpha',
+          alphaRange: [0.18, 0.86],
+          temporalSmoothing: true,
+        };
 
   if (existingProc && typeof existingProc.switchTo === 'function') {
     try {
       await existingProc.switchTo(targetOptions);
+      if (typeof existingProc.transformer?.update === 'function') {
+        await existingProc.transformer.update(targetOptions);
+      }
       resyncAttachedVideoElements(localVideoTrack);
-      return { supported: true, active: effect };
+      return { supported: true, active: effect, blurIntensity: clampedBlur };
     } catch {
       await localVideoTrack.stopProcessor().catch(() => {});
     }
   }
 
-  try {
-    const freshProcessor = BackgroundProcessor({
-      ...targetOptions,
-      maskBlending: 'alpha',
-    });
-    await localVideoTrack.setProcessor(freshProcessor);
-    resyncAttachedVideoElements(localVideoTrack);
-    return { supported: true, active: effect };
-  } catch (err) {
-    // Roll back broken processor so raw camera feed never stays stuck on black frames
-    await localVideoTrack.stopProcessor().catch(() => {});
-    resyncAttachedVideoElements(localVideoTrack);
-    return {
-      supported: false,
-      reason: err?.message || 'Background processor could not initialize cleanly.',
-    };
+  for (const delegate of ['GPU', 'CPU']) {
+    try {
+      const freshProcessor = BackgroundProcessor({
+        ...targetOptions,
+        segmenterOptions: { delegate },
+      });
+      await localVideoTrack.setProcessor(freshProcessor);
+      resyncAttachedVideoElements(localVideoTrack);
+      return { supported: true, active: effect, blurIntensity: clampedBlur, delegate };
+    } catch (err) {
+      await localVideoTrack.stopProcessor().catch(() => {});
+      if (delegate === 'CPU') {
+        resyncAttachedVideoElements(localVideoTrack);
+        return {
+          supported: false,
+          reason: err?.message || 'Background processor could not initialize cleanly.',
+        };
+      }
+    }
   }
+
+  return { supported: false, reason: 'Background processor could not initialize cleanly.' };
 }
 
 function resolveTargetQuality(prefs = {}) {
@@ -603,16 +628,24 @@ export async function enableLocalMicrophoneSafe(room, prefs = {}, { deviceIdOver
     }
     await applyLocalAudioSettings(room, prefs, { deviceIdOverride: deviceId });
   } else {
+    const publishOpts = {
+      audioPreset: prefs.originalSound ? AudioPresets.music : AudioPresets.speech,
+      dtx: !prefs.originalSound,
+      red: true,
+    };
     const attempts = [
       buildSafeAudioCaptureOptions(prefs, { deviceId: deviceId || undefined }),
-      ...(deviceId ? [buildSafeAudioCaptureOptions(prefs, { deviceId: undefined })] : []),
+      buildSafeAudioCaptureOptions(prefs, { deviceId: deviceId || undefined, omitChannelCount: true }),
+      ...(deviceId
+        ? [buildSafeAudioCaptureOptions(prefs, { deviceId: undefined, omitChannelCount: true })]
+        : []),
       {},
     ];
     let lastErr = null;
     let published = false;
     for (const opts of attempts) {
       try {
-        const pub = await room.localParticipant.setMicrophoneEnabled(true, opts);
+        const pub = await room.localParticipant.setMicrophoneEnabled(true, opts, publishOpts);
         const checkPub = pub || room.localParticipant.getTrackPublication(Track.Source.Microphone);
         if (!checkPub || !checkPub.track || checkPub.isMuted) {
           throw new Error('Microphone track could not be published');

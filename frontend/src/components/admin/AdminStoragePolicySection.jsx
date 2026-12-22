@@ -39,6 +39,16 @@ export function AdminStoragePolicySection() {
         retentionDays: p.retentionDays || 30,
         maxRetentionDays: p.maxRetentionDays || 365,
         notifyDaysBeforeDeletion: p.notifyDaysBeforeDeletion || 3,
+        recordingBranding: {
+          brandName: p.recordingBranding?.brandName || 'Meridian',
+          tagline: p.recordingBranding?.tagline || 'Private Video Conferencing',
+          accentColor: p.recordingBranding?.accentColor || '#4F46E5',
+          showIntro: p.recordingBranding?.showIntro !== false,
+          introDurationSec: p.recordingBranding?.introDurationSec || 3.5,
+          showOutro: p.recordingBranding?.showOutro !== false,
+          outroDurationSec: p.recordingBranding?.outroDurationSec || 2.5,
+          showWatermark: p.recordingBranding?.showWatermark !== false,
+        },
         providers: {
           google_drive: {
             enabled: p.providers?.google_drive?.enabled !== false,
@@ -177,6 +187,112 @@ export function AdminStoragePolicySection() {
               }
             />
           </div>
+        </div>
+      </Card>
+
+      {/* Meridian Recording Branding */}
+      <Card className="p-5 space-y-4">
+        <div>
+          <h3 className="text-sm font-semibold">Recording Branding (Intro, Watermark &amp; Outro)</h3>
+          <p className="text-xs text-[var(--text-secondary)]">
+            Customize the branded intro, subtle watermark, and outro applied to new meeting recordings.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <div className="space-y-1">
+            <label className="text-[var(--text-secondary)] font-medium">Brand Name</label>
+            <Input
+              value={form.recordingBranding.brandName}
+              onChange={(e) =>
+                setForm((p) => ({
+                  ...p,
+                  recordingBranding: { ...p.recordingBranding, brandName: e.target.value },
+                }))
+              }
+              maxLength={60}
+              className="h-9 text-xs"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[var(--text-secondary)] font-medium">Tagline</label>
+            <Input
+              value={form.recordingBranding.tagline}
+              onChange={(e) =>
+                setForm((p) => ({
+                  ...p,
+                  recordingBranding: { ...p.recordingBranding, tagline: e.target.value },
+                }))
+              }
+              maxLength={100}
+              className="h-9 text-xs"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[var(--text-secondary)] font-medium">Accent Color</label>
+            <div className="flex items-center gap-2">
+              <input
+                type="color"
+                value={form.recordingBranding.accentColor}
+                onChange={(e) =>
+                  setForm((p) => ({
+                    ...p,
+                    recordingBranding: { ...p.recordingBranding, accentColor: e.target.value },
+                  }))
+                }
+                className="h-9 w-11 rounded-lg border border-[var(--border-subtle)] bg-transparent p-0.5 cursor-pointer"
+              />
+              <Input
+                value={form.recordingBranding.accentColor}
+                onChange={(e) =>
+                  setForm((p) => ({
+                    ...p,
+                    recordingBranding: { ...p.recordingBranding, accentColor: e.target.value },
+                  }))
+                }
+                className="h-9 text-xs font-mono"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs pt-1">
+          <label className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] p-2.5">
+            <span>Show Intro ({form.recordingBranding.introDurationSec}s)</span>
+            <Switch
+              checked={form.recordingBranding.showIntro}
+              onCheckedChange={(checked) =>
+                setForm((p) => ({
+                  ...p,
+                  recordingBranding: { ...p.recordingBranding, showIntro: checked },
+                }))
+              }
+            />
+          </label>
+          <label className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] p-2.5">
+            <span>Show Watermark</span>
+            <Switch
+              checked={form.recordingBranding.showWatermark}
+              onCheckedChange={(checked) =>
+                setForm((p) => ({
+                  ...p,
+                  recordingBranding: { ...p.recordingBranding, showWatermark: checked },
+                }))
+              }
+            />
+          </label>
+          <label className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] p-2.5">
+            <span>Show Outro ({form.recordingBranding.outroDurationSec}s)</span>
+            <Switch
+              checked={form.recordingBranding.showOutro}
+              onCheckedChange={(checked) =>
+                setForm((p) => ({
+                  ...p,
+                  recordingBranding: { ...p.recordingBranding, showOutro: checked },
+                }))
+              }
+            />
+          </label>
         </div>
       </Card>
 
