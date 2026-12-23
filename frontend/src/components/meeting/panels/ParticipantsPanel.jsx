@@ -6,8 +6,11 @@ import {
   Mic,
   MicOff,
   MoreVertical,
+  Pin,
+  PinOff,
   Search,
   Shield,
+  Star,
   UserCheck,
   UserMinus,
   UserX,
@@ -38,6 +41,10 @@ export function ParticipantsPanel({
   selfIdentity,
   isModerator,
   isPrimaryHost,
+  pinnedIdentity = '',
+  spotlightIdentity = '',
+  onTogglePin,
+  onToggleSpotlight,
 }) {
   const [search, setSearch] = useState('');
   const [restrictUnmuteOnMuteAll, setRestrictUnmuteOnMuteAll] = useState(false);
@@ -202,6 +209,12 @@ export function ParticipantsPanel({
                     </span>
                     {p.role === 'host' && <Crown className="h-3.5 w-3.5 text-amber-500 shrink-0" />}
                     {p.role === 'cohost' && <Shield className="h-3.5 w-3.5 text-sky-500 shrink-0" />}
+                    {spotlightIdentity === p.participantIdentity && (
+                      <Badge variant="accent" className="text-[10px] px-1.5 py-0">Spotlight</Badge>
+                    )}
+                    {pinnedIdentity === p.participantIdentity && (
+                      <Pin className="h-3 w-3 text-[var(--accent-primary)] shrink-0" title="Pinned for me" />
+                    )}
                     {p.isObserver && (
                       <Badge variant="warning" className="text-[10px] px-1.5 py-0">Observer</Badge>
                     )}
@@ -231,6 +244,48 @@ export function ParticipantsPanel({
                   <VideoOff className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                 ) : (
                   <Video className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                )}
+
+                {onTogglePin && (
+                  <button
+                    type="button"
+                    onClick={() => onTogglePin(p.participantIdentity)}
+                    aria-label={pinnedIdentity === p.participantIdentity ? 'Unpin for me' : 'Pin for me'}
+                    title={pinnedIdentity === p.participantIdentity ? 'Unpin for me' : 'Pin for me'}
+                    className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    {pinnedIdentity === p.participantIdentity ? (
+                      <PinOff className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+                    ) : (
+                      <Pin className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                )}
+
+                {isModerator && onToggleSpotlight && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleSpotlight(p.participantIdentity)}
+                    aria-label={
+                      spotlightIdentity === p.participantIdentity
+                        ? 'Remove spotlight for all'
+                        : 'Spotlight for everyone'
+                    }
+                    title={
+                      spotlightIdentity === p.participantIdentity
+                        ? 'Remove spotlight for all'
+                        : 'Spotlight for everyone'
+                    }
+                    className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-violet-500 cursor-pointer"
+                  >
+                    <Star
+                      className={`h-3.5 w-3.5 ${
+                        spotlightIdentity === p.participantIdentity
+                          ? 'fill-violet-500 text-violet-500'
+                          : ''
+                      }`}
+                    />
+                  </button>
                 )}
 
                 {isModerator && !isSelf && p.role !== 'host' && (

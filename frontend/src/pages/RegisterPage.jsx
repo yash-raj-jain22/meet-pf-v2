@@ -9,7 +9,11 @@ import { authApi, legalApi } from '@/api/endpoints';
 import { getApiErrorMessage, setStoredAuthTokens } from '@/api/client';
 import { setUser } from '@/store/authSlice';
 import { MeridianLogo } from '@/components/brand/MeridianLogo';
-import { GoogleSignInButton } from '@/components/auth/GoogleSignInButton';
+import {
+  GoogleSignInButton,
+  readCachedAuthStatus,
+  writeCachedAuthStatus,
+} from '@/components/auth/GoogleSignInButton';
 import { EmailOtpCard } from '@/components/auth/EmailOtpCard';
 import { LegalFooter } from '@/components/legal/LegalFooter';
 import { Button } from '@/components/ui/button';
@@ -36,7 +40,13 @@ export function RegisterPage() {
 
   const { data: authStatus } = useQuery({
     queryKey: ['auth-status'],
-    queryFn: authApi.status,
+    queryFn: async () => {
+      const data = await authApi.status();
+      writeCachedAuthStatus(data);
+      return data;
+    },
+    initialData: readCachedAuthStatus,
+    staleTime: 300_000,
   });
 
   const { data: legalOverview } = useQuery({

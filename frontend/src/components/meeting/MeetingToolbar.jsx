@@ -312,6 +312,22 @@ export function MeetingToolbar({
                     />
                     Include system / tab audio (where supported)
                   </label>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-[var(--text-secondary)]">
+                      Screen share optimization
+                    </label>
+                    <select
+                      value={prefs.screenShareContentHint || 'clarity'}
+                      onChange={(e) =>
+                        dispatch(updateMediaPrefs({ screenShareContentHint: e.target.value }))
+                      }
+                      className="h-8 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 text-xs"
+                    >
+                      <option value="clarity">Sharp text &amp; slides (15 fps)</option>
+                      <option value="motion">Smooth video &amp; motion (30 fps)</option>
+                      <option value="low_bandwidth">Low-bandwidth saver (720p · 12 fps)</option>
+                    </select>
+                  </div>
                   <Button
                     className="w-full"
                     size="sm"
@@ -360,19 +376,26 @@ export function MeetingToolbar({
                 <MoreVertical className="h-[18px] w-[18px]" />
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent side="top" align="center" className="w-60">
-              <DropdownMenuItem onClick={() => dispatch(setLayout('auto'))}>
-                <LayoutGrid className="h-4 w-4" />
-                Layout: Auto {layout === 'auto' ? '✓' : ''}
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => dispatch(setLayout('gallery'))}>
-                <LayoutGrid className="h-4 w-4" />
-                Layout: Gallery grid {layout === 'gallery' ? '✓' : ''}
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => dispatch(setLayout('speaker'))}>
-                <LayoutGrid className="h-4 w-4" />
-                Layout: Active speaker {layout === 'speaker' ? '✓' : ''}
-              </DropdownMenuItem>
+            <DropdownMenuContent side="top" align="center" className="w-64">
+              <div className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                Meeting Layout
+              </div>
+              {[
+                { id: 'auto', label: 'Auto (Adaptive)' },
+                { id: 'gallery', label: 'Gallery Grid' },
+                { id: 'speaker', label: 'Speaker View' },
+                { id: 'focus', label: 'Focus (Pinned)' },
+                { id: 'sidebar', label: 'Sidebar Strip' },
+                { id: 'presentation', label: 'Presentation' },
+                { id: 'spotlight', label: 'Spotlight' },
+                { id: 'compact', label: 'Compact View' },
+              ].map((item) => (
+                <DropdownMenuItem key={item.id} onClick={() => dispatch(setLayout(item.id))}>
+                  <LayoutGrid className="h-4 w-4" />
+                  <span className="flex-1">{item.label}</span>
+                  {layout === item.id && <span className="text-[var(--accent-primary)] font-semibold">✓</span>}
+                </DropdownMenuItem>
+              ))}
               <DropdownMenuSeparator />
 
               <div className="sm:hidden flex items-center justify-between gap-1 px-2 py-1.5">
@@ -435,11 +458,23 @@ export function MeetingToolbar({
                 Toggle fullscreen
               </DropdownMenuItem>
 
-              {document.pictureInPictureEnabled && (
-                <DropdownMenuItem onClick={onTogglePip}>
-                  <PictureInPicture2 className="h-4 w-4" />
-                  Browser Picture-in-picture
-                </DropdownMenuItem>
+              {(Boolean(window.documentPictureInPicture) || document.pictureInPictureEnabled) && (
+                <>
+                  <DropdownMenuItem onClick={onTogglePip}>
+                    <PictureInPicture2 className="h-4 w-4" />
+                    {window.documentPictureInPicture
+                      ? 'Floating mini meeting window'
+                      : 'Browser Picture-in-picture'}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() =>
+                      dispatch(updateMediaPrefs({ autoPipOnTabSwitch: !prefs.autoPipOnTabSwitch }))
+                    }
+                  >
+                    <PictureInPicture2 className="h-4 w-4" />
+                    Auto-float on tab switch {prefs.autoPipOnTabSwitch ? '✓' : ''}
+                  </DropdownMenuItem>
+                </>
               )}
 
               {participants.length >= 2 && onToggleSelfPip && (

@@ -34,9 +34,9 @@ function formatQualityLabel(quality) {
     case ConnectionQuality.Good:
       return { label: 'Good', variant: 'accent' };
     case ConnectionQuality.Poor:
-      return { label: 'Poor', variant: 'warning' };
+      return { label: 'Unstable / Poor', variant: 'warning' };
     case ConnectionQuality.Lost:
-      return { label: 'Lost', variant: 'danger' };
+      return { label: 'Reconnecting', variant: 'danger' };
     default:
       return { label: 'Unknown', variant: 'default' };
   }
@@ -381,10 +381,18 @@ export function DiagnosticsPanel({
               Bitrate: {videoStats.bitrateKbps} kbps · RTT: {videoStats.rttMs ?? snapshot?.connection?.rttMs ?? '—'} ms · Loss:{' '}
               {videoStats.packetLossPct ?? snapshot?.connection?.packetLossPct ?? 0}% · Codec: {videoStats.codec}
             </div>
-            {(snapshot?.connection?.jitterMs != null || snapshot?.connection?.audioPacketLossPct != null) && (
+            {(snapshot?.connection?.jitterMs != null ||
+              snapshot?.connection?.audioPacketLossPct != null ||
+              snapshot?.connection?.availableOutgoingKbps != null) && (
               <div>
                 Audio Jitter: {snapshot?.connection?.jitterMs ?? '—'} ms · Audio Loss:{' '}
                 {snapshot?.connection?.audioPacketLossPct ?? 0}%
+                {snapshot?.connection?.availableOutgoingKbps != null
+                  ? ` · Est Up: ${snapshot.connection.availableOutgoingKbps} kbps`
+                  : ''}
+                {snapshot?.connection?.availableIncomingKbps != null
+                  ? ` · Down: ${snapshot.connection.availableIncomingKbps} kbps`
+                  : ''}
               </div>
             )}
           </div>

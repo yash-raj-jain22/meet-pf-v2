@@ -15,12 +15,13 @@ function getReqMeta(req) {
 }
 
 export const getAuthStatus = asyncHandler(async (_req, res) => {
-  const [userCount, authSettings] = await Promise.all([User.countDocuments(), getAuthSettings()]);
+  const [hasUsersDoc, authSettings] = await Promise.all([User.exists({}), getAuthSettings()]);
+  const hasUsers = Boolean(hasUsersDoc);
   res.json({
     ok: true,
     data: {
-      hasUsers: userCount > 0,
-      allowRegistration: userCount === 0 || authSettings.allowRegistration,
+      hasUsers,
+      allowRegistration: !hasUsers || authSettings.allowRegistration,
       googleSignInEnabled: Boolean(authSettings.googleSignInEnabled && authSettings.googleClientId),
       googleClientId: authSettings.googleSignInEnabled ? authSettings.googleClientId : '',
       emailOtpLoginEnabled: Boolean(authSettings.emailOtpLoginEnabled),

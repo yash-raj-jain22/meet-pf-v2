@@ -15,7 +15,13 @@ import {
   stopLiveKitEgress,
   syncLiveKitParticipantPermissions,
 } from './livekitService.js';
-import { emitToMeeting, emitToModerators, emitToWaitingRoom, getSocketIO } from '../socket/emitter.js';
+import {
+  emitToMeeting,
+  emitToModerators,
+  emitToWaitingRoom,
+  getSocketIO,
+  syncModeratorChannelMembership,
+} from '../socket/emitter.js';
 
 function readTimingEnv(key, fallback) {
   const n = Number(process.env[key]);
@@ -547,6 +553,7 @@ async function resolveExpiredHostDeparture(meeting, now = new Date()) {
   }).sort({ joinedAt: 1 });
 
   if (activeCohost) {
+    meeting.originalHostId = meeting.originalHostId || meeting.hostId;
     meeting.hostId = activeCohost.userId;
     meeting.coHostIds = (meeting.coHostIds || []).filter(
       (id) => String(id) !== String(activeCohost.userId)
@@ -575,6 +582,11 @@ async function resolveExpiredHostDeparture(meeting, now = new Date()) {
       role: PARTICIPANT_ROLE.HOST,
     });
 
+    await syncModeratorChannelMembership(meeting.meetingCode, {
+      addIdentity: activeCohost.participantIdentity,
+      removeIdentity: hostParticipant?.participantIdentity || '',
+    });
+
     const admitted = await MeetingParticipant.find({
       meetingId: meeting._id,
       status: PARTICIPANT_STATUS.ADMITTED,
@@ -582,7 +594,26 @@ async function resolveExpiredHostDeparture(meeting, now = new Date()) {
 
     emitToMeeting(meeting.meetingCode, 'meeting:host_transferred', {
       newHostIdentity: activeCohost.participantIdentity,
+      previousHostIdentity: hostParticipant?.participantIdentity || '',
       reason: 'host_disconnect_timeout',
+      meeting: {
+        id: meeting._id,
+        meetingCode: meeting.meetingCode,
+        title: meeting.title,
+        hostId: meeting.hostId,
+        originalHostId: meeting.originalHostId,
+        coHostIds: meeting.coHostIds,
+        spotlightIdentity: meeting.spotlightIdentity || '',
+        isLocked: meeting.isLocked,
+        waitingRoomEnabled: meeting.waitingRoomEnabled,
+        audioPolicy: meeting.audioPolicy,
+        videoPolicy: meeting.videoPolicy,
+        screenSharePolicy: meeting.screenSharePolicy,
+        chatPolicy: meeting.chatPolicy,
+        activitiesPolicy: meeting.activitiesPolicy,
+        recordingPolicy: meeting.recordingPolicy || { mode: 'host_only' },
+        recordingState: meeting.recordingState,
+      },
       participants: admitted,
     });
 

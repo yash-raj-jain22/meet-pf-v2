@@ -59,6 +59,7 @@ export async function persistAndBroadcastChatMessage({
 
   const senderIdentity = participant?.participantIdentity || `user:${meeting.hostId}`;
   const senderName = participant?.displayName || 'Host';
+  const now = new Date();
 
   // Idempotent duplicate prevention
   const existing = await ChatMessage.findOne({
@@ -99,6 +100,8 @@ export async function persistAndBroadcastChatMessage({
     recipientName,
     content: payload.content,
     attachments: payload.attachments || [],
+    deliveredTo: [],
+    readBy: [{ participantIdentity: senderIdentity, displayName: senderName, at: now }],
   });
 
   if (msg.scope === 'private') {
@@ -148,4 +151,93 @@ export const postChatMessage = asyncHandler(async (req, res) => {
     payload: parsed,
   });
   res.status(201).json({ ok: true, data: { message } });
+});
+
+export async function updateMessageReceipts({
+  meeting,
+  participant,
+  type = 'read', // 'delivered' | 'read'
+  messageIds = [],
+  upToSeq = null,
+}) {
+  if (!meeting || !participant?.participantIdentity) return { updatedIds: [] };
+  const identity = participant.participantIdentity;
+  const displayName = participant.displayName || 'Participant';
+  const field = type === 'delivered' ? 'deliveredTo' : 'readBy';
+  const now = new Date();
+
+  const baseFilter = {
+    meetingId: meeting._id,
+    deletedAt: null,
+    senderIdentity: { $ne: identity },
+    [`${field}.participantIdentity`]: { $ne: identity },
+    $or: [
+      { scope: { $in: ['public', 'announcement'] } },
+      { scope: 'private', recipientIdentity: identity },
+    ],
+  };
+
+  if (Array.isArray(messageIds) && messageIds.length > 0) {
+    baseFilter._id = { $in: messageIds.slice(0, 200) };
+  } else if (upToSeq !== null && upToSeq !== undefined && Number.isFinite(Number(upToSeq))) {
+    baseFilter.seq = { $lte: Number(upToSeq) };
+  }
+
+  const targets = await ChatMessage.find(baseFilter).select('_id scope senderIdentity recipientIdentity');
+  if (targets.length === 0) return { updatedIds: [] };
+
+  const targetIds = targets.map((t) => t._id);
+  const entry = { participantIdentity: identity, displayName, at: now };
+
+  const res = await ChatMessage.updateMany(
+    { _id: { $in: targetIds }, [`${field}.participantIdentity`]: { $ne: identity } },
+    { $push: { [field]: entry } }
+  );
+
+  if (!res?.modifiedCount) return { updatedIds: [] };
+
+  const receipt = {
+    participantIdentity: identity,
+    displayName,
+    at: now.toISOString(),
+  };
+
+  const publicIds = targets.filter((t) => t.scope !== 'private').map((t) => String(t._id));
+  if (publicIds.length > 0) {
+    emitToMeeting(meeting.meetingCode, 'chat:receipt_updated', {
+      type,
+      messageIds: publicIds,
+      receipt,
+    });
+  }
+
+  const privateMsgs = targets.filter((t) => t.scope === 'private');
+  if (privateMsgs.length > 0) {
+    const bySender = new Map();
+    for (const m of privateMsgs) {
+      const list = bySender.get(m.senderIdentity) || [];
+      list.push(String(m._id));
+      bySender.set(m.senderIdentity, list);
+    }
+    for (const [senderId, ids] of bySender.entries()) {
+      emitToParticipant(meeting.meetingCode, senderId, 'chat:receipt_updated', {
+        type,
+        messageIds: ids,
+        receipt,
+      });
+    }
+  }
+
+  return { updatedIds: targetIds.map(String), receipt };
+}
+
+export const postMarkRead = asyncHandler(async (req, res) => {
+  const result = await updateMessageReceipts({
+    meeting: req.meeting,
+    participant: req.participant,
+    type: 'read',
+    messageIds: Array.isArray(req.body?.messageIds) ? req.body.messageIds : [],
+    upToSeq: req.body?.upToSeq ?? null,
+  });
+  res.json({ ok: true, data: result });
 });

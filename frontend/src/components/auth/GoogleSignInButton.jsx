@@ -1,8 +1,36 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { authApi } from '@/api/endpoints';
 import { getApiErrorMessage } from '@/api/client';
+
+const AUTH_STATUS_CACHE_KEY = 'meridian_auth_status_cache_v1';
+const AUTH_STATUS_CACHE_TTL_MS = 5 * 60 * 1000;
+
+export function readCachedAuthStatus() {
+  try {
+    const raw = sessionStorage.getItem(AUTH_STATUS_CACHE_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw);
+    if (!parsed?.data || !parsed?.savedAt) return undefined;
+    if (Date.now() - parsed.savedAt > AUTH_STATUS_CACHE_TTL_MS) return undefined;
+    return parsed.data;
+  } catch {
+    return undefined;
+  }
+}
+
+export function writeCachedAuthStatus(data) {
+  try {
+    if (!data) return;
+    sessionStorage.setItem(
+      AUTH_STATUS_CACHE_KEY,
+      JSON.stringify({ savedAt: Date.now(), data })
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
 
 const LABELS = {
   signin_with: 'Sign in with Google',
@@ -45,29 +73,86 @@ export function GoogleSignInButton({
   onBeforeStart,
 }) {
   const [starting, setStarting] = useState(false);
+  const clickedRef = useRef(false);
+  const prefetchRef = useRef({ key: '', authUrl: '', promise: null });
+
+  const requestKey = `${clientId || ''}|${mode}|${redirectTo || '/'}|${Boolean(newsletterOptIn)}|${Boolean(acceptedTerms)}|${Boolean(acknowledgedPrivacy)}`;
+  const shouldPrefetch =
+    Boolean(clientId) &&
+    !disabled &&
+    (mode === 'login' || (Boolean(acceptedTerms) && Boolean(acknowledgedPrivacy)));
+
+  useEffect(() => {
+    if (!shouldPrefetch) return undefined;
+    if (prefetchRef.current.key === requestKey && (prefetchRef.current.authUrl || prefetchRef.current.promise)) {
+      return undefined;
+    }
+
+    let cancelled = false;
+    const promise = authApi
+      .getGoogleAuthUrl({
+        mode,
+        redirect: redirectTo || '/',
+        newsletterOptIn: Boolean(newsletterOptIn),
+        acceptedTerms: Boolean(acceptedTerms),
+        acknowledgedPrivacy: Boolean(acknowledgedPrivacy),
+      })
+      .then((res) => {
+        if (!cancelled && res?.authUrl) {
+          prefetchRef.current = { key: requestKey, authUrl: res.authUrl, promise: null };
+        }
+        return res?.authUrl || '';
+      })
+      .catch(() => {
+        if (!cancelled && prefetchRef.current.key === requestKey) {
+          prefetchRef.current = { key: '', authUrl: '', promise: null };
+        }
+        return '';
+      });
+
+    prefetchRef.current = { key: requestKey, authUrl: '', promise };
+    return () => {
+      cancelled = true;
+    };
+  }, [shouldPrefetch, requestKey, mode, redirectTo, newsletterOptIn, acceptedTerms, acknowledgedPrivacy]);
 
   if (!clientId) return null;
 
   const label = LABELS[text] || LABELS.continue_with;
 
   const handleClick = async () => {
-    if (disabled || starting) return;
+    if (disabled || starting || clickedRef.current) return;
     if (onBeforeStart && onBeforeStart() === false) return;
 
+    clickedRef.current = true;
     setStarting(true);
     try {
-      const { authUrl } = await authApi.getGoogleAuthUrl({
-        mode,
-        redirect: redirectTo || '/',
-        newsletterOptIn: Boolean(newsletterOptIn),
-        acceptedTerms: Boolean(acceptedTerms),
-        acknowledgedPrivacy: Boolean(acknowledgedPrivacy),
-      });
+      let authUrl = '';
+      if (prefetchRef.current.key === requestKey) {
+        if (prefetchRef.current.authUrl) {
+          authUrl = prefetchRef.current.authUrl;
+        } else if (prefetchRef.current.promise) {
+          authUrl = await prefetchRef.current.promise;
+        }
+      }
+
+      if (!authUrl) {
+        const res = await authApi.getGoogleAuthUrl({
+          mode,
+          redirect: redirectTo || '/',
+          newsletterOptIn: Boolean(newsletterOptIn),
+          acceptedTerms: Boolean(acceptedTerms),
+          acknowledgedPrivacy: Boolean(acknowledgedPrivacy),
+        });
+        authUrl = res?.authUrl || '';
+      }
+
       if (!authUrl) {
         throw new Error('Could not obtain Google Sign-In URL');
       }
       window.location.assign(authUrl);
     } catch (err) {
+      clickedRef.current = false;
       setStarting(false);
       toast.error(getApiErrorMessage(err, 'Unable to start Google Sign-In'));
     }

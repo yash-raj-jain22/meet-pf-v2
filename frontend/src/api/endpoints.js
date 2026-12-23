@@ -143,6 +143,7 @@ export const chatApi = {
   history: (code, afterSeq = 0) =>
     api.get(`/meetings/${code}/chat`, { params: { afterSeq } }).then((r) => r.data.data),
   send: (code, payload) => api.post(`/meetings/${code}/chat`, payload).then((r) => r.data.data),
+  markRead: (code, payload) => api.post(`/meetings/${code}/chat/read`, payload).then((r) => r.data.data),
 };
 
 export const filesApi = {

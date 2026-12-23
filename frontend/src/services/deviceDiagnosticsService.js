@@ -310,8 +310,10 @@ export function buildSafeAudioCaptureOptions(
   if (supportedConstraints.echoCancellation) {
     opts.echoCancellation = prefs.originalSound ? false : Boolean(prefs.echoCancellation);
   }
+  const resolvedNoiseLevel =
+    prefs.noiseSuppressionLevel || (prefs.noiseSuppression === false ? 'off' : 'standard');
   if (supportedConstraints.noiseSuppression) {
-    opts.noiseSuppression = prefs.originalSound ? false : Boolean(prefs.noiseSuppression);
+    opts.noiseSuppression = prefs.originalSound ? false : resolvedNoiseLevel !== 'off';
   }
   if (supportedConstraints.autoGainControl) {
     opts.autoGainControl = prefs.originalSound ? false : Boolean(prefs.autoGainControl);
@@ -349,6 +351,8 @@ export async function extractLiveKitStats(room) {
 
   let rttMs = null;
   let jitterMs = null;
+  let availableOutgoingKbps = null;
+  let availableIncomingKbps = null;
   let packetsSent = 0;
   let packetsLost = 0;
   let audioPacketsSent = 0;
@@ -366,8 +370,16 @@ export async function extractLiveKitStats(room) {
         const report = await track.getRTCStatsReport();
         if (report) {
           report.forEach((stat) => {
-            if (stat.type === 'candidate-pair' && stat.state === 'succeeded' && typeof stat.currentRoundTripTime === 'number') {
-              rttMs = Math.round(stat.currentRoundTripTime * 1000);
+            if (stat.type === 'candidate-pair' && stat.state === 'succeeded') {
+              if (typeof stat.currentRoundTripTime === 'number') {
+                rttMs = Math.round(stat.currentRoundTripTime * 1000);
+              }
+              if (typeof stat.availableOutgoingBitrate === 'number') {
+                availableOutgoingKbps = Math.round(stat.availableOutgoingBitrate / 1000);
+              }
+              if (typeof stat.availableIncomingBitrate === 'number') {
+                availableIncomingKbps = Math.round(stat.availableIncomingBitrate / 1000);
+              }
             }
             if (stat.type === 'remote-inbound-rtp') {
               if (typeof stat.roundTripTime === 'number' && rttMs === null) {
@@ -404,7 +416,15 @@ export async function extractLiveKitStats(room) {
   const audioPacketLossPct =
     totalAudioPackets > 0 ? Number(((audioPacketsLost / totalAudioPackets) * 100).toFixed(2)) : null;
 
-  return { rttMs, jitterMs, packetLossPct, audioPacketLossPct, reportedFps: videoFps };
+  return {
+    rttMs,
+    jitterMs,
+    packetLossPct,
+    audioPacketLossPct,
+    availableOutgoingKbps,
+    availableIncomingKbps,
+    reportedFps: videoFps,
+  };
 }
 
 export async function collectUnifiedMediaDiagnostics({
@@ -544,6 +564,8 @@ export async function collectUnifiedMediaDiagnostics({
     isReconnecting: room?.state === 'reconnecting' || room?.state === 'signalReconnecting',
     rttMs: rtcStats.rttMs,
     packetLossPct: rtcStats.packetLossPct,
+    availableOutgoingKbps: rtcStats.availableOutgoingKbps,
+    availableIncomingKbps: rtcStats.availableIncomingKbps,
     audioPubState: micPub ? (micPub.isMuted ? 'muted' : 'published') : 'unpublished',
     videoPubState: camPub ? (camPub.isMuted ? 'muted' : 'published') : 'unpublished',
   };

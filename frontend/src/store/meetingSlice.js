@@ -61,6 +61,17 @@ const meetingSlice = createSlice({
       state.messages = merged.sort(
         (a, b) => (a.seq || Number.MAX_SAFE_INTEGER) - (b.seq || Number.MAX_SAFE_INTEGER)
       );
+      const myId = s.self?.participantIdentity;
+      if (state.activePanel === 'chat') {
+        state.unreadChatCount = 0;
+      } else if (myId) {
+        state.unreadChatCount = state.messages.filter(
+          (m) =>
+            m._id &&
+            m.senderIdentity !== myId &&
+            !(m.readBy || []).some((r) => r.participantIdentity === myId)
+        ).length;
+      }
       state.polls = s.polls || [];
       state.questions = s.questions || [];
       state.breakoutRooms = s.breakoutRooms || [];
@@ -183,16 +194,50 @@ const meetingSlice = createSlice({
     },
     upsertServerMessage(state, action) {
       const msg = action.payload;
-      const idx = state.messages.findIndex((m) => m.clientMessageId === msg.clientMessageId);
+      if (!msg) return;
+      const idx = state.messages.findIndex(
+        (m) =>
+          (msg.clientMessageId && m.clientMessageId === msg.clientMessageId) ||
+          (msg._id && m._id === msg._id)
+      );
+      const myId = state.self?.participantIdentity;
+      const alreadyRead = Boolean(
+        myId && (msg.readBy || []).some((r) => r.participantIdentity === myId)
+      );
       if (idx === -1) {
         state.messages.push({ ...msg, deliveryStatus: 'sent' });
-        if (state.activePanel !== 'chat') {
+        if (state.activePanel !== 'chat' && msg.senderIdentity !== myId && !alreadyRead) {
           state.unreadChatCount += 1;
         }
       } else {
         state.messages[idx] = { ...msg, deliveryStatus: 'sent' };
       }
       state.messages.sort((a, b) => (a.seq || Number.MAX_SAFE_INTEGER) - (b.seq || Number.MAX_SAFE_INTEGER));
+    },
+    applyChatReceiptUpdate(state, action) {
+      const { type, messageIds = [], receipt } = action.payload || {};
+      if (!receipt?.participantIdentity || !Array.isArray(messageIds) || messageIds.length === 0) return;
+      const idSet = new Set(messageIds.map(String));
+      const field = type === 'delivered' ? 'deliveredTo' : 'readBy';
+      for (const m of state.messages) {
+        if (!m._id || !idSet.has(String(m._id))) continue;
+        m[field] = m[field] || [];
+        if (!m[field].some((r) => r.participantIdentity === receipt.participantIdentity)) {
+          m[field].push(receipt);
+        }
+      }
+      if (type === 'read' && receipt.participantIdentity === state.self?.participantIdentity) {
+        const myId = state.self.participantIdentity;
+        state.unreadChatCount = state.messages.filter(
+          (m) =>
+            m._id &&
+            m.senderIdentity !== myId &&
+            !(m.readBy || []).some((r) => r.participantIdentity === myId)
+        ).length;
+      }
+    },
+    clearUnreadChat(state) {
+      state.unreadChatCount = 0;
     },
     upsertPoll(state, action) {
       const poll = action.payload;
@@ -327,6 +372,8 @@ export const {
   addOptimisticMessage,
   markMessageFailed,
   upsertServerMessage,
+  applyChatReceiptUpdate,
+  clearUnreadChat,
   upsertPoll,
   upsertQuestion,
   removeQuestionById,

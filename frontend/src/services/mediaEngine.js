@@ -1,5 +1,6 @@
 import {
   AudioPresets,
+  ConnectionQuality,
   Track,
   VideoPresets,
   VideoQuality,
@@ -549,22 +550,215 @@ export async function enableLocalCameraSafe(room, prefs = {}, { deviceIdOverride
   };
 }
 
-export function applyRemoteQualityPreferences(room, prefs) {
+export function applyRemoteQualityPreferences(room, prefs = {}, focusContext = {}) {
   if (!room) return;
   const presetCfg = VIDEO_QUALITY_PRESETS[prefs.videoQuality] || VIDEO_QUALITY_PRESETS.auto;
   const explicitOverride = Boolean(prefs.bandwidthSaver || (prefs.videoQuality && prefs.videoQuality !== 'auto'));
-  if (!explicitOverride) return;
+  const localQuality = room.localParticipant?.connectionQuality;
+  const weakNetwork =
+    localQuality === ConnectionQuality.Poor || localQuality === ConnectionQuality.Lost;
 
-  const targetQuality = prefs.bandwidthSaver ? VideoQuality.LOW : presetCfg.remoteQuality;
+  const { pinnedIdentity = '', spotlightIdentity = '', activeSpeakerIdentity = '' } = focusContext;
+  const prioritySet = new Set([pinnedIdentity, spotlightIdentity, activeSpeakerIdentity].filter(Boolean));
+
   for (const participant of room.remoteParticipants.values()) {
     const camPub = participant.getTrackPublication(Track.Source.Camera);
-    if (camPub && typeof camPub.setVideoQuality === 'function') {
+    if (!camPub || typeof camPub.setVideoQuality !== 'function') continue;
+
+    let targetQuality = null;
+    if (prefs.bandwidthSaver) {
+      targetQuality = prioritySet.has(participant.identity) ? VideoQuality.MEDIUM : VideoQuality.LOW;
+    } else if (weakNetwork) {
+      targetQuality = prioritySet.has(participant.identity) ? VideoQuality.MEDIUM : VideoQuality.LOW;
+    } else if (explicitOverride) {
+      targetQuality = presetCfg.remoteQuality;
+    } else if (prioritySet.size > 0) {
+      targetQuality = prioritySet.has(participant.identity) ? VideoQuality.HIGH : VideoQuality.MEDIUM;
+    }
+
+    if (targetQuality !== null) {
       try {
         camPub.setVideoQuality(targetQuality);
       } catch {
         // ignore if simulcast layers aren't exposed yet
       }
     }
+  }
+}
+
+export async function adaptMediaToNetworkQuality(room, quality, prefs = {}, focusContext = {}) {
+  if (!room?.localParticipant) return;
+  applyRemoteQualityPreferences(room, prefs, focusContext);
+
+  const camPub = room.localParticipant.getTrackPublication(Track.Source.Camera);
+  const camTrack = camPub?.videoTrack;
+  const sender = camTrack?.sender;
+  if (!sender || typeof sender.getParameters !== 'function') return;
+
+  try {
+    const params = sender.getParameters();
+    const isWeak = quality === ConnectionQuality.Poor || quality === ConnectionQuality.Lost;
+    const presetCfg = VIDEO_QUALITY_PRESETS[prefs.videoQuality] || VIDEO_QUALITY_PRESETS.auto;
+    const baseBitrate = prefs.bandwidthSaver
+      ? Math.min(300_000, presetCfg.maxBitrate)
+      : presetCfg.maxBitrate;
+    const baseFps = prefs.bandwidthSaver
+      ? Math.min(15, prefs.frameRate || presetCfg.maxFramerate)
+      : prefs.frameRate || presetCfg.maxFramerate;
+
+    if (Array.isArray(params.encodings) && params.encodings.length > 0) {
+      const top = params.encodings[params.encodings.length - 1];
+      // Protect microphone audio first when network degrades
+      top.maxBitrate = isWeak ? Math.min(240_000, baseBitrate) : baseBitrate;
+      top.maxFramerate = isWeak ? Math.min(15, baseFps) : baseFps;
+      params.degradationPreference = isWeak ? 'maintain-framerate' : 'balanced';
+      await sender.setParameters(params);
+    }
+  } catch {
+    // non-fatal if browser locks sender encoding parameters
+  }
+}
+
+/**
+ * Lightweight real-time Web Audio voice-band noise reducer for "strong" mode:
+ * high-pass strips HVAC/fan/traffic rumble (<95Hz), gentle low-pass tames harsh key clicks,
+ * and an adaptive RMS expander softens idle room noise without chopping speech syllables.
+ */
+class VoiceNoiseProcessor {
+  constructor() {
+    this.name = 'meridian-voice-noise-filter';
+    this.processedTrack = undefined;
+    this._source = null;
+    this._dest = null;
+    this._timer = null;
+    this._ownedCtx = null;
+  }
+
+  async init({ track, audioContext }) {
+    this._cleanupNodes();
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    const ctx = audioContext || (AudioCtx ? new AudioCtx() : null);
+    if (!ctx) {
+      this.processedTrack = track;
+      return;
+    }
+    if (!audioContext) this._ownedCtx = ctx;
+    if (ctx.state === 'suspended') {
+      await ctx.resume().catch(() => {});
+    }
+
+    const src = ctx.createMediaStreamSource(new MediaStream([track]));
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 95;
+    hp.Q.value = 0.7;
+
+    const presence = ctx.createBiquadFilter();
+    presence.type = 'peaking';
+    presence.frequency.value = 2200;
+    presence.Q.value = 0.8;
+    presence.gain.value = 1.5;
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 7800;
+    lp.Q.value = 0.6;
+
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -24;
+    comp.knee.value = 18;
+    comp.ratio.value = 3;
+    comp.attack.value = 0.005;
+    comp.release.value = 0.15;
+
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 256;
+    const samples = new Float32Array(analyser.fftSize);
+
+    const gateGain = ctx.createGain();
+    gateGain.gain.value = 1.0;
+
+    const dest = ctx.createMediaStreamDestination();
+
+    src.connect(hp);
+    hp.connect(presence);
+    presence.connect(lp);
+    lp.connect(analyser);
+    analyser.connect(gateGain);
+    gateGain.connect(comp);
+    comp.connect(dest);
+
+    let noiseFloor = 0.006;
+    let smoothedGain = 1.0;
+    this._timer = setInterval(() => {
+      if (!ctx || ctx.state === 'closed') return;
+      if (typeof analyser.getFloatTimeDomainData === 'function') {
+        analyser.getFloatTimeDomainData(samples);
+        let sumSq = 0;
+        for (let i = 0; i < samples.length; i += 1) {
+          sumSq += samples[i] * samples[i];
+        }
+        const rms = Math.sqrt(sumSq / samples.length);
+        if (rms < noiseFloor * 1.6) {
+          noiseFloor = noiseFloor * 0.94 + rms * 0.06;
+        }
+        const speechThreshold = Math.max(0.012, noiseFloor * 2.1);
+        const targetGain = rms >= speechThreshold ? 1.0 : 0.22;
+        const coeff = targetGain > smoothedGain ? 0.55 : 0.12; // fast open, smooth release
+        smoothedGain = smoothedGain + (targetGain - smoothedGain) * coeff;
+        gateGain.gain.setTargetAtTime(smoothedGain, ctx.currentTime, 0.02);
+      }
+    }, 25);
+
+    this._source = src;
+    this._dest = dest;
+    this.processedTrack = dest.stream.getAudioTracks()[0] || track;
+  }
+
+  async restart(opts) {
+    await this.init(opts);
+  }
+
+  _cleanupNodes() {
+    if (this._timer) {
+      clearInterval(this._timer);
+      this._timer = null;
+    }
+    try {
+      this._source?.disconnect();
+    } catch {
+      // ignore
+    }
+    this._source = null;
+    this._dest = null;
+    if (this._ownedCtx) {
+      this._ownedCtx.close().catch(() => {});
+      this._ownedCtx = null;
+    }
+  }
+
+  async destroy() {
+    this._cleanupNodes();
+    this.processedTrack = undefined;
+  }
+}
+
+export async function applyAudioNoiseProcessor(audioTrack, prefs = {}) {
+  if (!audioTrack || typeof audioTrack.setProcessor !== 'function') return;
+  const level = prefs.noiseSuppressionLevel || (prefs.noiseSuppression === false ? 'off' : 'standard');
+  const shouldFilter = !prefs.originalSound && level === 'strong';
+
+  try {
+    const existing = audioTrack.getProcessor?.();
+    if (shouldFilter) {
+      if (!existing || existing.name !== 'meridian-voice-noise-filter') {
+        await audioTrack.setProcessor(new VoiceNoiseProcessor());
+      }
+    } else if (existing) {
+      await audioTrack.stopProcessor().catch(() => {});
+    }
+  } catch {
+    await audioTrack.stopProcessor?.().catch(() => {});
   }
 }
 
@@ -596,6 +790,7 @@ export async function applyLocalAudioSettings(room, prefs, { deviceIdOverride } 
     if (!ok) {
       throw lastErr || new Error('Unable to apply microphone settings');
     }
+    await applyAudioNoiseProcessor(track, prefs);
   }
 
   if (prefs.preferredSpeakerId && getBrowserMediaCapabilities().sinkIdSupported && supportsAudioOutputSelection()) {
@@ -671,6 +866,7 @@ export async function enableLocalMicrophoneSafe(room, prefs = {}, { deviceIdOver
       classified: classifyMediaError(new Error('publish failed'), 'audio'),
     });
   }
+  await applyAudioNoiseProcessor(finalPub.audioTrack, prefs);
   return { publication: finalPub, missingPreferred };
 }
 

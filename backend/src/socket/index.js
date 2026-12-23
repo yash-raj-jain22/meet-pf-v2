@@ -8,7 +8,11 @@ import {
 import { env } from '../config/env.js';
 import { logger } from '../config/logger.js';
 import { Meeting, MeetingParticipant, Transcript, User } from '../database/models/index.js';
-import { persistAndBroadcastChatMessage, sendChatSchema } from '../modules/chat/chat.service.js';
+import {
+  persistAndBroadcastChatMessage,
+  sendChatSchema,
+  updateMessageReceipts,
+} from '../modules/chat/chat.service.js';
 import { getAuthoritativeMeetingState } from '../modules/meetings/meetings.service.js';
 import { syncLiveKitParticipantPermissions } from '../services/livekitService.js';
 import { validateGhostToken } from '../services/owner/ownerAuthService.js';
@@ -348,6 +352,39 @@ export function initSocketServer(httpServer) {
           payload: parsed,
         });
         if (ack) ack({ ok: true, data: { message } });
+      } catch (err) {
+        if (ack) ack({ ok: false, error: err.message });
+      }
+    });
+
+    socket.on('chat:delivered', async (payload = {}, ack) => {
+      try {
+        const ctx = await resolveSessionContext(payload.meetingCode, ack);
+        if (!ctx || !ctx.participant) return;
+        const result = await updateMessageReceipts({
+          meeting: ctx.meeting,
+          participant: ctx.participant,
+          type: 'delivered',
+          messageIds: Array.isArray(payload.messageIds) ? payload.messageIds : [],
+        });
+        if (ack) ack({ ok: true, data: result });
+      } catch (err) {
+        if (ack) ack({ ok: false, error: err.message });
+      }
+    });
+
+    socket.on('chat:mark_read', async (payload = {}, ack) => {
+      try {
+        const ctx = await resolveSessionContext(payload.meetingCode, ack);
+        if (!ctx || !ctx.participant) return;
+        const result = await updateMessageReceipts({
+          meeting: ctx.meeting,
+          participant: ctx.participant,
+          type: 'read',
+          messageIds: Array.isArray(payload.messageIds) ? payload.messageIds : [],
+          upToSeq: payload.upToSeq ?? null,
+        });
+        if (ack) ack({ ok: true, data: result });
       } catch (err) {
         if (ack) ack({ ok: false, error: err.message });
       }

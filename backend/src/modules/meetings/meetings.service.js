@@ -108,7 +108,9 @@ export function serializeMeetingFull(meeting) {
     type: meeting.type,
     status: meeting.status,
     hostId: meeting.hostId,
+    originalHostId: meeting.originalHostId || meeting.hostId,
     coHostIds: meeting.coHostIds,
+    spotlightIdentity: meeting.spotlightIdentity || '',
     livekitRoomName: meeting.livekitRoomName,
     hasPasscode: meeting.hasPasscode,
     accessPolicy: meeting.accessPolicy,
@@ -726,6 +728,7 @@ export async function endMeetingForAll(meeting, actorParticipant, actorUser) {
 export async function updateMeetingControls(meeting, actorIdentity, actorName, updates) {
   if (updates.title !== undefined) meeting.title = updates.title;
   if (updates.isLocked !== undefined) meeting.isLocked = updates.isLocked;
+  if (updates.spotlightIdentity !== undefined) meeting.spotlightIdentity = updates.spotlightIdentity;
   if (updates.waitingRoomEnabled !== undefined) {
     meeting.waitingRoomEnabled = updates.waitingRoomEnabled;
   }

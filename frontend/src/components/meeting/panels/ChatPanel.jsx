@@ -2,6 +2,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useDispatch } from 'react-redux';
 import {
   ArrowDown,
+  Check,
+  CheckCheck,
+  Clock,
   Download,
   FileText,
   Megaphone,
@@ -17,6 +20,7 @@ import { getApiErrorMessage } from '@/api/client';
 import { emitWithAck } from '@/services/socket';
 import {
   addOptimisticMessage,
+  clearUnreadChat,
   markMessageFailed,
   upsertServerMessage,
 } from '@/store/meetingSlice';
@@ -253,6 +257,31 @@ export function ChatPanel({
     if (nearBottom) scrollToLatest();
   }, [messages.length]);
 
+  const markedIdsRef = useRef(new Set());
+  useEffect(() => {
+    const myId = self?.participantIdentity;
+    if (!myId || !meetingCode) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+
+    const unreadIds = messages
+      .filter(
+        (m) =>
+          m._id &&
+          m.senderIdentity !== myId &&
+          !markedIdsRef.current.has(String(m._id)) &&
+          !(m.readBy || []).some((r) => r.participantIdentity === myId)
+      )
+      .map((m) => String(m._id));
+
+    dispatch(clearUnreadChat());
+    if (unreadIds.length === 0) return;
+
+    unreadIds.forEach((id) => markedIdsRef.current.add(id));
+    emitWithAck('chat:mark_read', { meetingCode, messageIds: unreadIds }).catch(() => {
+      chatApi.markRead(meetingCode, { messageIds: unreadIds }).catch(() => {});
+    });
+  }, [messages, meetingCode, self?.participantIdentity, dispatch]);
+
   const handleScroll = () => {
     const el = listRef.current;
     if (!el) return;
@@ -428,10 +457,12 @@ export function ChatPanel({
                   />
                 ))}
 
-                {m.deliveryStatus === 'sending' && (
-                  <div className="mt-1 text-[10px] text-[var(--text-muted)]">Sending...</div>
-                )}
-                {m.deliveryStatus === 'failed' && (
+                {m.deliveryStatus === 'sending' ? (
+                  <div className="mt-1 flex items-center justify-end gap-1 text-[10px] text-[var(--text-muted)]">
+                    <Clock className="h-3 w-3" />
+                    <span>Sending...</span>
+                  </div>
+                ) : m.deliveryStatus === 'failed' ? (
                   <button
                     type="button"
                     onClick={() =>
@@ -448,7 +479,46 @@ export function ChatPanel({
                     <RotateCw className="h-3 w-3" />
                     Failed · Retry
                   </button>
-                )}
+                ) : isMine ? (
+                  (() => {
+                    const readers = (m.readBy || []).filter(
+                      (r) => r.participantIdentity && r.participantIdentity !== self?.participantIdentity
+                    );
+                    const delivered = (m.deliveredTo || []).filter(
+                      (d) => d.participantIdentity && d.participantIdentity !== self?.participantIdentity
+                    );
+                    const readTitle =
+                      readers.length > 0
+                        ? `Read by ${readers.map((r) => r.displayName || r.participantIdentity).join(', ')}`
+                        : delivered.length > 0
+                          ? `Delivered to ${delivered.length}`
+                          : 'Sent';
+                    const readSummary =
+                      readers.length === 1
+                        ? `Read by ${readers[0].displayName || 'recipient'}`
+                        : readers.length > 1
+                          ? `Read by ${readers.length}`
+                          : delivered.length > 0
+                            ? 'Delivered'
+                            : 'Sent';
+
+                    return (
+                      <div
+                        title={readTitle}
+                        className="mt-1 flex items-center justify-end gap-1 text-[10px] text-[var(--text-muted)]"
+                      >
+                        <span>{readSummary}</span>
+                        {readers.length > 0 ? (
+                          <CheckCheck className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+                        ) : delivered.length > 0 ? (
+                          <CheckCheck className="h-3.5 w-3.5" />
+                        ) : (
+                          <Check className="h-3.5 w-3.5" />
+                        )}
+                      </div>
+                    );
+                  })()
+                ) : null}
               </div>
             );
           })

@@ -216,13 +216,46 @@ export function AudioSettingsPopover({ room, audioError = null }) {
           />
         </div>
 
-        <div className="flex items-center justify-between">
-          <span>Noise suppression</span>
-          <Switch
-            disabled={prefs.originalSound || !browserCaps.supportedConstraints.noiseSuppression}
-            checked={!prefs.originalSound && browserCaps.supportedConstraints.noiseSuppression && prefs.noiseSuppression}
-            onCheckedChange={(v) => updateAudio({ noiseSuppression: v })}
-          />
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span>Background noise removal</span>
+            {prefs.originalSound && (
+              <span className="text-[10px] text-[var(--text-muted)]">Off in original sound</span>
+            )}
+          </div>
+          <div className="grid grid-cols-3 gap-1">
+            {[
+              ['off', 'Off'],
+              ['standard', 'Standard'],
+              ['strong', 'Strong'],
+            ].map(([lvl, lbl]) => {
+              const currentLvl =
+                prefs.originalSound
+                  ? 'off'
+                  : prefs.noiseSuppressionLevel || (prefs.noiseSuppression === false ? 'off' : 'standard');
+              const active = currentLvl === lvl;
+              return (
+                <button
+                  key={lvl}
+                  type="button"
+                  disabled={prefs.originalSound}
+                  onClick={() =>
+                    updateAudio({
+                      noiseSuppressionLevel: lvl,
+                      noiseSuppression: lvl !== 'off',
+                    })
+                  }
+                  className={`rounded-lg border py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-45 ${
+                    active
+                      ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                      : 'border-[var(--border-subtle)] hover:bg-[var(--bg-surface-subtle)]'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <div className="flex items-center justify-between">

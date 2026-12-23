@@ -3,6 +3,14 @@ import { env } from '../config/env.js';
 import { SystemSetting } from '../database/models/index.js';
 
 const AUTH_SETTING_KEY = 'auth';
+const AUTH_SETTINGS_CACHE_TTL_MS = 60_000;
+let cachedAuthSettings = null;
+let cachedAuthSettingsAt = 0;
+
+export function invalidateAuthSettingsCache() {
+  cachedAuthSettings = null;
+  cachedAuthSettingsAt = 0;
+}
 
 export async function getAuthSettings() {
   const defaults = {
@@ -17,10 +25,14 @@ export async function getAuthSettings() {
   };
 
   if (mongoose.connection.readyState !== 1) return defaults;
-  const doc = await SystemSetting.findOne({ key: AUTH_SETTING_KEY });
+  if (cachedAuthSettings && Date.now() - cachedAuthSettingsAt < AUTH_SETTINGS_CACHE_TTL_MS) {
+    return cachedAuthSettings;
+  }
+
+  const doc = await SystemSetting.findOne({ key: AUTH_SETTING_KEY }).lean();
   const stored = doc?.value || {};
   const googleClientId = String(stored.googleClientId || defaults.googleClientId || '').trim();
-  return {
+  const resolved = {
     ...defaults,
     ...stored,
     googleClientId,
@@ -29,6 +41,10 @@ export async function getAuthSettings() {
         ? stored.googleSignInEnabled
         : Boolean(googleClientId),
   };
+
+  cachedAuthSettings = resolved;
+  cachedAuthSettingsAt = Date.now();
+  return resolved;
 }
 
 export async function updateAuthSettings(patch = {}, actorUserId = null) {
@@ -60,5 +76,6 @@ export async function updateAuthSettings(patch = {}, actorUserId = null) {
     { $set: { value: next, updatedBy: actorUserId } },
     { upsert: true, new: true }
   );
+  invalidateAuthSettingsCache();
   return next;
 }

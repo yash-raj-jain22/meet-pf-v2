@@ -114,6 +114,10 @@ const meetingSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    spotlightIdentity: {
+      type: String,
+      default: '',
+    },
     publicLinkDisabled: {
       type: Boolean,
       default: false,

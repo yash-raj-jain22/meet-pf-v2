@@ -1,5 +1,14 @@
 import mongoose from 'mongoose';
 
+const receiptEntrySchema = new mongoose.Schema(
+  {
+    participantIdentity: { type: String, required: true },
+    displayName: { type: String, default: '' },
+    at: { type: Date, default: Date.now },
+  },
+  { _id: false }
+);
+
 const attachmentSchema = new mongoose.Schema(
   {
     fileId: { type: mongoose.Schema.Types.ObjectId, ref: 'UploadedFile' },
@@ -62,6 +71,14 @@ const chatMessageSchema = new mongoose.Schema(
     },
     attachments: {
       type: [attachmentSchema],
+      default: [],
+    },
+    deliveredTo: {
+      type: [receiptEntrySchema],
+      default: [],
+    },
+    readBy: {
+      type: [receiptEntrySchema],
       default: [],
     },
     deletedAt: {

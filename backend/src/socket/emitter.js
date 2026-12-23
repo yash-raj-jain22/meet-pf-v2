@@ -61,3 +61,24 @@ export function emitToUser(userId, event, payload) {
   if (!ioInstance || !userId) return;
   ioInstance.to(userChannel(userId)).emit(event, payload);
 }
+
+export async function syncModeratorChannelMembership(
+  meetingCode,
+  { addIdentity = '', removeIdentity = '' } = {}
+) {
+  if (!ioInstance || !meetingCode) return;
+  try {
+    const sockets = await ioInstance.in(meetingRoomChannel(meetingCode)).fetchSockets();
+    const modRoom = moderatorChannel(meetingCode);
+    for (const sock of sockets) {
+      const id = sock?.data?.participantIdentity;
+      if (addIdentity && id === addIdentity) {
+        sock.join(modRoom);
+      } else if (removeIdentity && id === removeIdentity) {
+        sock.leave(modRoom);
+      }
+    }
+  } catch {
+    // Non-fatal in single/disconnected adapter contexts
+  }
+}

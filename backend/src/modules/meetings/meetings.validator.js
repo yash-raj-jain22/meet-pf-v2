@@ -27,6 +27,7 @@ export const joinMeetingSchema = z.object({
 export const updateControlsSchema = z.object({
   title: z.string().trim().min(1).max(140).optional(),
   isLocked: z.boolean().optional(),
+  spotlightIdentity: z.string().trim().max(120).optional(),
   waitingRoomEnabled: z.boolean().optional(),
   joinBeforeHost: z.boolean().optional(),
   accessPolicy: z.enum(Object.values(ACCESS_POLICY)).optional(),

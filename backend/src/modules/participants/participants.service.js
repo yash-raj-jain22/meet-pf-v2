@@ -1,5 +1,10 @@
-import { PARTICIPANT_ROLE, PARTICIPANT_STATUS } from '../../constants/index.js';
-import { MeetingParticipant } from '../../database/models/index.js';
+import {
+  PARTICIPANT_ROLE,
+  PARTICIPANT_STATUS,
+  SCREEN_SHARE_POLICY,
+} from '../../constants/index.js';
+import { Meeting, MeetingParticipant } from '../../database/models/index.js';
+import { serializeMeetingFull } from '../meetings/meetings.service.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { logMeetingAudit } from '../../services/auditService.js';
 import {
@@ -12,6 +17,7 @@ import {
   emitToMeeting,
   emitToModerators,
   emitToParticipant,
+  syncModeratorChannelMembership,
 } from '../../socket/emitter.js';
 
 export async function listParticipants(meetingId, isModerator) {
@@ -282,8 +288,8 @@ export async function updateParticipantRole(meeting, actor, targetIdentity, role
 }
 
 export async function transferHost(meeting, actor, targetIdentity) {
-  if (String(meeting.hostId) !== String(actor.userId || '')) {
-    throw ApiError.forbidden('Only the current host can transfer host ownership');
+  if (!actor.userId || String(meeting.hostId) !== String(actor.userId)) {
+    throw ApiError.forbidden('Only the current host can transfer host ownership', 'PRIMARY_HOST_ONLY');
   }
 
   const target = await MeetingParticipant.findOne({
@@ -294,39 +300,107 @@ export async function transferHost(meeting, actor, targetIdentity) {
   if (!target || !target.userId) {
     throw ApiError.badRequest('Host can only be transferred to an admitted signed-in participant');
   }
+  if (String(target.userId) === String(meeting.hostId)) {
+    throw ApiError.badRequest('Selected participant is already the current host');
+  }
 
-  const oldHost = await MeetingParticipant.findOne({
+  const previousHostId = meeting.hostId;
+  const previousHost = await MeetingParticipant.findOne({
     meetingId: meeting._id,
-    userId: meeting.hostId,
+    userId: previousHostId,
   });
 
-  meeting.hostId = target.userId;
-  meeting.coHostIds = meeting.coHostIds.filter((id) => String(id) !== String(target.userId));
+  // Atomic CAS prevents concurrent host transfers from creating inconsistent ownership
+  const updatedMeeting = await Meeting.findOneAndUpdate(
+    { _id: meeting._id, hostId: previousHostId },
+    {
+      $set: {
+        originalHostId: meeting.originalHostId || previousHostId,
+        hostId: target.userId,
+        hostDisconnectedAt: null,
+        hostReconnectGraceUntil: null,
+      },
+      $pull: { coHostIds: target.userId },
+    },
+    { new: true }
+  );
+
+  if (!updatedMeeting) {
+    throw ApiError.conflict('Host ownership changed concurrently. Refresh and try again.');
+  }
+
   target.role = PARTICIPANT_ROLE.HOST;
   target.canSpeak = true;
   target.canShareVideo = true;
   target.canShareScreen = true;
+  target.canChat = true;
+  target.presenceVersion = (target.presenceVersion || 0) + 1;
+  await target.save();
 
-  if (oldHost) {
-    oldHost.role = PARTICIPANT_ROLE.PARTICIPANT;
-    await oldHost.save();
+  if (previousHost && String(previousHost._id) !== String(target._id)) {
+    previousHost.role = PARTICIPANT_ROLE.PARTICIPANT;
+    previousHost.canSpeak =
+      Boolean(updatedMeeting.audioPolicy?.allowSelfUnmute) ||
+      (updatedMeeting.audioPolicy?.allowedSpeakerIdentities || []).includes(
+        previousHost.participantIdentity
+      );
+    previousHost.canShareVideo = Boolean(updatedMeeting.videoPolicy?.allowVideo);
+    previousHost.canShareScreen =
+      updatedMeeting.screenSharePolicy?.mode === SCREEN_SHARE_POLICY.EVERYONE ||
+      (updatedMeeting.screenSharePolicy?.mode === SCREEN_SHARE_POLICY.SELECTED &&
+        (updatedMeeting.screenSharePolicy?.allowedSharerIdentities || []).includes(
+          previousHost.participantIdentity
+        ));
+    previousHost.presenceVersion = (previousHost.presenceVersion || 0) + 1;
+    await previousHost.save();
+
+    await syncLiveKitParticipantPermissions({
+      roomName: updatedMeeting.livekitRoomName,
+      identity: previousHost.participantIdentity,
+      canSpeak: previousHost.canSpeak,
+      canShareVideo: previousHost.canShareVideo,
+      canShareScreen: previousHost.canShareScreen,
+      role: previousHost.role,
+    });
   }
-  await Promise.all([meeting.save(), target.save()]);
 
-  emitToMeeting(meeting.meetingCode, 'meeting:host_transferred', {
+  await syncLiveKitParticipantPermissions({
+    roomName: updatedMeeting.livekitRoomName,
+    identity: target.participantIdentity,
+    canSpeak: true,
+    canShareVideo: true,
+    canShareScreen: true,
+    role: PARTICIPANT_ROLE.HOST,
+  });
+
+  await syncModeratorChannelMembership(updatedMeeting.meetingCode, {
+    addIdentity: target.participantIdentity,
+    removeIdentity: previousHost?.participantIdentity || '',
+  });
+
+  const admitted = await MeetingParticipant.find({
+    meetingId: updatedMeeting._id,
+    status: PARTICIPANT_STATUS.ADMITTED,
+  }).sort({ joinedAt: 1 });
+
+  emitToMeeting(updatedMeeting.meetingCode, 'meeting:host_transferred', {
     newHostIdentity: targetIdentity,
-    participants: await MeetingParticipant.find({
-      meetingId: meeting._id,
-      status: PARTICIPANT_STATUS.ADMITTED,
-    }),
+    previousHostIdentity: previousHost?.participantIdentity || actor.identity,
+    meeting: serializeMeetingFull(updatedMeeting),
+    participants: admitted,
   });
 
   await logMeetingAudit({
-    meetingId: meeting._id,
+    meetingId: updatedMeeting._id,
     actorIdentity: actor.identity,
     actorName: actor.name,
     action: 'meeting.host_transferred',
     targetIdentity,
+    metadata: {
+      previousHostId: String(previousHostId),
+      newHostId: String(target.userId),
+      originalHostId: String(updatedMeeting.originalHostId),
+    },
   });
 
   return target;
