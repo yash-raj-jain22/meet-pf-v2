@@ -584,61 +584,9 @@ export async function sweepDueEmailAutomations() {
     if (!rule.enabled) continue;
 
     if (rule.trigger === 'meeting_reminder') {
-      const now = Date.now();
-      const targetStart = new Date(now + rule.offsetMinutes * 60 * 1000);
-      const windowEnd = new Date(targetStart.getTime() + 5 * 60 * 1000);
-      const meetings = await ScheduledMeeting.find({
-        status: 'upcoming',
-        startTime: { $gte: new Date(now), $lte: windowEnd },
-      }).limit(20);
-
-      for (const sm of meetings) {
-        const host = await User.findById(sm.hostId).select('name email preferences.notifications');
-        if (!host) continue;
-        const emails = [...new Set([host.email, ...(sm.invitees || []).map((i) => i.email)])].filter(Boolean);
-        for (const to of emails) {
-          const idem = `auto:${rule.key}:${sm._id}:${sm.startTime.getTime()}:${to.toLowerCase()}`;
-          try {
-            const rendered = await renderTemplateByKey(rule.templateKey, {
-              userName: to === host.email ? host.name : to.split('@')[0],
-              hostName: host.name,
-              meetingTitle: sm.title,
-              meetingCode: sm.meetingCode,
-              meetingDate: sm.startTime.toDateString(),
-              meetingTime: sm.startTime.toLocaleTimeString('en-US', {
-                timeZone: sm.timezone || 'UTC',
-                hour: '2-digit',
-                minute: '2-digit',
-              }),
-              meetingUrl: `${env.frontendUrl}/join/${sm.meetingCode}`,
-            });
-            const r = await sendEmail({
-              to,
-              subject: rendered.subject,
-              html: rendered.html,
-              text: rendered.text,
-              category: 'meeting_reminder',
-              priority: 'normal',
-              templateKey: rule.templateKey,
-              idempotencyKey: idem,
-            });
-            if (!r?.skipped && !r?.duplicate) triggeredCount += 1;
-          } catch {
-            // recorded in EmailLog by sendEmail
-          }
-        }
-        await createNotification({
-          userId: host._id,
-          type: 'meeting_reminder',
-          title: `Upcoming meeting: ${sm.title}`,
-          body: `Scheduled at ${sm.startTime.toISOString()}`,
-          link: `/join/${sm.meetingCode}`,
-          dedupeKey: `notif:${rule.key}:${sm._id}:${sm.startTime.getTime()}`,
-        }).catch(() => {});
-      }
-      rule.lastRunAt = new Date();
-      rule.totalSent += triggeredCount;
-      await rule.save();
+      // Handled per-user, per-meeting, and per-channel by reminderService.processDueReminders()
+      // to respect user timings, admin global channel locks, and reschedule cancellations without duplicates.
+      continue;
     } else if (rule.trigger === 'post_meeting_followup') {
       const lookbackMs = (rule.offsetMinutes || 10) * 60_000;
       const since = new Date(Date.now() - lookbackMs - 30 * 60_000);

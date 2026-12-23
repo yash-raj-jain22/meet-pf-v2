@@ -1,8 +1,19 @@
 import { env } from '../../config/env.js';
 import {
   AdminAuditLog,
+  MeetingReminder,
   NewsletterSubscriber,
+  ScheduledMeeting,
 } from '../../database/models/index.js';
+import {
+  getRawReminderConfig,
+  updateAdminReminderSettings,
+} from '../../services/reminderConfigService.js';
+import {
+  getAdminReminderMonitoring,
+  processDueReminders,
+  syncMeetingReminders,
+} from '../../services/reminderService.js';
 import { getApplicationAnalytics } from '../../services/adminAnalyticsService.js';
 import {
   getAiMonitoringStats,
@@ -729,4 +740,122 @@ export const saveRateLimitAdmin = asyncHandler(async (req, res) => {
     req.ip
   );
   res.json({ ok: true, data: { rules } });
+});
+
+// ── REMINDER SETTINGS & MONITORING ──────────────────────────────────
+export const getReminderSettingsAdmin = asyncHandler(async (_req, res) => {
+  const [settings, monitoring] = await Promise.all([
+    getRawReminderConfig(),
+    getAdminReminderMonitoring({ limit: 15 }),
+  ]);
+  res.json({ ok: true, data: { settings, counts: monitoring.counts } });
+});
+
+export const saveReminderSettingsAdmin = asyncHandler(async (req, res) => {
+  const settings = await updateAdminReminderSettings(req.body, req.user._id);
+  await audit(
+    req.user,
+    'admin.reminders.config_updated',
+    'system',
+    'reminders',
+    'Global Reminder Policy',
+    {
+      enabled: settings.enabled,
+      channels: settings.channels,
+      availableTimings: settings.availableTimings,
+      defaultTimings: settings.defaultTimings,
+    },
+    req.ip
+  );
+
+  // Immediately enforce disabled system/channels across pending reminders without overwriting user prefs
+  if (!settings.enabled) {
+    await MeetingReminder.updateMany(
+      { status: 'pending' },
+      { $set: { status: 'cancelled', cancelledAt: new Date(), cancelReason: 'disabled_by_admin' } }
+    );
+  } else {
+    const disabledChannels = ['email', 'in_app', 'browser'].filter((ch) => {
+      if (ch === 'email') return !settings.channels.email;
+      if (ch === 'in_app') return !settings.channels.inApp;
+      return !settings.channels.browser;
+    });
+    if (disabledChannels.length) {
+      await MeetingReminder.updateMany(
+        { status: 'pending', channel: { $in: disabledChannels } },
+        { $set: { status: 'cancelled', cancelledAt: new Date(), cancelReason: 'channel_disabled_by_admin' } }
+      );
+    }
+    const upcoming = await ScheduledMeeting.find({
+      status: 'upcoming',
+      endTime: { $gte: new Date() },
+    }).limit(50);
+    for (const sm of upcoming) {
+      await syncMeetingReminders(sm, { cancelReason: 'admin_policy_updated' }).catch(() => {});
+    }
+  }
+
+  const monitoring = await getAdminReminderMonitoring({ limit: 15 });
+  res.json({ ok: true, data: { settings, counts: monitoring.counts } });
+});
+
+export const getReminderMonitoringAdmin = asyncHandler(async (req, res) => {
+  const data = await getAdminReminderMonitoring({
+    status: req.query.status || '',
+    channel: req.query.channel || '',
+    meetingCode: req.query.meetingCode || '',
+    dateFrom: req.query.dateFrom || '',
+    dateTo: req.query.dateTo || '',
+    limit: req.query.limit || 40,
+  });
+  res.json({ ok: true, data });
+});
+
+export const processDueRemindersAdmin = asyncHandler(async (req, res) => {
+  const run = await processDueReminders();
+  await audit(
+    req.user,
+    'admin.reminders.manual_sweep',
+    'system',
+    'reminders',
+    'Manual Reminder Sweep',
+    { processed: run.processed },
+    req.ip
+  );
+  res.json({ ok: true, data: run });
+});
+
+export const retryReminderAdmin = asyncHandler(async (req, res) => {
+  const rem = await MeetingReminder.findById(req.params.id);
+  if (!rem) throw ApiError.notFound('Reminder not found');
+  if (rem.meetingEndTime && new Date(rem.meetingEndTime) <= new Date()) {
+    throw ApiError.badRequest('Cannot retry reminder for an already ended meeting');
+  }
+  rem.status = 'pending';
+  rem.attemptCount = 0;
+  rem.nextRetryAt = null;
+  rem.leaseExpiresAt = null;
+  rem.lastError = '';
+  rem.cancelledAt = null;
+  rem.cancelReason = '';
+  await rem.save();
+  res.json({ ok: true, data: { reminder: rem } });
+});
+
+export const cancelReminderAdmin = asyncHandler(async (req, res) => {
+  const rem = await MeetingReminder.findOneAndUpdate(
+    { _id: req.params.id, status: { $in: ['pending', 'processing'] } },
+    {
+      $set: {
+        status: 'cancelled',
+        cancelledAt: new Date(),
+        cancelReason: 'cancelled_by_admin',
+        leaseExpiresAt: null,
+        nextRetryAt: null,
+      },
+    },
+    { new: true }
+  );
+  if (!rem) throw ApiError.notFound('Pending reminder not found');
+  res.json({ ok: true, data: { reminder: rem } });
 });

@@ -96,7 +96,23 @@ const scheduledMeetingSchema = new mongoose.Schema(
       type: Number,
       default: 15,
       min: 0,
-      max: 1440,
+      max: 10080,
+    },
+    reminderConfig: {
+      mode: {
+        type: String,
+        enum: ['default', 'custom', 'disabled'],
+        default: 'default',
+      },
+      timings: {
+        type: [Number],
+        default: [],
+      },
+      channels: {
+        email: { type: Boolean, default: true },
+        inApp: { type: Boolean, default: true },
+        browser: { type: Boolean, default: true },
+      },
     },
     status: {
       type: String,

@@ -117,6 +117,14 @@ router.post('/ai/test', ...requirePermission('configure_ai'), extCtrl.testAiAdmi
 router.get('/rate-limits', ...requireAnyPermission(['manage_rate_limits', 'view_audit_logs']), extCtrl.getRateLimitsAdmin);
 router.patch('/rate-limits/:category', ...requirePermission('manage_rate_limits'), extCtrl.saveRateLimitAdmin);
 
+// Meeting Reminders (Global Policy & Monitoring)
+router.get('/reminders/settings', ...requireAnyPermission(['manage_app_settings', 'manage_email_config', 'view_overview']), extCtrl.getReminderSettingsAdmin);
+router.patch('/reminders/settings', ...requireAnyPermission(['manage_app_settings', 'manage_email_config']), extCtrl.saveReminderSettingsAdmin);
+router.get('/reminders/monitoring', ...requireAnyPermission(['manage_app_settings', 'manage_email_config', 'view_overview']), extCtrl.getReminderMonitoringAdmin);
+router.post('/reminders/process-due', ...requireAnyPermission(['manage_app_settings', 'manage_email_config']), extCtrl.processDueRemindersAdmin);
+router.post('/reminders/:id/retry', ...requireAnyPermission(['manage_app_settings', 'manage_email_config']), extCtrl.retryReminderAdmin);
+router.post('/reminders/:id/cancel', ...requireAnyPermission(['manage_app_settings', 'manage_email_config']), extCtrl.cancelReminderAdmin);
+
 // Legal Management
 router.get('/legal/overview', ...requireAnyPermission(['manage_legal', 'manage_app_settings']), ctrl.legalOverview);
 router.patch('/legal/settings', ...requirePermission('manage_legal'), validate(legalSettingsSchema), ctrl.updateLegalSettings);

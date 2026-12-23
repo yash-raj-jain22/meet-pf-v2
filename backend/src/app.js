@@ -8,6 +8,7 @@ import { apiRateLimiter } from './middleware/rateLimit.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { maintenanceModeGuard } from './services/owner/securityService.js';
 import { processBrevoWebhookEvents } from './services/emailService.js';
+import { cleanupOldReminders, processDueReminders } from './services/reminderService.js';
 import authRoutes from './modules/auth/auth.routes.js';
 import usersRoutes from './modules/users/users.routes.js';
 import meetingsRoutes from './modules/meetings/meetings.routes.js';
@@ -113,6 +114,30 @@ export function createApp() {
       return res.json({ ok: true, data: result });
     } catch (err) {
       return res.status(400).json({ ok: false, message: err?.message || 'Webhook error' });
+    }
+  });
+
+  // External HTTP cron trigger (wakes Render Free web service & runs due reminders safely via atomic claim locks)
+  app.post('/api/v1/webhooks/cron/reminders', async (req, res) => {
+    if (!env.cronSecret) {
+      return res.status(503).json({
+        ok: false,
+        code: 'CRON_SECRET_NOT_CONFIGURED',
+        message: 'CRON_SECRET must be configured on the server to use the HTTP cron trigger.',
+      });
+    }
+    const provided = req.headers['x-cron-secret'] || req.query?.token || '';
+    if (provided !== env.cronSecret) {
+      return res.status(401).json({ ok: false, message: 'Invalid cron secret' });
+    }
+    try {
+      const [sweep, cleanup] = await Promise.all([
+        processDueReminders(),
+        cleanupOldReminders(),
+      ]);
+      return res.json({ ok: true, data: { ...sweep, deletedExpired: cleanup.deletedCount } });
+    } catch (err) {
+      return res.status(500).json({ ok: false, message: err?.message || 'Reminder sweep failed' });
     }
   });
 

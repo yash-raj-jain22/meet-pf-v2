@@ -66,22 +66,77 @@ export function AppHeader() {
       return;
     }
     const s = connectUserSocket();
+    const seenPushIds = new Set();
+    const showBrowserNotification = ({ dedupeId, title, body, link }) => {
+      const enabled = Boolean(
+        user?.preferences?.notifications?.browserNotifications ||
+          user?.preferences?.notifications?.desktopNotifications
+      );
+      if (!enabled || typeof Notification === 'undefined' || Notification.permission !== 'granted') {
+        return;
+      }
+      if (dedupeId) {
+        if (seenPushIds.has(dedupeId)) return;
+        seenPushIds.add(dedupeId);
+        try {
+          const storeKey = `meridian_bpush_${dedupeId}`;
+          if (sessionStorage.getItem(storeKey)) return;
+          sessionStorage.setItem(storeKey, '1');
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        const n = new Notification(title || 'Meridian Reminder', {
+          body: body || '',
+          tag: dedupeId || undefined,
+        });
+        n.onclick = () => {
+          window.focus?.();
+          n.close?.();
+          if (link) navigate(link);
+        };
+      } catch {
+        // ignore unsupported browser Notification errors
+      }
+    };
+
     const onNotification = ({ notification }) => {
       if (!notification) return;
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      queryClient.invalidateQueries({ queryKey: ['scheduled-upcoming'] });
       toast(notification.title, { description: notification.body });
+      if (notification.type === 'meeting_reminder') {
+        showBrowserNotification({
+          dedupeId: notification.dedupeKey || notification._id,
+          title: notification.title,
+          body: notification.body,
+          link: notification.link,
+        });
+      }
+    };
+    const onBrowserPush = (payload) => {
+      if (!payload) return;
+      showBrowserNotification({
+        dedupeId: payload.reminderId,
+        title: payload.title,
+        body: payload.body,
+        link: payload.link,
+      });
     };
     const onDriveUpdated = () => {
       queryClient.invalidateQueries({ queryKey: ['google-drive-status'] });
       queryClient.invalidateQueries({ queryKey: ['google-drive-folders'] });
     };
     s.on('notification:new', onNotification);
+    s.on('reminder:browser_push', onBrowserPush);
     s.on('integrations:google_drive_updated', onDriveUpdated);
     return () => {
       s.off('notification:new', onNotification);
+      s.off('reminder:browser_push', onBrowserPush);
       s.off('integrations:google_drive_updated', onDriveUpdated);
     };
-  }, [user, queryClient]);
+  }, [user, queryClient, navigate]);
 
   const handleLogout = async () => {
     disconnectUserSocket();

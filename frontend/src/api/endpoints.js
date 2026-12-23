@@ -32,6 +32,7 @@ export const usersApi = {
   saveAvatar: (payload) => api.patch('/users/avatar', payload).then((r) => r.data.data),
   removeAvatar: () => api.delete('/users/avatar').then((r) => r.data.data),
   updatePreferences: (payload) => api.patch('/users/preferences', payload).then((r) => r.data.data),
+  reminderPolicy: () => api.get('/users/reminder-policy').then((r) => r.data.data),
   notifications: (params = {}) =>
     api.get('/users/notifications', { params }).then((r) => r.data.data),
   markNotificationRead: (id) =>
@@ -392,6 +393,17 @@ export const adminApi = {
   emailAutomations: () => api.get('/admin/email/automations').then((r) => r.data.data),
   updateEmailAutomation: (key, payload) =>
     api.patch(`/admin/email/automations/${encodeURIComponent(key)}`, payload).then((r) => r.data.data),
+  reminderSettings: () => api.get('/admin/reminders/settings').then((r) => r.data.data),
+  saveReminderSettings: (payload) =>
+    api.patch('/admin/reminders/settings', payload).then((r) => r.data.data),
+  reminderMonitoring: (params = {}) =>
+    api.get('/admin/reminders/monitoring', { params }).then((r) => r.data.data),
+  processDueReminders: () =>
+    api.post('/admin/reminders/process-due').then((r) => r.data.data),
+  retryReminder: (id) =>
+    api.post(`/admin/reminders/${encodeURIComponent(id)}/retry`).then((r) => r.data.data),
+  cancelReminder: (id) =>
+    api.post(`/admin/reminders/${encodeURIComponent(id)}/cancel`).then((r) => r.data.data),
   estimateCampaign: (payload) =>
     api.post('/admin/email/campaigns/estimate', payload).then((r) => r.data.data),
   createCampaign: (payload) =>

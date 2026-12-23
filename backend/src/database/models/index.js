@@ -4,6 +4,7 @@ export { Meeting } from './Meeting.js';
 export { MeetingParticipant } from './MeetingParticipant.js';
 export { MeetingInvitation } from './MeetingInvitation.js';
 export { ScheduledMeeting } from './ScheduledMeeting.js';
+export { MeetingReminder } from './MeetingReminder.js';
 export { ChatMessage } from './ChatMessage.js';
 export { Poll } from './Poll.js';
 export { PollResponse } from './PollResponse.js';

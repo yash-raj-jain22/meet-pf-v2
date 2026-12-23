@@ -27,6 +27,7 @@ import {
 import { toast } from 'sonner';
 import { meetingsApi, recordingsApi, schedulingApi, templatesApi, usersApi } from '@/api/endpoints';
 import { getApiErrorMessage } from '@/api/client';
+import { formatDateTimeInZone, getDetectedTimeZone } from '@/lib/timezone';
 import { AppHeader } from '@/components/layout/AppHeader';
 import { DashboardNewsletterBanner } from '@/components/dashboard/DashboardNewsletterBanner';
 import { LegalFooter } from '@/components/legal/LegalFooter';
@@ -422,15 +423,23 @@ export function DashboardPage() {
                           </div>
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-secondary)]">
                             <span>
-                              {new Date(m.startTime).toLocaleString([], {
-                                month: 'short',
-                                day: 'numeric',
-                                hour: 'numeric',
-                                minute: '2-digit',
-                              })}
+                              {formatDateTimeInZone(
+                                m.startTime,
+                                user?.preferences?.notifications?.timezone &&
+                                  user.preferences.notifications.timezone !== 'UTC'
+                                  ? user.preferences.notifications.timezone
+                                  : getDetectedTimeZone(),
+                                { dateStyle: 'medium', timeStyle: 'short' }
+                              )}
                             </span>
                             <span>·</span>
                             <span>{m.durationMinutes} min</span>
+                            <span>·</span>
+                            <span>
+                              {m.reminderConfig?.mode === 'disabled' || m.reminderMinutesBefore === 0
+                                ? 'Reminders off'
+                                : 'Reminders on'}
+                            </span>
                             {m.hostId?.name && (
                               <>
                                 <span>·</span>

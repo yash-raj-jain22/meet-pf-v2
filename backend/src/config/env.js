@@ -116,6 +116,7 @@ export const env = {
     runEmbedded: process.env.RUN_EMBEDDED_WORKER !== 'false',
     pollIntervalMs: Math.max(1000, Number(process.env.WORKER_POLL_INTERVAL_MS || 5000)),
   },
+  cronSecret: (process.env.CRON_SECRET || '').trim(),
 };
 
 export function isLiveKitConfigured() {

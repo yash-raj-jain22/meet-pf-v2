@@ -34,6 +34,9 @@ import {
 import { createNotification } from '../services/notificationService.js';
 import { sweepStalePresence } from '../services/presenceService.js';
 import { getEmailQueueConfig } from '../services/email/emailConfigService.js';
+import { getRawReminderConfig } from '../services/reminderConfigService.js';
+import { cleanupOldReminders, processDueReminders } from '../services/reminderService.js';
+import { formatDateTimeInZone } from '../utils/timezone.js';
 import {
   executeCampaignBatchJob,
   executeCampaignJob,
@@ -68,6 +71,10 @@ async function executeJob(job) {
     }
 
     case JOB_TYPE.MEETING_REMINDER: {
+      const adminCfg = await getRawReminderConfig();
+      if (!adminCfg.enabled) {
+        return { skipped: true, reason: 'ADMIN_REMINDERS_DISABLED' };
+      }
       const scheduled = await ScheduledMeeting.findById(job.payload.scheduledMeetingId);
       if (!scheduled || scheduled.status !== 'upcoming') {
         return { skipped: true, reason: 'SCHEDULE_INACTIVE' };
@@ -93,9 +100,11 @@ async function executeJob(job) {
 
       for (const recipient of recipients) {
         const prefs = recipient.user?.preferences?.notifications;
+        const tz = prefs?.timezone && prefs.timezone !== 'UTC' ? prefs.timezone : scheduled.timezone || 'UTC';
         const allowEmail =
-          prefs === undefined ||
-          (prefs.emailEnabled !== false && prefs.meetingRemindersEnabled !== false);
+          adminCfg.channels?.email !== false &&
+          (prefs === undefined ||
+            (prefs.emailEnabled !== false && prefs.meetingRemindersEnabled !== false));
         if (allowEmail) {
           const msg = buildMeetingReminderEmail({
             title: scheduled.title,
@@ -103,23 +112,32 @@ async function executeJob(job) {
             meetingCode: scheduled.meetingCode,
             startTime: scheduled.startTime,
             durationMinutes: scheduled.durationMinutes,
-            timezone: scheduled.timezone,
+            timezone: tz,
             joinUrl,
             description: scheduled.description,
+            minutesBefore: scheduled.reminderMinutesBefore || 15,
           });
-          await sendEmail({ to: recipient.email, ...msg });
+          await sendEmail({
+            to: recipient.email,
+            category: 'meeting_reminder',
+            idempotencyKey: `legacy-rem:${scheduled._id}:${scheduled.startTime.getTime()}:${recipient.email.toLowerCase()}`,
+            ...msg,
+          });
           sentCount += 1;
         }
 
         if (
+          adminCfg.channels?.inApp !== false &&
           recipient.user &&
-          recipient.user.preferences?.notifications?.meetingRemindersEnabled !== false
+          recipient.user.preferences?.notifications?.meetingRemindersEnabled !== false &&
+          recipient.user.preferences?.notifications?.inAppEnabled !== false
         ) {
+          const formatted = formatDateTimeInZone(scheduled.startTime, tz);
           await createNotification({
             userId: recipient.user._id,
             type: 'meeting_reminder',
             title: `Upcoming meeting: ${scheduled.title}`,
-            body: `Starts soon at ${scheduled.startTime.toISOString()}`,
+            body: `Starts soon at ${formatted} (${tz})`,
             link: `/join/${scheduled.meetingCode}`,
             dedupeKey: `${reminderKey}:${recipient.user._id}`,
           }).catch(() => {});
@@ -491,6 +509,8 @@ export function startEmbeddedWorkerLoop() {
           processed += 1;
         }
         if (active) {
+          await processDueReminders().catch(() => {});
+          await cleanupOldReminders().catch(() => {});
           await sweepStalePresence();
           await sweepDueEmailAutomations().catch(() => {});
           await runRecordingRetentionSweep().catch(() => {});

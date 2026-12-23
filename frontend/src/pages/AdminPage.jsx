@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
   AlertCircle,
+  Bell,
   Calendar,
   CheckCircle2,
   Database,
@@ -51,6 +52,7 @@ import { AdminAuthSection } from '@/components/admin/AdminAuthSection';
 import { AdminEmailSection } from '@/components/admin/AdminEmailSection';
 import { AdminNewsletterSection } from '@/components/admin/AdminNewsletterSection';
 import { AdminRateLimitsSection } from '@/components/admin/AdminRateLimitsSection';
+import { AdminRemindersSection } from '@/components/admin/AdminRemindersSection';
 import { AdminRolesSection } from '@/components/admin/AdminRolesSection';
 import { AdminStoragePolicySection } from '@/components/admin/AdminStoragePolicySection';
 import { AdminSupportSection } from '@/components/admin/AdminSupportSection';
@@ -96,6 +98,12 @@ const ALL_NAV_ITEMS = [
     label: 'Email & Automation',
     icon: IconMail,
     permissions: ['manage_email_config', 'send_email_campaigns'],
+  },
+  {
+    id: 'reminders',
+    label: 'Reminders & Alerts',
+    icon: Bell,
+    permissions: ['manage_app_settings', 'manage_email_config', 'view_overview'],
   },
   {
     id: 'newsletter',
@@ -993,6 +1001,9 @@ export function AdminPage() {
 
           {/* EMAIL INFRASTRUCTURE, TEMPLATES & AUTOMATION */}
           {section === 'email' && <AdminEmailSection />}
+
+          {/* MEETING REMINDERS & DELIVERY MONITORING */}
+          {section === 'reminders' && <AdminRemindersSection />}
 
           {/* AUTHENTICATION & EMAIL OTP SETTINGS */}
           {section === 'auth' && <AdminAuthSection />}

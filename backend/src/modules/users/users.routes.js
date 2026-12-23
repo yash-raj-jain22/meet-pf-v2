@@ -29,6 +29,7 @@ router.patch(
   usersController.saveUploadedAvatar
 );
 router.delete('/avatar', usersController.removeAvatar);
+router.get('/reminder-policy', usersController.getReminderPolicy);
 router.patch('/preferences', validate(updatePreferencesSchema), usersController.updatePreferences);
 router.get('/notifications', usersController.getNotifications);
 router.patch('/notifications/read-all', usersController.markAllNotificationsRead);

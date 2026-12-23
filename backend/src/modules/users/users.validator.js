@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isValidTimeZone } from '../../utils/timezone.js';
 
 export const updateProfileSchema = z.object({
   name: z.string().trim().min(1).max(80).optional(),
@@ -44,7 +45,9 @@ export const updatePreferencesSchema = z.object({
     .object({
       muteOnJoin: z.boolean().optional(),
       cameraOffOnJoin: z.boolean().optional(),
-      defaultLayout: z.enum(['auto', 'gallery', 'speaker']).optional(),
+      defaultLayout: z
+        .enum(['auto', 'gallery', 'speaker', 'focus', 'sidebar', 'presentation', 'spotlight', 'compact'])
+        .optional(),
       captionsEnabled: z.boolean().optional(),
       captionLanguage: z.string().max(20).optional(),
       notificationsSound: z.boolean().optional(),
@@ -65,6 +68,14 @@ export const updatePreferencesSchema = z.object({
       emailEnabled: z.boolean().optional(),
       inAppEnabled: z.boolean().optional(),
       meetingRemindersEnabled: z.boolean().optional(),
+      browserNotifications: z.boolean().optional(),
+      reminderTimings: z.array(z.number().int().min(1).max(10080)).min(1).max(6).optional(),
+      timezone: z
+        .string()
+        .trim()
+        .max(80)
+        .refine((v) => !v || isValidTimeZone(v), 'Invalid IANA timezone identifier')
+        .optional(),
       chatPreviewMode: z.enum(['full', 'sender_only', 'hidden']).optional(),
       muteChatToasts: z.boolean().optional(),
       muteDuringScreenShare: z.boolean().optional(),

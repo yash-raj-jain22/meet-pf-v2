@@ -6,6 +6,7 @@ import { env } from '../../config/env.js';
 import {
   BackgroundJob,
   MeetingInvitation,
+  MeetingReminder,
   ScheduledMeeting,
   User,
 } from '../../database/models/index.js';
@@ -19,22 +20,48 @@ import {
 import { buildMeetingIcs } from '../../services/icsService.js';
 import { enqueueJob } from '../../services/jobQueueService.js';
 import { createNotification } from '../../services/notificationService.js';
+import { syncMeetingReminders } from '../../services/reminderService.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { randomToken, sha256 } from '../../utils/crypto.js';
 import { generateMeetingCode } from '../../utils/meetingCode.js';
+import {
+  formatDateTimeInZone,
+  isValidTimeZone,
+  normalizeTimeZone,
+  zonedWallTimeToUtcDate,
+} from '../../utils/timezone.js';
 
 const inviteeSchema = z.object({
   email: z.string().trim().email().toLowerCase(),
   name: z.string().trim().max(80).optional().default(''),
 });
 
+const reminderConfigSchema = z.object({
+  mode: z.enum(['default', 'custom', 'disabled']).default('default'),
+  timings: z.array(z.number().int().min(1).max(10080)).max(6).optional().default([]),
+  channels: z
+    .object({
+      email: z.boolean().optional().default(true),
+      inApp: z.boolean().optional().default(true),
+      browser: z.boolean().optional().default(true),
+    })
+    .optional(),
+});
+
 const scheduleSchema = z.object({
   title: z.string().trim().min(1).max(140),
   description: z.string().trim().max(2000).optional().default(''),
-  startTime: z.string().datetime(),
+  startTime: z.string().datetime().optional(),
+  localDateTime: z.string().trim().max(40).optional(),
   durationMinutes: z.number().int().min(5).max(1440).default(60),
-  timezone: z.string().trim().min(1).max(80).default('UTC'),
+  timezone: z
+    .string()
+    .trim()
+    .min(1)
+    .max(80)
+    .refine((v) => isValidTimeZone(v), 'Invalid timezone')
+    .default('UTC'),
   recurrence: z
     .object({
       frequency: z.enum(['none', 'daily', 'weekly', 'monthly', 'custom']).default('none'),
@@ -45,7 +72,8 @@ const scheduleSchema = z.object({
     })
     .optional(),
   invitees: z.array(inviteeSchema).max(50).optional().default([]),
-  reminderMinutesBefore: z.number().int().min(0).max(1440).default(15),
+  reminderMinutesBefore: z.number().int().min(0).max(10080).optional(),
+  reminderConfig: reminderConfigSchema.optional(),
   settings: z
     .object({
       passcode: z.string().trim().max(32).optional(),
@@ -115,7 +143,7 @@ async function queueInvitesAndReminders(scheduled, host) {
 
   for (const inv of scheduled.invitees) {
     const rawToken = randomToken(16);
-    const inviteeUser = await User.findOne({ email: inv.email }).select('_id');
+    const inviteeUser = await User.findOne({ email: inv.email }).select('_id preferences.notifications');
 
     await MeetingInvitation.create({
       scheduledMeetingId: scheduled._id,
@@ -126,12 +154,20 @@ async function queueInvitesAndReminders(scheduled, host) {
       expiresAt: new Date(scheduled.endTime.getTime() + 7 * 24 * 60 * 60 * 1000),
     });
 
+    const inviteeTz = normalizeTimeZone(
+      inviteeUser?.preferences?.notifications?.timezone &&
+        inviteeUser.preferences.notifications.timezone !== 'UTC'
+        ? inviteeUser.preferences.notifications.timezone
+        : scheduled.timezone,
+      'UTC'
+    );
+
     if (inviteeUser) {
       await createNotification({
         userId: inviteeUser._id,
         type: 'meeting_invite',
         title: `Invited: ${scheduled.title}`,
-        body: `${host.name} invited you to a meeting on ${new Date(scheduled.startTime).toLocaleString()}`,
+        body: `${host.name} invited you to a meeting on ${formatDateTimeInZone(scheduled.startTime, inviteeTz)} (${inviteeTz})`,
         link: `/join/${scheduled.meetingCode}?invite=${rawToken}`,
       }).catch(() => {});
     }
@@ -142,7 +178,7 @@ async function queueInvitesAndReminders(scheduled, host) {
       meetingCode: scheduled.meetingCode,
       startTime: scheduled.startTime,
       durationMinutes: scheduled.durationMinutes,
-      timezone: scheduled.timezone,
+      timezone: inviteeTz,
       joinUrl: `${joinUrl}?invite=${rawToken}`,
       description: scheduled.description,
     });
@@ -164,19 +200,98 @@ async function queueInvitesAndReminders(scheduled, host) {
     }).catch(() => {});
   }
 
-  if (scheduled.reminderMinutesBefore > 0) {
-    const runAt = new Date(
-      scheduled.startTime.getTime() - scheduled.reminderMinutesBefore * 60 * 1000
-    );
-    if (runAt > new Date()) {
-      await enqueueJob({
-        type: JOB_TYPE.MEETING_REMINDER,
-        payload: { scheduledMeetingId: String(scheduled._id) },
-        runAt,
-        idempotencyKey: `reminder:${scheduled._id}:${scheduled.startTime.getTime()}`,
-      }).catch(() => {});
-    }
+  await syncMeetingReminders(scheduled, { cancelReason: 'initial_schedule' });
+}
+
+function resolveIncomingStartTime({ startTime, localDateTime, timezone = 'UTC' }) {
+  if (localDateTime) {
+    return zonedWallTimeToUtcDate(localDateTime, timezone);
   }
+  if (startTime) {
+    const d = new Date(startTime);
+    if (Number.isNaN(d.getTime())) throw ApiError.badRequest('Invalid startTime value');
+    return d;
+  }
+  return null;
+}
+
+function normalizeReminderConfigInput({ reminderConfig, reminderMinutesBefore }) {
+  if (reminderConfig) {
+    const mode = reminderConfig.mode || 'default';
+    const timings =
+      mode === 'custom'
+        ? [...new Set((reminderConfig.timings || []).map((n) => Math.round(Number(n))).filter((n) => n >= 1))].sort(
+            (a, b) => b - a
+          )
+        : [];
+    return {
+      reminderConfig: {
+        mode,
+        timings,
+        channels: {
+          email: reminderConfig.channels?.email !== false,
+          inApp: reminderConfig.channels?.inApp !== false,
+          browser: reminderConfig.channels?.browser !== false,
+        },
+      },
+      reminderMinutesBefore:
+        mode === 'disabled' ? 0 : mode === 'custom' && timings.length > 0 ? timings[0] : 15,
+    };
+  }
+  if (reminderMinutesBefore !== undefined) {
+    if (Number(reminderMinutesBefore) === 0) {
+      return {
+        reminderConfig: { mode: 'disabled', timings: [], channels: { email: true, inApp: true, browser: true } },
+        reminderMinutesBefore: 0,
+      };
+    }
+    return {
+      reminderConfig: {
+        mode: 'custom',
+        timings: [Number(reminderMinutesBefore)],
+        channels: { email: true, inApp: true, browser: true },
+      },
+      reminderMinutesBefore: Number(reminderMinutesBefore),
+    };
+  }
+  return {
+    reminderConfig: { mode: 'default', timings: [], channels: { email: true, inApp: true, browser: true } },
+    reminderMinutesBefore: 15,
+  };
+}
+
+async function attachUserRemindersToMeetings(items, user) {
+  if (!items.length || !user?._id) return items.map((m) => (m.toObject ? m.toObject() : m));
+  const ids = items.map((m) => m._id);
+  const reminders = await MeetingReminder.find({
+    scheduledMeetingId: { $in: ids },
+    $or: [{ userId: user._id }, { recipientEmail: String(user.email || '').toLowerCase() }],
+  })
+    .sort({ scheduledFor: 1 })
+    .lean();
+
+  const byMeeting = new Map();
+  for (const r of reminders) {
+    const key = String(r.scheduledMeetingId);
+    const list = byMeeting.get(key) || [];
+    list.push({
+      _id: r._id,
+      channel: r.channel,
+      minutesBefore: r.minutesBefore,
+      scheduledFor: r.scheduledFor,
+      status: r.status,
+      deliveredAt: r.deliveredAt,
+      lastError: r.lastError,
+      cancelReason: r.cancelReason,
+    });
+    byMeeting.set(key, list);
+  }
+
+  return items.map((m) => {
+    const plain = m.toObject ? m.toObject() : { ...m };
+    plain.userReminders = byMeeting.get(String(m._id)) || [];
+    return plain;
+  });
 }
 
 const router = Router();
@@ -194,7 +309,8 @@ router.get(
       .sort({ startTime: 1 })
       .limit(50);
 
-    res.json({ ok: true, data: { meetings: items } });
+    const enriched = await attachUserRemindersToMeetings(items, req.user);
+    res.json({ ok: true, data: { meetings: enriched } });
   })
 );
 
@@ -206,18 +322,25 @@ router.post(
       title,
       description,
       startTime,
+      localDateTime,
       durationMinutes,
       timezone,
       recurrence,
       invitees,
       reminderMinutesBefore,
+      reminderConfig,
       settings,
     } = req.body;
 
-    const start = new Date(startTime);
+    const tz = normalizeTimeZone(timezone, 'UTC');
+    const start = resolveIncomingStartTime({ startTime, localDateTime, timezone: tz });
+    if (!start) {
+      throw ApiError.badRequest('Either startTime or localDateTime is required', 'START_TIME_REQUIRED');
+    }
     const end = new Date(start.getTime() + durationMinutes * 60 * 1000);
     const meetingCode = await generateUniqueScheduleCode();
     const passcodeHash = settings?.passcode ? await bcrypt.hash(settings.passcode, 10) : '';
+    const normalizedRem = normalizeReminderConfigInput({ reminderConfig, reminderMinutesBefore });
 
     const scheduled = await ScheduledMeeting.create({
       hostId: req.user._id,
@@ -227,10 +350,11 @@ router.post(
       startTime: start,
       endTime: end,
       durationMinutes,
-      timezone,
+      timezone: tz,
       recurrence: recurrence || { frequency: 'none', interval: 1 },
       invitees,
-      reminderMinutesBefore,
+      reminderMinutesBefore: normalizedRem.reminderMinutesBefore,
+      reminderConfig: normalizedRem.reminderConfig,
       settings: {
         hasPasscode: Boolean(settings?.passcode),
         passcodeHash,
@@ -246,8 +370,9 @@ router.post(
     });
 
     await queueInvitesAndReminders(scheduled, req.user);
+    const [enriched] = await attachUserRemindersToMeetings([scheduled], req.user);
 
-    res.status(201).json({ ok: true, data: { scheduledMeeting: scheduled } });
+    res.status(201).json({ ok: true, data: { scheduledMeeting: enriched } });
   })
 );
 
@@ -259,7 +384,8 @@ router.get(
       $or: [{ hostId: req.user._id }, { 'invitees.email': req.user.email }],
     });
     if (!item) throw ApiError.notFound('Scheduled meeting not found');
-    res.json({ ok: true, data: { scheduledMeeting: item } });
+    const [enriched] = await attachUserRemindersToMeetings([item], req.user);
+    res.json({ ok: true, data: { scheduledMeeting: enriched } });
   })
 );
 
@@ -273,21 +399,54 @@ router.patch(
     }).select('+settings.passcodeHash');
     if (!item) throw ApiError.notFound('Scheduled meeting not found');
 
-    const { title, description, startTime, durationMinutes, timezone, recurrence, invitees, reminderMinutesBefore, settings } = req.body;
+    const prevStartMs = item.startTime.getTime();
+    const prevInviteesKey = JSON.stringify((item.invitees || []).map((i) => i.email).sort());
+
+    const {
+      title,
+      description,
+      startTime,
+      localDateTime,
+      durationMinutes,
+      timezone,
+      recurrence,
+      invitees,
+      reminderMinutesBefore,
+      reminderConfig,
+      settings,
+    } = req.body;
+
     if (title !== undefined) item.title = title;
     if (description !== undefined) item.description = description;
-    if (timezone !== undefined) item.timezone = timezone;
+    if (timezone !== undefined) item.timezone = normalizeTimeZone(timezone, item.timezone || 'UTC');
     if (recurrence !== undefined) item.recurrence = recurrence;
     if (invitees !== undefined) item.invitees = invitees;
-    if (reminderMinutesBefore !== undefined) item.reminderMinutesBefore = reminderMinutesBefore;
 
-    if (startTime !== undefined || durationMinutes !== undefined) {
-      const start = startTime ? new Date(startTime) : item.startTime;
+    let reminderUpdated = false;
+    if (reminderConfig !== undefined || reminderMinutesBefore !== undefined) {
+      const normalizedRem = normalizeReminderConfigInput({
+        reminderConfig,
+        reminderMinutesBefore,
+      });
+      item.reminderConfig = normalizedRem.reminderConfig;
+      item.reminderMinutesBefore = normalizedRem.reminderMinutesBefore;
+      reminderUpdated = true;
+    }
+
+    if (startTime !== undefined || localDateTime !== undefined || durationMinutes !== undefined) {
+      const resolvedStart =
+        startTime !== undefined || localDateTime !== undefined
+          ? resolveIncomingStartTime({
+              startTime,
+              localDateTime,
+              timezone: item.timezone,
+            })
+          : item.startTime;
       const mins = durationMinutes || item.durationMinutes;
-      item.startTime = start;
+      item.startTime = resolvedStart;
       item.durationMinutes = mins;
-      item.endTime = new Date(start.getTime() + mins * 60 * 1000);
-      item.nextOccurrenceAt = start;
+      item.endTime = new Date(resolvedStart.getTime() + mins * 60 * 1000);
+      item.nextOccurrenceAt = resolvedStart;
     }
 
     if (settings) {
@@ -311,36 +470,56 @@ router.patch(
 
     await item.save();
 
-    const joinUrl = `${env.frontendUrl}/join/${item.meetingCode}`;
-    for (const inv of item.invitees || []) {
-      const inviteeUser = await User.findOne({ email: inv.email }).select('_id');
-      if (inviteeUser) {
-        await createNotification({
-          userId: inviteeUser._id,
-          type: 'meeting_update',
-          title: `Meeting updated: ${item.title}`,
-          body: `${req.user.name} updated the schedule (${new Date(item.startTime).toLocaleString()}).`,
-          link: `/join/${item.meetingCode}`,
-        }).catch(() => {});
-      }
-      const updateMsg = buildMeetingUpdateEmail({
-        title: item.title,
-        hostName: req.user.name,
-        meetingCode: item.meetingCode,
-        startTime: item.startTime,
-        durationMinutes: item.durationMinutes,
-        timezone: item.timezone,
-        joinUrl,
-        updateType: 'updated',
+    const scheduleChanged = prevStartMs !== item.startTime.getTime();
+    const nextInviteesKey = JSON.stringify((item.invitees || []).map((i) => i.email).sort());
+    const inviteesChanged = prevInviteesKey !== nextInviteesKey;
+
+    if (scheduleChanged || inviteesChanged || reminderUpdated || title !== undefined) {
+      await syncMeetingReminders(item, {
+        cancelReason: scheduleChanged ? 'rescheduled' : 'meeting_updated',
       });
-      await enqueueJob({
-        type: JOB_TYPE.SEND_EMAIL,
-        payload: { to: inv.email, ...updateMsg },
-        idempotencyKey: `update:${item._id}:${inv.email}:${item.updatedAt?.getTime?.() || Date.now()}`,
-      }).catch(() => {});
     }
 
-    res.json({ ok: true, data: { scheduledMeeting: item } });
+    const joinUrl = `${env.frontendUrl}/join/${item.meetingCode}`;
+    if (scheduleChanged || inviteesChanged || title !== undefined || description !== undefined) {
+      for (const inv of item.invitees || []) {
+        const inviteeUser = await User.findOne({ email: inv.email }).select('_id preferences.notifications');
+        const inviteeTz = normalizeTimeZone(
+          inviteeUser?.preferences?.notifications?.timezone &&
+            inviteeUser.preferences.notifications.timezone !== 'UTC'
+            ? inviteeUser.preferences.notifications.timezone
+            : item.timezone,
+          'UTC'
+        );
+        if (inviteeUser) {
+          await createNotification({
+            userId: inviteeUser._id,
+            type: 'meeting_update',
+            title: `Meeting updated: ${item.title}`,
+            body: `${req.user.name} updated the schedule (${formatDateTimeInZone(item.startTime, inviteeTz)} ${inviteeTz}).`,
+            link: `/join/${item.meetingCode}`,
+          }).catch(() => {});
+        }
+        const updateMsg = buildMeetingUpdateEmail({
+          title: item.title,
+          hostName: req.user.name,
+          meetingCode: item.meetingCode,
+          startTime: item.startTime,
+          durationMinutes: item.durationMinutes,
+          timezone: inviteeTz,
+          joinUrl,
+          updateType: 'updated',
+        });
+        await enqueueJob({
+          type: JOB_TYPE.SEND_EMAIL,
+          payload: { to: inv.email, ...updateMsg },
+          idempotencyKey: `update:${item._id}:${inv.email}:${item.updatedAt?.getTime?.() || Date.now()}`,
+        }).catch(() => {});
+      }
+    }
+
+    const [enriched] = await attachUserRemindersToMeetings([item], req.user);
+    res.json({ ok: true, data: { scheduledMeeting: enriched } });
   })
 );
 
@@ -382,11 +561,15 @@ router.delete(
     );
     if (!item) throw ApiError.notFound('Scheduled meeting not found');
 
-    await BackgroundJob.deleteMany({
-      type: JOB_TYPE.MEETING_REMINDER,
-      'payload.scheduledMeetingId': String(item._id),
-      status: 'pending',
-    });
+    await syncMeetingReminders(item, { cancelReason: 'meeting_cancelled' });
+    await BackgroundJob.updateMany(
+      {
+        type: JOB_TYPE.MEETING_REMINDER,
+        'payload.scheduledMeetingId': String(item._id),
+        status: 'pending',
+      },
+      { $set: { status: 'cancelled', lastError: 'Meeting cancelled' } }
+    );
 
     const joinUrl = `${env.frontendUrl}/join/${item.meetingCode}`;
     for (const inv of item.invitees || []) {

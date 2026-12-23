@@ -1,7 +1,13 @@
 import mongoose from 'mongoose';
 import { env } from '../config/env.js';
 import { logger } from '../config/logger.js';
-import { EmailCampaign, EmailLog, EmailTemplate, NewsletterSubscriber } from '../database/models/index.js';
+import {
+  EmailCampaign,
+  EmailLog,
+  EmailTemplate,
+  MeetingReminder,
+  NewsletterSubscriber,
+} from '../database/models/index.js';
 import { ApiError } from '../utils/ApiError.js';
 import { BrevoProvider } from './email/brevoProvider.js';
 import { GmailApiProvider } from './email/gmailApiProvider.js';
@@ -619,6 +625,43 @@ export async function processBrevoWebhookEvents(events = []) {
         }
       }
       await log.save().catch(() => {});
+      if (eventType === 'delivered') {
+        await MeetingReminder.updateMany(
+          {
+            channel: 'email',
+            status: { $in: ['accepted', 'processing'] },
+            $or: [
+              { 'deliveryResult.emailLogId': log._id },
+              ...(log.messageId ? [{ 'deliveryResult.messageId': log.messageId }] : []),
+            ],
+          },
+          {
+            $set: {
+              status: 'delivered',
+              deliveredAt: now,
+              'deliveryResult.providerStatus': 'delivered',
+            },
+          }
+        ).catch(() => {});
+      } else if (['hard_bounce', 'soft_bounce', 'invalid_email', 'blocked', 'error'].includes(eventType)) {
+        await MeetingReminder.updateMany(
+          {
+            channel: 'email',
+            status: { $in: ['accepted', 'processing'] },
+            $or: [
+              { 'deliveryResult.emailLogId': log._id },
+              ...(log.messageId ? [{ 'deliveryResult.messageId': log.messageId }] : []),
+            ],
+          },
+          {
+            $set: {
+              status: 'failed',
+              lastError: String(evt.reason || eventType).slice(0, 400),
+              'deliveryResult.providerStatus': eventType,
+            },
+          }
+        ).catch(() => {});
+      }
       processed += 1;
     }
   }
@@ -775,20 +818,31 @@ export function buildMeetingReminderEmail({
   timezone,
   joinUrl,
   description,
+  minutesBefore = 15,
 }) {
   const formattedTime = formatDateTime(startTime, timezone);
+  const m = Number(minutesBefore || 0);
+  const timingText =
+    m >= 1440 && m % 1440 === 0
+      ? `in ${m / 1440} day(s)`
+      : m >= 60 && m % 60 === 0
+        ? `in ${m / 60} hour(s)`
+        : m > 0
+          ? `in ${m} minute(s)`
+          : 'soon';
   const bodyHtml = `
-    <p style="margin: 0 0 14px;">This is a reminder that <strong>${escapeHtml(title)}</strong> hosted by <strong>${escapeHtml(hostName)}</strong> is starting soon.</p>
+    <p style="margin: 0 0 14px;">This is a reminder that <strong>${escapeHtml(title)}</strong> hosted by <strong>${escapeHtml(hostName)}</strong> starts <strong>${escapeHtml(timingText)}</strong>.</p>
     <div style="background: #F1F5F9; border-radius: 12px; padding: 14px 16px;">
       <div><strong>Starts:</strong> ${escapeHtml(formattedTime)} (${escapeHtml(timezone || 'UTC')})</div>
       ${durationMinutes ? `<div style="margin-top: 4px;"><strong>Duration:</strong> ${durationMinutes} minutes</div>` : ''}
+      <div style="margin-top: 4px;"><strong>Reminder window:</strong> ${escapeHtml(timingText)}</div>
       <div style="margin-top: 4px;"><strong>Meeting Code:</strong> <code style="font-family: monospace;">${escapeHtml(meetingCode)}</code></div>
     </div>
     ${description ? `<p style="margin: 12px 0 0;">${escapeHtml(description)}</p>` : ''}
   `;
 
   return {
-    subject: `Reminder: ${title} starts soon (${meetingCode})`,
+    subject: `Reminder (${timingText}): ${title} (${meetingCode})`,
     html: wrapEmailLayout({
       eyebrow: 'Meeting Reminder',
       title,
@@ -796,7 +850,7 @@ export function buildMeetingReminderEmail({
       ctaLabel: 'Join Now',
       ctaUrl: joinUrl,
     }),
-    text: `Reminder: "${title}" starts at ${formattedTime}. Join: ${joinUrl} (Code: ${meetingCode})`,
+    text: `Reminder (${timingText}): "${title}" starts at ${formattedTime} (${timezone || 'UTC'}). Join: ${joinUrl} (Code: ${meetingCode})`,
   };
 }
 

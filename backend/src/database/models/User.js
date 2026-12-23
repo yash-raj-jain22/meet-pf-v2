@@ -216,6 +216,9 @@ const userSchema = new mongoose.Schema(
         emailEnabled: { type: Boolean, default: true },
         inAppEnabled: { type: Boolean, default: true },
         meetingRemindersEnabled: { type: Boolean, default: true },
+        browserNotifications: { type: Boolean, default: false },
+        reminderTimings: { type: [Number], default: [15] },
+        timezone: { type: String, default: 'UTC' },
         chatPreviewMode: {
           type: String,
           enum: ['full', 'sender_only', 'hidden'],

@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { useSelector } from 'react-redux';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Calendar, CalendarPlus, ChevronDown, ChevronUp, Copy, Layers, Plus, Trash2, Users } from 'lucide-react';
+import { Bell, Calendar, CalendarPlus, ChevronDown, ChevronUp, Copy, Layers, Plus, Trash2, Users } from 'lucide-react';
 import { toast } from 'sonner';
-import { schedulingApi, templatesApi } from '@/api/endpoints';
+import { schedulingApi, templatesApi, usersApi } from '@/api/endpoints';
 import { getApiErrorMessage } from '@/api/client';
 import { AppHeader } from '@/components/layout/AppHeader';
 import { LegalFooter } from '@/components/legal/LegalFooter';
@@ -12,17 +13,13 @@ import { Input, Textarea } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Badge, Card } from '@/components/ui/surfaces';
 import { formatMeetingLink } from '@/lib/utils';
-
-const DEFAULT_TIMEZONES = [
-  Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
-  'UTC',
-  'America/New_York',
-  'America/Los_Angeles',
-  'Europe/London',
-  'Europe/Berlin',
-  'Asia/Kolkata',
-  'Asia/Tokyo',
-].filter((v, idx, arr) => arr.indexOf(v) === idx);
+import {
+  COMMON_TIMEZONES,
+  formatDateTimeInZone,
+  formatReminderTimingLabel,
+  formatUtcInZoneForInput,
+  getDetectedTimeZone,
+} from '@/lib/timezone';
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -38,20 +35,29 @@ function defaultLocalDatetime() {
 export function SchedulePage() {
   const navigate = useNavigate();
   const location = useLocation();
+  const user = useSelector((s) => s.auth.user);
   const [searchParams, setSearchParams] = useSearchParams();
   const editId = searchParams.get('edit');
   const queryClient = useQueryClient();
+
+  const preferredTz =
+    user?.preferences?.notifications?.timezone &&
+    user.preferences.notifications.timezone !== 'UTC'
+      ? user.preferences.notifications.timezone
+      : getDetectedTimeZone();
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [startLocal, setStartLocal] = useState(defaultLocalDatetime);
   const [durationMinutes, setDurationMinutes] = useState(45);
-  const [timezone, setTimezone] = useState(DEFAULT_TIMEZONES[0]);
+  const [timezone, setTimezone] = useState(preferredTz);
   const [frequency, setFrequency] = useState('none');
   const [interval, setIntervalVal] = useState(1);
   const [daysOfWeek, setDaysOfWeek] = useState([]);
   const [inviteeText, setInviteeText] = useState('');
-  const [reminderMinutesBefore, setReminderMinutesBefore] = useState(15);
+  const [reminderMode, setReminderMode] = useState('default'); // 'default' | 'custom' | 'disabled'
+  const [customTimings, setCustomTimings] = useState([15]);
+  const [customChannels, setCustomChannels] = useState({ email: true, inApp: true, browser: true });
 
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [passcode, setPasscode] = useState('');
@@ -74,8 +80,25 @@ export function SchedulePage() {
     queryFn: templatesApi.list,
   });
 
+  const { data: reminderPolicyData } = useQuery({
+    queryKey: ['reminder-policy'],
+    queryFn: usersApi.reminderPolicy,
+  });
+
+  const reminderPolicy = reminderPolicyData?.policy || {
+    enabled: true,
+    channels: { email: true, inApp: true, browser: true },
+    availableTimings: [5, 10, 15, 30, 60, 120, 1440],
+    defaultTimings: [15],
+  };
   const upcoming = upcomingData?.meetings || [];
   const templates = templatesData?.templates || [];
+
+  const userNotif = user?.preferences?.notifications || {};
+  const userDefaultTimings =
+    Array.isArray(userNotif.reminderTimings) && userNotif.reminderTimings.length > 0
+      ? userNotif.reminderTimings
+      : reminderPolicy.defaultTimings;
 
   const applyTemplate = (tpl) => {
     if (!tpl?.settings) return;
@@ -107,22 +130,32 @@ export function SchedulePage() {
     if (!editId || !upcoming.length) return;
     const found = upcoming.find((m) => m._id === editId);
     if (!found) return;
+    const tz = found.timezone || 'UTC';
     setTitle(found.title || '');
     setDescription(found.description || '');
-    const d = new Date(found.startTime);
-    const pad = (n) => String(n).padStart(2, '0');
-    setStartLocal(
-      `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(
-        d.getHours()
-      )}:${pad(d.getMinutes())}`
-    );
+    setStartLocal(formatUtcInZoneForInput(found.startTime, tz));
     setDurationMinutes(found.durationMinutes || 60);
-    setTimezone(found.timezone || 'UTC');
+    setTimezone(tz);
     setFrequency(found.recurrence?.frequency || 'none');
     setIntervalVal(found.recurrence?.interval || 1);
     setDaysOfWeek(found.recurrence?.daysOfWeek || []);
     setInviteeText((found.invitees || []).map((i) => i.email).join(', '));
-    setReminderMinutesBefore(found.reminderMinutesBefore ?? 15);
+    const remCfg = found.reminderConfig || {};
+    const resolvedMode =
+      remCfg.mode || (found.reminderMinutesBefore === 0 ? 'disabled' : 'default');
+    setReminderMode(resolvedMode);
+    setCustomTimings(
+      Array.isArray(remCfg.timings) && remCfg.timings.length > 0
+        ? remCfg.timings
+        : found.reminderMinutesBefore > 0
+          ? [found.reminderMinutesBefore]
+          : [15]
+    );
+    setCustomChannels({
+      email: remCfg.channels?.email !== false,
+      inApp: remCfg.channels?.inApp !== false,
+      browser: remCfg.channels?.browser !== false,
+    });
     setAccessPolicy(found.settings?.accessPolicy || 'open');
     setWaitingRoomEnabled(Boolean(found.settings?.waitingRoomEnabled));
     setJoinBeforeHost(found.settings?.joinBeforeHost ?? true);
@@ -135,13 +168,14 @@ export function SchedulePage() {
     mutationFn: (payload) =>
       editId ? schedulingApi.update(editId, payload) : schedulingApi.create(payload),
     onSuccess: () => {
-      toast.success(editId ? 'Meeting updated' : 'Meeting scheduled & invitations queued');
+      toast.success(editId ? 'Meeting & reminders updated' : 'Meeting scheduled & reminders queued');
       queryClient.invalidateQueries({ queryKey: ['scheduled-upcoming'] });
       if (editId) setSearchParams({});
       setTitle('');
       setDescription('');
       setInviteeText('');
       setPasscode('');
+      setReminderMode('default');
     },
     onError: (err) => toast.error(getApiErrorMessage(err)),
   });
@@ -149,7 +183,7 @@ export function SchedulePage() {
   const cancelMutation = useMutation({
     mutationFn: schedulingApi.cancel,
     onSuccess: () => {
-      toast.success('Meeting cancelled');
+      toast.success('Meeting & pending reminders cancelled');
       queryClient.invalidateQueries({ queryKey: ['scheduled-upcoming'] });
     },
     onError: (err) => toast.error(getApiErrorMessage(err)),
@@ -166,7 +200,7 @@ export function SchedulePage() {
     saveMutation.mutate({
       title: title.trim(),
       description: description.trim(),
-      startTime: new Date(startLocal).toISOString(),
+      localDateTime: startLocal,
       durationMinutes: Number(durationMinutes),
       timezone,
       recurrence: {
@@ -175,7 +209,11 @@ export function SchedulePage() {
         daysOfWeek: frequency === 'weekly' || frequency === 'custom' ? daysOfWeek : [],
       },
       invitees,
-      reminderMinutesBefore: Number(reminderMinutesBefore),
+      reminderConfig: {
+        mode: reminderMode,
+        timings: reminderMode === 'custom' ? customTimings : [],
+        channels: customChannels,
+      },
       settings: {
         ...(passcode ? { passcode } : {}),
         accessPolicy,
@@ -259,7 +297,7 @@ export function SchedulePage() {
                     onChange={(e) => setTimezone(e.target.value)}
                     className="h-10 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-sm"
                   >
-                    {DEFAULT_TIMEZONES.map((tz) => (
+                    {[...new Set([timezone, ...COMMON_TIMEZONES])].map((tz) => (
                       <option key={tz} value={tz}>
                         {tz}
                       </option>
@@ -268,40 +306,131 @@ export function SchedulePage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-[var(--text-secondary)]">
-                    Recurrence
-                  </label>
-                  <select
-                    value={frequency}
-                    onChange={(e) => setFrequency(e.target.value)}
-                    className="h-10 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-sm"
-                  >
-                    <option value="none">Does not repeat</option>
-                    <option value="daily">Daily</option>
-                    <option value="weekly">Weekly</option>
-                    <option value="monthly">Monthly</option>
-                    <option value="custom">Custom interval</option>
-                  </select>
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-[var(--text-secondary)]">
+                  Recurrence
+                </label>
+                <select
+                  value={frequency}
+                  onChange={(e) => setFrequency(e.target.value)}
+                  className="h-10 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-sm"
+                >
+                  <option value="none">Does not repeat</option>
+                  <option value="daily">Daily</option>
+                  <option value="weekly">Weekly</option>
+                  <option value="monthly">Monthly</option>
+                  <option value="custom">Custom interval</option>
+                </select>
+              </div>
+
+              {/* Meeting-Specific Reminder Settings */}
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/50 p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold flex items-center gap-1.5">
+                    <Bell className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+                    Meeting Reminders
+                  </span>
+                  {!reminderPolicy.enabled && (
+                    <Badge variant="danger">Reminders disabled by Admin</Badge>
+                  )}
                 </div>
 
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-[var(--text-secondary)]">
-                    Email reminder
-                  </label>
-                  <select
-                    value={reminderMinutesBefore}
-                    onChange={(e) => setReminderMinutesBefore(Number(e.target.value))}
-                    className="h-10 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-sm"
-                  >
-                    <option value={0}>No reminder</option>
-                    <option value={10}>10 minutes before</option>
-                    <option value={15}>15 minutes before</option>
-                    <option value={30}>30 minutes before</option>
-                    <option value={60}>1 hour before</option>
-                  </select>
+                <div className="grid grid-cols-3 gap-1.5 text-xs">
+                  {[
+                    { id: 'default', label: 'Use my defaults' },
+                    { id: 'custom', label: 'Custom override' },
+                    { id: 'disabled', label: 'Disabled' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setReminderMode(opt.id)}
+                      className={`rounded-lg px-2.5 py-2 font-medium transition-colors cursor-pointer ${
+                        reminderMode === opt.id
+                          ? 'bg-[var(--accent-primary)] text-white'
+                          : 'border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
                 </div>
+
+                {reminderMode === 'default' && (
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    Using your Settings defaults:{' '}
+                    {userNotif.meetingRemindersEnabled === false
+                      ? 'Your reminders are turned off in Settings'
+                      : `${userDefaultTimings.map(formatReminderTimingLabel).join(', ')} via ${[
+                          reminderPolicy.channels.email && userNotif.emailEnabled !== false && 'Email',
+                          reminderPolicy.channels.inApp && userNotif.inAppEnabled !== false && 'In-App',
+                          reminderPolicy.channels.browser && (userNotif.browserNotifications || userNotif.desktopNotifications) && 'Browser',
+                        ]
+                          .filter(Boolean)
+                          .join(', ') || 'No active channels'}`}
+                  </p>
+                )}
+
+                {reminderMode === 'custom' && (
+                  <div className="space-y-2.5 pt-1">
+                    <div className="flex flex-wrap gap-1.5">
+                      {reminderPolicy.availableTimings.map((m) => {
+                        const selected = customTimings.includes(m);
+                        return (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => {
+                              const next = selected
+                                ? customTimings.filter((x) => x !== m)
+                                : [...customTimings, m].sort((a, b) => b - a);
+                              if (!next.length) return;
+                              setCustomTimings(next);
+                            }}
+                            className={`rounded-full px-2.5 py-1 text-[11px] font-medium cursor-pointer ${
+                              selected
+                                ? 'bg-[var(--accent-primary)] text-white'
+                                : 'border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            {formatReminderTimingLabel(m)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-4 text-xs">
+                      {[
+                        { key: 'email', label: 'Email', adminOk: reminderPolicy.channels.email },
+                        { key: 'inApp', label: 'In-app', adminOk: reminderPolicy.channels.inApp },
+                        { key: 'browser', label: 'Browser', adminOk: reminderPolicy.channels.browser },
+                      ].map((ch) => (
+                        <label
+                          key={ch.key}
+                          className={`flex items-center gap-1.5 ${
+                            ch.adminOk ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={!ch.adminOk}
+                            checked={ch.adminOk && Boolean(customChannels[ch.key])}
+                            onChange={(e) =>
+                              setCustomChannels((prev) => ({
+                                ...prev,
+                                [ch.key]: e.target.checked,
+                              }))
+                            }
+                            className="accent-[var(--accent-primary)]"
+                          />
+                          <span>
+                            {ch.label}
+                            {!ch.adminOk ? ' (Admin off)' : ''}
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {(frequency === 'weekly' || frequency === 'custom') && (
@@ -550,16 +679,45 @@ export function SchedulePage() {
                     <div>
                       <div className="font-semibold text-sm">{m.title}</div>
                       <div className="text-xs text-[var(--text-secondary)]">
-                        {new Date(m.startTime).toLocaleString([], {
-                          dateStyle: 'medium',
-                          timeStyle: 'short',
-                        })}{' '}
-                        · {m.durationMinutes} min
+                        {formatDateTimeInZone(m.startTime, preferredTz)} ({preferredTz}) · {m.durationMinutes} min
                       </div>
+                      {m.timezone && m.timezone !== preferredTz && (
+                        <div className="text-[11px] text-[var(--text-muted)]">
+                          Meeting timezone: {formatDateTimeInZone(m.startTime, m.timezone)} ({m.timezone})
+                        </div>
+                      )}
                     </div>
                     <Badge variant="accent" className="font-mono">
                       {m.meetingCode}
                     </Badge>
+                  </div>
+
+                  {/* Reminder summary & live status */}
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <Badge variant="default">
+                      <Bell className="mr-1 h-3 w-3" />
+                      {m.reminderConfig?.mode === 'disabled' || m.reminderMinutesBefore === 0
+                        ? 'Reminders off'
+                        : m.reminderConfig?.mode === 'custom'
+                          ? `Custom: ${(m.reminderConfig?.timings || [m.reminderMinutesBefore]).map(formatReminderTimingLabel).join(', ')}`
+                          : 'Reminders: Default'}
+                    </Badge>
+                    {(m.userReminders || []).slice(0, 4).map((ur) => (
+                      <Badge
+                        key={ur._id}
+                        variant={
+                          ur.status === 'delivered'
+                            ? 'success'
+                            : ur.status === 'failed'
+                              ? 'danger'
+                              : ur.status === 'accepted' || ur.status === 'pending'
+                                ? 'accent'
+                                : 'default'
+                        }
+                      >
+                        {ur.channel.replace('_', '-')} {ur.minutesBefore}m: {ur.status}
+                      </Badge>
+                    ))}
                   </div>
 
                   {m.invitees?.length > 0 && (

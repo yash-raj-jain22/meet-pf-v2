@@ -62,6 +62,12 @@ export function emitToUser(userId, event, payload) {
   ioInstance.to(userChannel(userId)).emit(event, payload);
 }
 
+export function hasConnectedUserSockets(userId) {
+  if (!ioInstance || !userId) return false;
+  const room = ioInstance.sockets?.adapter?.rooms?.get(userChannel(userId));
+  return Boolean(room && room.size > 0);
+}
+
 export async function syncModeratorChannelMembership(
   meetingCode,
   { addIdentity = '', removeIdentity = '' } = {}

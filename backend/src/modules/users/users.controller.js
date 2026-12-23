@@ -16,6 +16,8 @@ import {
 import { deleteCloudinaryAsset, createSignedUploadParams } from '../../services/cloudinaryService.js';
 import { disconnectGoogleDrive } from '../../services/googleDriveService.js';
 import { attachResolvedPermissions } from '../../services/rbacService.js';
+import { getPublicReminderPolicy } from '../../services/reminderConfigService.js';
+import { syncUserUpcomingReminders } from '../../services/reminderService.js';
 import { clearAuthCookies } from '../../services/tokenService.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { ApiError } from '../../utils/ApiError.js';
@@ -81,7 +83,38 @@ export const removeAvatar = asyncHandler(async (req, res) => {
   res.json({ ok: true, data: { user: await attachResolvedPermissions(req.user) } });
 });
 
+export const getReminderPolicy = asyncHandler(async (_req, res) => {
+  const policy = await getPublicReminderPolicy();
+  res.json({ ok: true, data: { policy } });
+});
+
 export const updatePreferences = asyncHandler(async (req, res) => {
+  if (req.body.notifications) {
+    const policy = await getPublicReminderPolicy();
+    if (Array.isArray(req.body.notifications.reminderTimings)) {
+      const allowedSet = new Set(policy.availableTimings || []);
+      const filtered = [...new Set(req.body.notifications.reminderTimings)]
+        .filter((t) => allowedSet.size === 0 || allowedSet.has(t))
+        .sort((a, b) => b - a);
+      if (filtered.length === 0) {
+        throw ApiError.badRequest(
+          'Selected reminder timing is not permitted by platform reminder policy',
+          'REMINDER_TIMING_NOT_ALLOWED'
+        );
+      }
+      req.body.notifications.reminderTimings = filtered;
+    }
+    if (req.body.notifications.browserNotifications !== undefined) {
+      req.body.notifications.desktopNotifications = Boolean(
+        req.body.notifications.browserNotifications
+      );
+    } else if (req.body.notifications.desktopNotifications !== undefined) {
+      req.body.notifications.browserNotifications = Boolean(
+        req.body.notifications.desktopNotifications
+      );
+    }
+  }
+
   const sections = ['audio', 'video', 'meeting', 'recording', 'notifications', 'appearance', 'privacy'];
   for (const section of sections) {
     if (req.body[section]) {
@@ -90,6 +123,11 @@ export const updatePreferences = asyncHandler(async (req, res) => {
     }
   }
   await req.user.save();
+
+  if (req.body.notifications) {
+    await syncUserUpcomingReminders(req.user._id).catch(() => {});
+  }
+
   res.json({ ok: true, data: { user: await attachResolvedPermissions(req.user) } });
 });
 

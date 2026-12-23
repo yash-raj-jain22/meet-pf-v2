@@ -25,6 +25,11 @@ import { setReducedMotion, setThemePreference } from '@/store/themeSlice';
 import { updateMediaPrefs } from '@/store/mediaPrefsSlice';
 import { getInitials } from '@/lib/utils';
 import {
+  COMMON_TIMEZONES,
+  formatReminderTimingLabel,
+  getDetectedTimeZone,
+} from '@/lib/timezone';
+import {
   VIDEO_QUALITY_PRESETS,
   enumerateMediaDevices,
   playSpeakerTestTone,
@@ -127,6 +132,23 @@ export function SettingsPage() {
     queryFn: newsletterApi.myStatus,
   });
 
+  const { data: reminderPolicyData } = useQuery({
+    queryKey: ['reminder-policy'],
+    queryFn: usersApi.reminderPolicy,
+  });
+
+  const reminderPolicy = reminderPolicyData?.policy || {
+    enabled: true,
+    channels: { email: true, inApp: true, browser: true },
+    availableTimings: [5, 10, 15, 30, 60, 120, 1440],
+    defaultTimings: [15],
+  };
+
+  const browserSupported = typeof Notification !== 'undefined';
+  const [browserPerm, setBrowserPerm] = useState(
+    browserSupported ? Notification.permission : 'unsupported'
+  );
+
   const savePreferences = async (section, data) => {
     try {
       const res = await usersApi.updatePreferences({ [section]: data });
@@ -170,6 +192,47 @@ export function SettingsPage() {
     emailEnabled: userPrefs.notifications?.emailEnabled !== false,
     inAppEnabled: userPrefs.notifications?.inAppEnabled !== false,
     meetingRemindersEnabled: userPrefs.notifications?.meetingRemindersEnabled !== false,
+    browserNotifications: Boolean(
+      userPrefs.notifications?.browserNotifications || userPrefs.notifications?.desktopNotifications
+    ),
+    reminderTimings:
+      Array.isArray(userPrefs.notifications?.reminderTimings) &&
+      userPrefs.notifications.reminderTimings.length > 0
+        ? userPrefs.notifications.reminderTimings
+        : reminderPolicy.defaultTimings,
+    timezone: userPrefs.notifications?.timezone || getDetectedTimeZone(),
+  };
+
+  const handleToggleBrowserNotifications = async (nextVal) => {
+    if (!nextVal) {
+      await savePreferences('notifications', {
+        browserNotifications: false,
+        desktopNotifications: false,
+      });
+      return;
+    }
+    if (!browserSupported) {
+      toast.error('This browser does not support desktop Notifications.');
+      return;
+    }
+    if (Notification.permission === 'denied') {
+      setBrowserPerm('denied');
+      toast.error('Browser notifications are blocked in your browser site settings.');
+      return;
+    }
+    let perm = Notification.permission;
+    if (perm === 'default') {
+      perm = await Notification.requestPermission().catch(() => 'denied');
+      setBrowserPerm(perm);
+    }
+    if (perm !== 'granted') {
+      toast.info('Browser notification permission was not granted.');
+      return;
+    }
+    await savePreferences('notifications', {
+      browserNotifications: true,
+      desktopNotifications: true,
+    });
   };
 
   return (
@@ -973,57 +1036,187 @@ export function SettingsPage() {
             </Card>
           </TabsContent>
 
-          {/* 5. NOTIFICATIONS */}
+          {/* 5. NOTIFICATIONS & MEETING REMINDERS */}
           <TabsContent value="notifications">
-            <Card className="p-6 space-y-4 text-sm">
-              <div>
-                <h2 className="text-base font-semibold">Notification preferences</h2>
-                <p className="text-xs text-[var(--text-secondary)]">
-                  Control how Meridian alerts you about upcoming meetings, invitations, and ready
-                  recordings. Critical security alerts always remain enabled.
-                </p>
+            <Card className="p-6 space-y-5 text-sm">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-semibold">Meeting Reminders &amp; Notifications</h2>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    Configure when and how Meridian reminds you before scheduled meetings. Critical security alerts always remain enabled.
+                  </p>
+                </div>
+                {!reminderPolicy.enabled && (
+                  <Badge variant="danger">Reminders disabled by administrator</Badge>
+                )}
               </div>
 
-              <div className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
+              <div className="space-y-4 border-t border-[var(--border-subtle)] pt-4">
                 <div className="flex items-center justify-between gap-4">
                   <div>
-                    <div className="font-medium">Email notifications</div>
+                    <div className="font-medium">Enable meeting reminders</div>
                     <div className="text-xs text-[var(--text-muted)]">
-                      Receive schedule confirmations, reminders, and recording alerts via email.
-                    </div>
-                  </div>
-                  <Switch
-                    checked={notifPrefs.emailEnabled}
-                    onCheckedChange={(v) => savePreferences('notifications', { emailEnabled: v })}
-                  />
-                </div>
-
-                <div className="flex items-center justify-between gap-4">
-                  <div>
-                    <div className="font-medium">In-app notifications</div>
-                    <div className="text-xs text-[var(--text-muted)]">
-                      Show real-time alerts and unread badges inside your Notification Center.
-                    </div>
-                  </div>
-                  <Switch
-                    checked={notifPrefs.inAppEnabled}
-                    onCheckedChange={(v) => savePreferences('notifications', { inAppEnabled: v })}
-                  />
-                </div>
-
-                <div className="flex items-center justify-between gap-4">
-                  <div>
-                    <div className="font-medium">Meeting reminders</div>
-                    <div className="text-xs text-[var(--text-muted)]">
-                      Send timed reminders ahead of scheduled calls.
+                      Receive timed reminders ahead of upcoming scheduled calls.
                     </div>
                   </div>
                   <Switch
                     checked={notifPrefs.meetingRemindersEnabled}
+                    disabled={!reminderPolicy.enabled}
                     onCheckedChange={(v) =>
                       savePreferences('notifications', { meetingRemindersEnabled: v })
                     }
                   />
+                </div>
+
+                {/* Default reminder timings */}
+                <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/40 p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold">Default reminder timings</span>
+                    <span className="text-[11px] text-[var(--text-muted)]">
+                      Select one or more timings
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {reminderPolicy.availableTimings.map((m) => {
+                      const active = notifPrefs.reminderTimings.includes(m);
+                      return (
+                        <button
+                          key={m}
+                          type="button"
+                          disabled={!reminderPolicy.enabled || !notifPrefs.meetingRemindersEnabled}
+                          onClick={() => {
+                            const next = active
+                              ? notifPrefs.reminderTimings.filter((x) => x !== m)
+                              : [...notifPrefs.reminderTimings, m].sort((a, b) => b - a);
+                            if (!next.length) {
+                              toast.info('Keep at least one default reminder timing selected.');
+                              return;
+                            }
+                            savePreferences('notifications', { reminderTimings: next });
+                          }}
+                          className={`rounded-full px-3 py-1 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                            active
+                              ? 'bg-[var(--accent-primary)] text-white'
+                              : 'border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)]'
+                          }`}
+                        >
+                          {formatReminderTimingLabel(m)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Timezone preference */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <div className="font-medium">Preferred reminder timezone</div>
+                    <div className="text-xs text-[var(--text-muted)]">
+                      All email &amp; in-app reminder timestamps are formatted in this timezone.
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={notifPrefs.timezone}
+                      onChange={(e) =>
+                        savePreferences('notifications', { timezone: e.target.value })
+                      }
+                      className="h-9 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-xs"
+                    >
+                      {[...new Set([notifPrefs.timezone, ...COMMON_TIMEZONES])].map((tz) => (
+                        <option key={tz} value={tz}>
+                          {tz}
+                        </option>
+                      ))}
+                    </select>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-9 text-xs"
+                      onClick={() =>
+                        savePreferences('notifications', { timezone: getDetectedTimeZone() })
+                      }
+                    >
+                      Use device TZ
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Delivery Channels */}
+                <div className="space-y-3 border-t border-[var(--border-subtle)] pt-3">
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <div className="font-medium flex items-center gap-2">
+                        <span>Email reminders</span>
+                        {!reminderPolicy.channels?.email && (
+                          <Badge variant="default">Unavailable (Admin disabled)</Badge>
+                        )}
+                      </div>
+                      <div className="text-xs text-[var(--text-muted)]">
+                        Receive scheduled invites, updates, and timed reminders via email.
+                      </div>
+                    </div>
+                    <Switch
+                      checked={reminderPolicy.channels?.email ? notifPrefs.emailEnabled : false}
+                      disabled={!reminderPolicy.enabled || !reminderPolicy.channels?.email}
+                      onCheckedChange={(v) => savePreferences('notifications', { emailEnabled: v })}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <div className="font-medium flex items-center gap-2">
+                        <span>In-app notifications</span>
+                        {!reminderPolicy.channels?.inApp && (
+                          <Badge variant="default">Unavailable (Admin disabled)</Badge>
+                        )}
+                      </div>
+                      <div className="text-xs text-[var(--text-muted)]">
+                        Persist alerts in Notification Center and deliver in real time over Socket.IO.
+                      </div>
+                    </div>
+                    <Switch
+                      checked={reminderPolicy.channels?.inApp ? notifPrefs.inAppEnabled : false}
+                      disabled={!reminderPolicy.enabled || !reminderPolicy.channels?.inApp}
+                      onCheckedChange={(v) => savePreferences('notifications', { inAppEnabled: v })}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <div className="font-medium flex items-center gap-2">
+                        <span>Browser notifications</span>
+                        {!reminderPolicy.channels?.browser && (
+                          <Badge variant="default">Unavailable (Admin disabled)</Badge>
+                        )}
+                        {browserSupported && browserPerm === 'denied' && (
+                          <Badge variant="danger">Blocked in browser</Badge>
+                        )}
+                        {browserSupported && browserPerm === 'granted' && notifPrefs.browserNotifications && (
+                          <Badge variant="success">Allowed</Badge>
+                        )}
+                        {!browserSupported && <Badge variant="default">Unsupported</Badge>}
+                      </div>
+                      <div className="text-xs text-[var(--text-muted)]">
+                        Show desktop notifications for upcoming meeting reminders &amp; backgrounded chat alerts when an app tab is open.
+                      </div>
+                    </div>
+                    <Switch
+                      checked={
+                        reminderPolicy.channels?.browser && browserPerm !== 'denied'
+                          ? notifPrefs.browserNotifications
+                          : false
+                      }
+                      disabled={
+                        !browserSupported ||
+                        !reminderPolicy.enabled ||
+                        !reminderPolicy.channels?.browser ||
+                        browserPerm === 'denied'
+                      }
+                      onCheckedChange={handleToggleBrowserNotifications}
+                    />
+                  </div>
                 </div>
 
                 <div className="border-t border-[var(--border-subtle)] pt-4 space-y-3">
@@ -1073,24 +1266,6 @@ export function SettingsPage() {
                       onCheckedChange={(v) =>
                         savePreferences('notifications', { muteDuringScreenShare: v })
                       }
-                    />
-                  </div>
-
-                  <div className="flex items-center justify-between gap-4">
-                    <div>
-                      <div className="font-medium">Desktop browser notifications</div>
-                      <div className="text-xs text-[var(--text-muted)]">
-                        Use native browser notifications when permitted and the meeting tab is backgrounded.
-                      </div>
-                    </div>
-                    <Switch
-                      checked={Boolean(userPrefs.notifications?.desktopNotifications)}
-                      onCheckedChange={async (v) => {
-                        if (v && typeof Notification !== 'undefined' && Notification.permission === 'default') {
-                          await Notification.requestPermission().catch(() => {});
-                        }
-                        savePreferences('notifications', { desktopNotifications: v });
-                      }}
                     />
                   </div>
 
