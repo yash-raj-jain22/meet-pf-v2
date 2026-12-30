@@ -34,7 +34,6 @@ import {
   deleteLiveKitRoom,
   ensureLiveKitRoom,
   generateLiveKitParticipantToken,
-  stopLiveKitEgress,
   syncLiveKitParticipantPermissions,
 } from '../../services/livekitService.js';
 import { signMeetingSessionToken } from '../../services/tokenService.js';
@@ -43,7 +42,10 @@ import {
   finalizeParticipantDeparture,
   markParticipantConnecting,
 } from '../../services/presenceService.js';
-import { reconcileActiveRecording } from '../recordings/recordings.routes.js';
+import {
+  reconcileActiveRecording,
+  stopActiveRecordingForMeeting,
+} from '../../services/recordingLifecycleService.js';
 import { enqueueJob } from '../../services/jobQueueService.js';
 import {
   emitToMeeting,
@@ -650,29 +652,22 @@ export async function leaveMeeting(meeting, participant) {
 export async function endMeetingForAll(meeting, actorParticipant, actorUser) {
   const actorIdentity = actorParticipant?.participantIdentity || `user:${actorUser._id}`;
   const actorName = actorParticipant?.displayName || actorUser?.name || 'Host';
+  const now = new Date();
 
-  meeting.status = MEETING_STATUS.ENDED;
-  meeting.endedAt = new Date();
+  meeting.status = MEETING_STATUS.ENDING;
+  meeting.endedAt = meeting.endedAt || now;
+  meeting.emptyRoomSince = null;
+  meeting.emptyRoomGraceUntil = null;
+  meeting.emptyRoomVersion = (meeting.emptyRoomVersion || 0) + 1;
   meeting.screenSharePolicy.activeSharerIdentity = '';
   await meeting.save();
 
-  // Stop active recording if any
-  if (meeting.activeRecordingId) {
-    const rec = await Recording.findById(meeting.activeRecordingId);
-    if (rec && rec.egressId) {
-      try {
-        await stopLiveKitEgress(rec.egressId);
-      } catch {
-        // Ignore egress stop errors when ending meeting
-      }
-      rec.status = 'processing';
-      rec.endedAt = new Date();
-      await rec.save();
-    }
-    meeting.recordingState = 'idle';
-    meeting.activeRecordingId = null;
-    await meeting.save();
-  }
+  // Authoritatively stop all active recordings / Egress BEFORE tearing down the LiveKit room
+  await stopActiveRecordingForMeeting(meeting, {
+    reason: 'meeting_ended',
+    actorName,
+    now,
+  });
 
   // Close open breakout rooms
   const openBreakouts = await BreakoutRoom.find({ meetingId: meeting._id, status: 'open' });
@@ -684,10 +679,14 @@ export async function endMeetingForAll(meeting, actorParticipant, actorUser) {
 
   await MeetingParticipant.updateMany(
     { meetingId: meeting._id, status: { $in: [PARTICIPANT_STATUS.ADMITTED, PARTICIPANT_STATUS.WAITING] } },
-    { $set: { status: PARTICIPANT_STATUS.LEFT, leftAt: new Date(), isScreenSharing: false } }
+    { $set: { status: PARTICIPANT_STATUS.LEFT, leftAt: now, isScreenSharing: false } }
   );
 
   await deleteLiveKitRoom(meeting.livekitRoomName);
+
+  meeting.status = MEETING_STATUS.ENDED;
+  meeting.endedAt = now;
+  await meeting.save();
 
   // Trigger async AI summary if transcript has segments
   const transcript = await Transcript.findOne({ meetingId: meeting._id });

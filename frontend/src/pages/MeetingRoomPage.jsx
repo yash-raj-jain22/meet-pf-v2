@@ -75,6 +75,11 @@ import {
   subscribeDeviceChanges,
 } from '@/services/deviceDiagnosticsService';
 import { ClientMeetingRecorder } from '@/services/clientRecorder';
+import {
+  openDocumentPipWindow,
+  requestBestVideoPip,
+  syncAutoPipVideoTarget,
+} from '@/services/floatingPipManager';
 import { MeridianLogo } from '@/components/brand/MeridianLogo';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -1104,17 +1109,24 @@ export function MeetingRoomPage() {
       }
     };
 
-    const handleVisibilityRecovery = async () => {
+    const recoverMeetingFromBackground = async (source = 'visibility') => {
       if (typeof document === 'undefined') return;
-      if (document.hidden) {
+      if (explicitLeaveRef.current) return;
+
+      if (source === 'visibility' && document.hidden) {
         const currentPrefs = store.getState().mediaPrefs;
-        if (currentPrefs.autoPipOnTabSwitch && !docPipWindowRef.current) {
+        syncAutoPipVideoTarget(
+          roomRef.current,
+          store.getState().meeting,
+          currentPrefs.autoPipOnTabSwitch !== false
+        );
+        if (currentPrefs.autoPipOnTabSwitch !== false && !docPipWindowRef.current) {
           openFloatingMeetingWindow({ silent: true }).catch(() => {});
         }
         return;
       }
 
-      // Close Document PiP automatically when user returns to meeting tab
+      // Close Document PiP / Video PiP automatically when user returns to meeting tab
       if (docPipWindowRef.current && !docPipWindowRef.current.closed) {
         try {
           docPipWindowRef.current.close();
@@ -1123,19 +1135,42 @@ export function MeetingRoomPage() {
         }
         docPipWindowRef.current = null;
       }
+      if (document.pictureInPictureElement) {
+        document.exitPictureInPicture().catch(() => {});
+      }
 
       // Recover Socket.IO & presence heartbeat after mobile backgrounding / OS sleep
       const sock = getMeetingSocket();
       if (sock) {
-        if (!sock.connected) sock.connect();
-        emitWithAck('presence:heartbeat', { meetingCode: code }).catch(() => {
-          meetingsApi.heartbeat(code, {}, meetingToken).catch(() => {});
-        });
+        if (!sock.connected) {
+          sock.connect();
+        } else {
+          emitWithAck('presence:heartbeat', { meetingCode: code }).catch(() => {
+            meetingsApi.heartbeat(code, {}, meetingToken).catch(() => {});
+          });
+        }
+      } else {
+        meetingsApi.heartbeat(code, {}, meetingToken).catch(() => {});
       }
 
-      const activeRoom = roomRef.current;
+      // Reconnect LiveKit if mobile OS backgrounding dropped the peer connection
+      let activeRoom = roomRef.current;
+      if ((!activeRoom || activeRoom.state === 'disconnected') && livekitConfigured) {
+        try {
+          const tk = await meetingsApi.refreshToken(code, meetingToken);
+          setLivekitConfigured(tk.livekitConfigured);
+          if (tk.livekitToken && tk.livekitUrl) {
+            await connectLiveKit({ url: tk.livekitUrl, token: tk.livekitToken });
+            activeRoom = roomRef.current;
+          }
+        } catch {
+          // Keep existing room reference if token refresh isn't needed yet
+        }
+      }
+
       if (!activeRoom?.localParticipant) return;
       activeRoom.startAudio?.().catch(() => {});
+      setAudioPlaybackBlocked(!activeRoom.canPlaybackAudio);
 
       // Detect if mobile OS killed active screen share while backgrounded
       const screenPub = activeRoom.localParticipant.getTrackPublication(Track.Source.ScreenShare);
@@ -1156,25 +1191,53 @@ export function MeetingRoomPage() {
       const camPub = activeRoom.localParticipant.getTrackPublication(Track.Source.Camera);
 
       if (!intent.micMuted && (!micPub?.track || micPub.track.mediaStreamTrack?.readyState === 'ended')) {
-        enableLocalMicrophoneSafe(activeRoom, store.getState().mediaPrefs).catch(() => {});
+        try {
+          await enableLocalMicrophoneSafe(activeRoom, store.getState().mediaPrefs);
+          setMediaErrors((prev) => ({ ...prev, audio: null }));
+        } catch (err) {
+          const classified = err?.classified || classifyMediaError(err, 'audio');
+          setMediaErrors((prev) => ({ ...prev, audio: classified }));
+          toast.warning('Microphone paused by device while backgrounded. Tap Unmute to resume.', {
+            id: 'bg-mic-recover',
+          });
+        }
       }
       if (!intent.camOff && (!camPub?.track || camPub.track.mediaStreamTrack?.readyState === 'ended')) {
-        enableLocalCameraSafe(activeRoom, store.getState().mediaPrefs).catch(() => {});
+        try {
+          await enableLocalCameraSafe(activeRoom, store.getState().mediaPrefs);
+          setMediaErrors((prev) => ({ ...prev, video: null }));
+        } catch (err) {
+          const classified = err?.classified || classifyMediaError(err, 'video');
+          setMediaErrors((prev) => ({ ...prev, video: classified }));
+          toast.warning('Camera paused by device while backgrounded. Tap Camera to resume.', {
+            id: 'bg-cam-recover',
+          });
+        }
       }
       await syncLocalMediaTruthToServer(activeRoom, { forceEmit: true });
       setTrackVersion((v) => v + 1);
     };
 
+    const onVisibilityChange = () => recoverMeetingFromBackground('visibility');
+    const onPageShow = (ev) => {
+      if (ev?.persisted) recoverMeetingFromBackground('pageshow');
+    };
+    const onOnline = () => recoverMeetingFromBackground('online');
+
     window.addEventListener('pagehide', sendTabCloseBeacon);
     window.addEventListener('beforeunload', sendTabCloseBeacon);
-    document.addEventListener('visibilitychange', handleVisibilityRecovery);
+    window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       clearInterval(hbTimer);
       window.removeEventListener('pagehide', sendTabCloseBeacon);
       window.removeEventListener('beforeunload', sendTabCloseBeacon);
-      document.removeEventListener('visibilitychange', handleVisibilityRecovery);
+      window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [code, meetingToken, isPresenting, syncLocalMediaTruthToServer]);
+  }, [code, meetingToken, isPresenting, livekitConfigured, connectLiveKit, syncLocalMediaTruthToServer]);
 
   // Push-to-Talk Spacebar Listener
   useEffect(() => {
@@ -1380,153 +1443,70 @@ export function MeetingRoomPage() {
       return;
     }
 
-    const activeRoom = roomRef.current;
-    const st = store.getState().meeting;
-    const spotlightOrPin =
-      st.pinnedIdentity || st.meeting?.spotlightIdentity || st.activeSpeakerIdentity;
-
-    let targetTrack = null;
-    let targetLabel = st.meeting?.title || 'Meridian Meeting';
-
-    if (activeRoom) {
-      const lp = activeRoom.localParticipant;
-      const allLk = [lp, ...Array.from(activeRoom.remoteParticipants.values())].filter(Boolean);
-      for (const p of allLk) {
-        const sp = p.getTrackPublication(Track.Source.ScreenShare);
-        if (sp?.track && !sp.isMuted && sp.track.mediaStreamTrack?.readyState !== 'ended') {
-          targetTrack = sp.track;
-          targetLabel = `${p.name || p.identity} (Screen)`;
-          break;
-        }
-      }
-      if (!targetTrack) {
-        const preferredLk =
-          allLk.find((p) => p.identity === spotlightOrPin) ||
-          allLk.find((p) => p.identity !== lp?.identity) ||
-          lp;
-        const cp = preferredLk?.getTrackPublication(Track.Source.Camera);
-        if (cp?.track && !cp.isMuted && cp.track.mediaStreamTrack?.readyState !== 'ended') {
-          targetTrack = cp.track;
-          targetLabel = preferredLk.name || 'Participant';
-        }
-      }
-    }
-
     if (typeof window !== 'undefined' && window.documentPictureInPicture?.requestWindow) {
       try {
-        const pipWin = await window.documentPictureInPicture.requestWindow({
-          width: 340,
-          height: 240,
+        const pipWin = await openDocumentPipWindow({
+          store,
+          getRoom: () => roomRef.current,
+          onToggleMic: () => handleToggleMic(),
+          onToggleCam: () => handleToggleCam(),
+          onClosed: (closedWin) => {
+            if (docPipWindowRef.current === closedWin) {
+              docPipWindowRef.current = null;
+            }
+          },
         });
         docPipWindowRef.current = pipWin;
-        pipWin.document.title = `Meridian · ${st.meeting?.title || 'Meeting'}`;
-        pipWin.document.body.style.cssText =
-          'margin:0;background:#0b1120;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;display:flex;flex-direction:column;height:100vh;overflow:hidden;';
-
-        const stage = pipWin.document.createElement('div');
-        stage.style.cssText =
-          'position:relative;flex:1;display:flex;align-items:center;justify-content:center;background:#111827;overflow:hidden;';
-
-        let vidEl = null;
-        if (targetTrack) {
-          vidEl = pipWin.document.createElement('video');
-          vidEl.muted = true;
-          vidEl.autoplay = true;
-          vidEl.playsInline = true;
-          vidEl.style.cssText = 'width:100%;height:100%;object-fit:contain;';
-          targetTrack.attach(vidEl);
-          vidEl.play?.().catch(() => {});
-          stage.appendChild(vidEl);
-        } else {
-          const placeholder = pipWin.document.createElement('div');
-          placeholder.style.cssText = 'text-align:center;padding:12px;';
-          placeholder.innerHTML = `<div style="font-weight:600;font-size:14px;">${targetLabel}</div><div style="font-size:11px;color:#94a3b8;margin-top:4px;">${st.participants.length} in call</div>`;
-          stage.appendChild(placeholder);
-        }
-
-        const badge = pipWin.document.createElement('div');
-        badge.textContent = targetLabel;
-        badge.style.cssText =
-          'position:absolute;left:8px;bottom:8px;background:rgba(0,0,0,0.68);padding:3px 8px;border-radius:999px;font-size:11px;max-width:85%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
-        stage.appendChild(badge);
-
-        const bar = pipWin.document.createElement('div');
-        bar.style.cssText =
-          'display:flex;align-items:center;justify-content:center;gap:8px;padding:8px;background:#090d16;border-top:1px solid rgba(255,255,255,0.1);';
-
-        const mkBtn = (label, onClick, accent = false) => {
-          const b = pipWin.document.createElement('button');
-          b.textContent = label;
-          b.style.cssText = `border:1px solid rgba(255,255,255,0.18);background:${
-            accent ? '#4f46e5' : '#1e293b'
-          };color:#fff;border-radius:999px;padding:5px 12px;font-size:11px;font-weight:600;cursor:pointer;`;
-          b.onclick = onClick;
-          return b;
-        };
-
-        const micBtn = mkBtn('Mic', () => {
-          handleToggleMic();
-        });
-        const camBtn = mkBtn('Cam', () => {
-          handleToggleCam();
-        });
-        const backBtn = mkBtn(
-          'Return to call',
-          () => {
-            try {
-              window.focus();
-            } catch {
-              // ignore
-            }
-            pipWin.close();
-          },
-          true
-        );
-
-        bar.appendChild(micBtn);
-        bar.appendChild(camBtn);
-        bar.appendChild(backBtn);
-        pipWin.document.body.appendChild(stage);
-        pipWin.document.body.appendChild(bar);
-
-        pipWin.addEventListener('pagehide', () => {
-          if (vidEl && targetTrack) {
-            try {
-              targetTrack.detach(vidEl);
-            } catch {
-              // ignore
-            }
-          }
-          if (docPipWindowRef.current === pipWin) {
-            docPipWindowRef.current = null;
-          }
-        });
         return;
       } catch {
         // Fall through to standard video PiP if Document PiP was blocked or unavailable
       }
     }
 
-    const vid =
-      Array.from(document.querySelectorAll('video[data-meridian-stage="true"]')).find(
-        (v) => v.readyState >= 2 && v.videoWidth > 0
-      ) || document.querySelector('video[data-meridian-stage="true"]');
-
-    if (vid && document.pictureInPictureEnabled) {
-      try {
-        if (document.pictureInPictureElement) {
-          await document.exitPictureInPicture();
-        } else {
-          await vid.requestPictureInPicture();
-        }
-        return;
-      } catch {
-        if (!silent) toast.info('Picture-in-picture unavailable for active video');
+    try {
+      const fallback = await requestBestVideoPip({
+        room: roomRef.current,
+        meetingState: store.getState().meeting,
+      });
+      if (!fallback.opened && !fallback.exited && !silent) {
+        toast.info('Picture-in-picture requires an active video stream or Chromium Document PiP.');
       }
-    } else if (!silent) {
-      toast.info('Picture-in-picture requires an active video stream or Chromium Document PiP.');
+    } catch {
+      if (!silent) toast.info('Picture-in-picture unavailable for active video');
     }
   };
+
+  useEffect(() => {
+    const enabled = prefs.autoPipOnTabSwitch !== false;
+    syncAutoPipVideoTarget(roomRef.current, meetingState, enabled);
+
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return undefined;
+    try {
+      if (typeof navigator.mediaSession.setActionHandler === 'function') {
+        navigator.mediaSession.setActionHandler(
+          'enterpictureinpicture',
+          enabled ? () => { openFloatingMeetingWindow({ silent: true }).catch(() => {}); } : null
+        );
+      }
+    } catch {
+      // enterpictureinpicture unsupported on this browser
+    }
+    return () => {
+      try {
+        navigator.mediaSession?.setActionHandler?.('enterpictureinpicture', null);
+      } catch {
+        // ignore
+      }
+    };
+  }, [
+    prefs.autoPipOnTabSwitch,
+    trackVersion,
+    meetingState.activeSpeakerIdentity,
+    meetingState.pinnedIdentity,
+    meetingState.meeting?.spotlightIdentity,
+    meetingState.meeting?.screenSharePolicy?.activeSharerIdentity,
+    meetingState.participants,
+  ]);
 
   const handleStopAnyPresentation = async () => {
     if (isPresenting) {
@@ -1677,6 +1657,17 @@ export function MeetingRoomPage() {
 
   const handleEndForAll = async () => {
     explicitLeaveRef.current = true;
+    const activeClientRec = clientRecorderRef.current;
+    clientRecorderRef.current = null;
+    if (activeClientRec) {
+      try {
+        toast.info('Finalizing local recording before ending meeting...');
+        await recordingsApi.stop(code).catch(() => {});
+        await activeClientRec.stopAndUpload();
+      } catch {
+        // Continue ending meeting even if browser upload fails; server Egress processes independently
+      }
+    }
     if (roomRef.current) {
       const currentRoom = roomRef.current;
       roomRef.current = null;

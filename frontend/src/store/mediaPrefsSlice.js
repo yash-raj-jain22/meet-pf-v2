@@ -33,7 +33,7 @@ const initialState = {
   autoGainControl: saved.autoGainControl ?? true,
   originalSound: saved.originalSound ?? false,
   pushToTalk: saved.pushToTalk ?? false,
-  autoPipOnTabSwitch: saved.autoPipOnTabSwitch ?? false,
+  autoPipOnTabSwitch: saved.autoPipOnTabSwitch ?? true,
   screenShareContentHint: saved.screenShareContentHint || 'clarity', // 'clarity' | 'motion' | 'low_bandwidth'
   screenShareLayout: saved.screenShareLayout || 'screen_beside_pinned', // 'screen_beside_pinned' | 'pinned_beside_screen' | 'screen_with_overlay' | 'screen_only'
   captionsEnabled: saved.captionsEnabled ?? false,

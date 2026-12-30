@@ -52,14 +52,26 @@ function captureStatusLabel(status) {
   switch (status) {
     case 'requested':
       return 'Recording requested';
+    case 'starting':
+      return 'Starting recording';
     case 'recording':
     case 'in_progress':
       return 'Recording in progress';
     case 'paused':
       return 'Paused';
+    case 'stop_requested':
+    case 'stopping':
+      return 'Stopping recording';
     case 'processing':
       return 'Recording processing';
+    case 'applying_branding':
+      return 'Applying branding';
+    case 'upload_pending':
+      return 'Preparing upload';
+    case 'uploading':
+      return 'Uploading recording';
     case 'ready':
+    case 'completed':
       return 'Finalized';
     case 'failed':
       return 'Capture failed';
@@ -87,7 +99,12 @@ export function RecordingsPage() {
       }),
     refetchInterval: (q) =>
       (q.state.data?.recordings || []).some(
-        (r) => r.uploadStatus === 'pending' || r.uploadStatus === 'uploading'
+        (r) =>
+          r.uploadStatus === 'pending' ||
+          r.uploadStatus === 'uploading' ||
+          ['stop_requested', 'stopping', 'processing', 'applying_branding', 'upload_pending', 'uploading'].includes(
+            r.processingStatus || r.status
+          )
       )
         ? 4000
         : false,

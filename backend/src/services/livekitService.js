@@ -298,6 +298,24 @@ export async function getEgressInfo(egressId) {
   }
 }
 
+export async function listActiveEgress({ roomName = '' } = {}) {
+  if (livekitTestHandlers?.listActiveEgress) {
+    return livekitTestHandlers.listActiveEgress({ roomName });
+  }
+  const client = getEgressClient();
+  if (!client) return [];
+  try {
+    const list = await client.listEgress({
+      ...(roomName ? { roomName } : {}),
+      active: true,
+    });
+    return Array.isArray(list) ? list : [];
+  } catch (err) {
+    logger.debug({ err, roomName }, 'LiveKit listActiveEgress lookup failed');
+    return [];
+  }
+}
+
 export async function checkLiveKitHealth() {
   if (!isLiveKitConfigured()) {
     return { configured: false, reachable: false, status: 'unconfigured' };

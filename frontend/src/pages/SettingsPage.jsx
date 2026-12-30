@@ -921,6 +921,11 @@ export function SettingsPage() {
                     <option value="auto">Auto adaptive</option>
                     <option value="gallery">Gallery grid</option>
                     <option value="speaker">Active speaker</option>
+                    <option value="focus">Focus view</option>
+                    <option value="sidebar">Sidebar strip</option>
+                    <option value="presentation">Presentation</option>
+                    <option value="spotlight">Spotlight</option>
+                    <option value="compact">Compact view</option>
                   </select>
                 </div>
 
@@ -971,6 +976,25 @@ export function SettingsPage() {
                     onCheckedChange={(v) => {
                       dispatch(updateMediaPrefs({ captionsEnabled: v }));
                       savePreferences('meeting', { captionsEnabled: v });
+                    }}
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <div>Auto-minimize meeting on tab switch</div>
+                    <div className="text-xs text-[var(--text-muted)]">
+                      Automatically float an active-speaker Picture-in-Picture window when switching browser tabs or apps where supported. Note: mobile OS rules (especially iOS Safari) may pause background camera or screen sharing while minimized.
+                    </div>
+                  </div>
+                  <Switch
+                    checked={
+                      typeof userPrefs.meeting?.autoMinimizeOnTabSwitch === 'boolean'
+                        ? userPrefs.meeting.autoMinimizeOnTabSwitch
+                        : prefs.autoPipOnTabSwitch ?? true
+                    }
+                    onCheckedChange={(v) => {
+                      dispatch(updateMediaPrefs({ autoPipOnTabSwitch: v }));
+                      savePreferences('meeting', { autoMinimizeOnTabSwitch: v });
                     }}
                   />
                 </div>

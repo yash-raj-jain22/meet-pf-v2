@@ -113,6 +113,27 @@ const recordingSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    stopRequestedAt: {
+      type: Date,
+      default: null,
+    },
+    stoppedAt: {
+      type: Date,
+      default: null,
+    },
+    lastEgressCheckAt: {
+      type: Date,
+      default: null,
+    },
+    brandingStatus: {
+      type: String,
+      enum: ['pending', 'processing', 'applied', 'skipped', 'failed'],
+      default: 'pending',
+    },
+    brandingDetails: {
+      type: String,
+      default: '',
+    },
     egressStatus: {
       type: String,
       default: '',
@@ -267,6 +288,8 @@ const recordingSchema = new mongoose.Schema(
 recordingSchema.index({ meetingId: 1, createdAt: -1 });
 recordingSchema.index({ ownerId: 1, createdAt: -1 });
 recordingSchema.index({ startedByUserId: 1, uploadStatus: 1 });
+recordingSchema.index({ status: 1, updatedAt: 1 });
+recordingSchema.index({ egressId: 1, status: 1 });
 
 // Keep Section 8 canonical fields and legacy aliases synchronized automatically
 recordingSchema.pre('validate', function syncRecordingFields(next) {

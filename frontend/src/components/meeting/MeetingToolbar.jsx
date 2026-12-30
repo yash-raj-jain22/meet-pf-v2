@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { setActivePanel, setLayout } from '@/store/meetingSlice';
 import { updateMediaPrefs } from '@/store/mediaPrefsSlice';
+import { usersApi } from '@/api/endpoints';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import {
@@ -459,23 +460,24 @@ export function MeetingToolbar({
               </DropdownMenuItem>
 
               {(Boolean(window.documentPictureInPicture) || document.pictureInPictureEnabled) && (
-                <>
-                  <DropdownMenuItem onClick={onTogglePip}>
-                    <PictureInPicture2 className="h-4 w-4" />
-                    {window.documentPictureInPicture
-                      ? 'Floating mini meeting window'
-                      : 'Browser Picture-in-picture'}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onClick={() =>
-                      dispatch(updateMediaPrefs({ autoPipOnTabSwitch: !prefs.autoPipOnTabSwitch }))
-                    }
-                  >
-                    <PictureInPicture2 className="h-4 w-4" />
-                    Auto-float on tab switch {prefs.autoPipOnTabSwitch ? '✓' : ''}
-                  </DropdownMenuItem>
-                </>
+                <DropdownMenuItem onClick={onTogglePip}>
+                  <PictureInPicture2 className="h-4 w-4" />
+                  {window.documentPictureInPicture
+                    ? 'Floating mini meeting window'
+                    : 'Browser Picture-in-picture'}
+                </DropdownMenuItem>
               )}
+
+              <DropdownMenuItem
+                onClick={() => {
+                  const next = !(prefs.autoPipOnTabSwitch ?? true);
+                  dispatch(updateMediaPrefs({ autoPipOnTabSwitch: next }));
+                  usersApi.updatePreferences({ meeting: { autoMinimizeOnTabSwitch: next } }).catch(() => {});
+                }}
+              >
+                <PictureInPicture2 className="h-4 w-4" />
+                Auto-minimize on tab switch {(prefs.autoPipOnTabSwitch ?? true) ? '✓' : ''}
+              </DropdownMenuItem>
 
               {participants.length >= 2 && onToggleSelfPip && (
                 <DropdownMenuItem onClick={() => onToggleSelfPip(!showSelfPip)}>

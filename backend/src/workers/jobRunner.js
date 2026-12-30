@@ -1,27 +1,16 @@
-import { JOB_TYPE, RECORDING_STATUS } from '../constants/index.js';
-import { env, isCloudinaryConfigured } from '../config/env.js';
+import { JOB_TYPE } from '../constants/index.js';
+import { env } from '../config/env.js';
 import { logger } from '../config/logger.js';
 import {
   Meeting,
-  Recording,
   ScheduledMeeting,
   Transcript,
-  User,
 } from '../database/models/index.js';
 import { generateTranscriptSummary } from '../services/aiSummaryService.js';
-import { deleteCloudinaryAsset, uploadRemoteFileToCloudinary } from '../services/cloudinaryService.js';
 import {
   buildMeetingReminderEmail,
-  buildRecordingReadyEmail,
-  buildRecordingUploadFailedEmail,
   sendEmail,
 } from '../services/emailService.js';
-import {
-  deleteDriveFile,
-  findDriveFileByRecordingId,
-  getUserDriveStatus,
-  streamRemoteUrlToGoogleDrive,
-} from '../services/googleDriveService.js';
 import {
   WORKER_ID,
   claimNextJob,
@@ -33,6 +22,11 @@ import {
 } from '../services/jobQueueService.js';
 import { createNotification } from '../services/notificationService.js';
 import { sweepStalePresence } from '../services/presenceService.js';
+import {
+  executeStopAndReconcileEgressJob,
+  processFinalizedRecordingJob,
+  reconcileOrphanedRecordingsAndEgress,
+} from '../services/recordingLifecycleService.js';
 import { getEmailQueueConfig } from '../services/email/emailConfigService.js';
 import { getRawReminderConfig } from '../services/reminderConfigService.js';
 import { cleanupOldReminders, processDueReminders } from '../services/reminderService.js';
@@ -44,7 +38,6 @@ import {
 } from '../services/email/emailAutomationService.js';
 import {
   deleteRecordingFromStorageProvider,
-  getCloudProviderImpl,
   runRecordingRetentionSweep,
 } from '../services/storage/storageService.js';
 
@@ -149,264 +142,13 @@ async function executeJob(job) {
 
     case JOB_TYPE.PROCESS_RECORDING:
     case JOB_TYPE.UPLOAD_RECORDING_DRIVE: {
-      const rec = await Recording.findById(job.payload.recordingId).select('+sourceFileUrl');
-      if (!rec) return { skipped: true };
-
-      const ownerUserId = rec.ownerId || rec.startedByUserId;
-      const [meeting, driveStatusRes] = await Promise.all([
-        Meeting.findById(rec.meetingId),
-        getUserDriveStatus(ownerUserId),
-      ]);
-      const hostUser = driveStatusRes.user;
-      const location = job.payload.location || rec.sourceFileUrl;
-
-      logger.info(
-        {
-          jobId: String(job._id),
-          workerId: WORKER_ID,
-          recordingId: String(rec._id),
-          meetingId: String(rec.meetingId),
-          egressId: rec.egressId || '',
-          destination: rec.destination,
-          attempt: job.attempts,
-        },
-        'Processing background recording upload job'
-      );
-
-      rec.processingStatus = RECORDING_STATUS.READY;
-
-      if (rec.destination === 'google_drive') {
-        // Idempotency: do not upload a duplicate file if Drive ID was already recorded
-        if (rec.driveFileId) {
-          rec.status = RECORDING_STATUS.READY;
-          rec.uploadStatus = 'completed';
-          rec.uploadProgress = 100;
-          rec.uploadedAt = rec.uploadedAt || new Date();
-          await rec.save();
-          return { recordingId: rec._id, status: rec.status, deduplicated: true };
-        }
-
-        // Crash-recovery deduplication: verify whether an earlier interrupted upload already reached Drive
-        const existingDriveFile = await findDriveFileByRecordingId({
-          userId: ownerUserId,
-          recordingId: String(rec._id),
-        }).catch(() => null);
-        if (existingDriveFile?.id) {
-          rec.driveFileId = existingDriveFile.id;
-          rec.googleDriveFileId = existingDriveFile.id;
-          rec.driveWebViewLink = existingDriveFile.webViewLink;
-          if (existingDriveFile.sizeBytes > 0) rec.sizeBytes = existingDriveFile.sizeBytes;
-          rec.uploadStatus = 'completed';
-          rec.uploadProgress = 100;
-          rec.uploadError = '';
-          rec.errorDetails = '';
-          rec.uploadedAt = new Date();
-          rec.status = RECORDING_STATUS.READY;
-          await rec.save();
-          return { recordingId: rec._id, status: rec.status, recoveredFromDrive: true };
-        }
-
-        const driveSummary = driveStatusRes.summary;
-        if (!driveSummary.connected) {
-          rec.uploadStatus = 'action_required';
-          rec.uploadError =
-            'Google Drive is disconnected or authorization was revoked. Reconnect Google Drive and click Retry Upload.';
-          rec.errorDetails = rec.uploadError;
-          rec.status = RECORDING_STATUS.FAILED;
-          await rec.save();
-
-          await createNotification({
-            userId: ownerUserId,
-            type: 'drive_alert',
-            title: 'Action required: Reconnect Google Drive',
-            body: rec.uploadError,
-            link: '/recordings',
-            dedupeKey: `drive-action:${rec._id}`,
-          }).catch(() => {});
-
-          return { recordingId: rec._id, uploadStatus: 'action_required' };
-        }
-
-        if (!location) {
-          throw new Error('No source recording URL available to transfer to Google Drive');
-        }
-
-        rec.uploadStatus = 'uploading';
-        rec.uploadAttempts = (rec.uploadAttempts || 0) + 1;
-        rec.retryCount = rec.uploadAttempts;
-        await rec.save();
-
-        try {
-          const uploaded = await streamRemoteUrlToGoogleDrive({
-            userId: ownerUserId,
-            recordingId: String(rec._id),
-            sourceUrl: location,
-            fileName: `${rec.title || meeting?.title || 'Recording'}.${rec.format || 'mp4'}`,
-            mimeType: rec.mode === 'audio_only' ? 'audio/ogg' : 'video/mp4',
-            folderId: rec.destinationFolderId || driveSummary.selectedFolderId,
-          });
-
-          rec.driveFileId = uploaded.id;
-          rec.googleDriveFileId = uploaded.id;
-          rec.driveWebViewLink = uploaded.webViewLink;
-          rec.driveAccountEmail = uploaded.email || driveSummary.email || rec.driveAccountEmail;
-          if (driveSummary.connectionId) {
-            rec.googleDriveConnectionId = driveSummary.connectionId;
-          }
-          if (uploaded.sizeBytes > 0) rec.sizeBytes = uploaded.sizeBytes;
-          rec.uploadStatus = 'completed';
-          rec.uploadProgress = 100;
-          rec.uploadError = '';
-          rec.errorDetails = '';
-          rec.uploadedAt = new Date();
-          rec.status = RECORDING_STATUS.READY;
-          await rec.save();
-
-          logger.info(
-            {
-              jobId: String(job._id),
-              workerId: WORKER_ID,
-              recordingId: String(rec._id),
-              driveFileId: rec.driveFileId,
-              uploadAttempts: rec.uploadAttempts,
-            },
-            'Background recording upload to Google Drive completed'
-          );
-        } catch (err) {
-          const revoked = err?.code === 'GOOGLE_DRIVE_REVOKED';
-          rec.uploadStatus = revoked ? 'action_required' : 'failed';
-          rec.uploadError = err.message;
-          rec.errorDetails = err.message;
-          rec.status = RECORDING_STATUS.FAILED;
-          await rec.save();
-
-          if (revoked) {
-            return { recordingId: rec._id, uploadStatus: 'action_required' };
-          }
-
-          if (job.attempts >= job.maxAttempts) {
-            await createNotification({
-              userId: ownerUserId,
-              type: 'upload_failed',
-              title: 'Google Drive upload failed',
-              body: err.message,
-              link: '/recordings',
-              dedupeKey: `drive-upload-fail:${rec._id}`,
-            }).catch(() => {});
-
-            if (hostUser?.email && hostUser.preferences?.notifications?.emailEnabled !== false) {
-              const failMsg = buildRecordingUploadFailedEmail({
-                name: hostUser.name,
-                meetingTitle: meeting?.title || 'Meeting',
-                recordingTitle: rec.title,
-                errorMessage: err.message,
-                recordingsUrl: `${env.frontendUrl}/recordings`,
-              });
-              await enqueueJob({
-                type: JOB_TYPE.SEND_EMAIL,
-                payload: { to: hostUser.email, ...failMsg },
-              }).catch(() => {});
-            }
-          }
-          throw err;
-        }
-      } else if (rec.destination === 'onedrive' || rec.destination === 'dropbox') {
-        if (rec.cloudFileId) {
-          rec.status = RECORDING_STATUS.READY;
-          rec.uploadStatus = 'completed';
-          rec.uploadProgress = 100;
-          rec.uploadedAt = rec.uploadedAt || new Date();
-          await rec.save();
-          return { recordingId: rec._id, status: rec.status, deduplicated: true };
-        }
-        const impl = getCloudProviderImpl(rec.destination);
-        const st = await impl.getStatus(ownerUserId);
-        if (!st.connected) {
-          rec.uploadStatus = 'action_required';
-          rec.uploadError = `${rec.destination} is disconnected or authorization expired. Reconnect in Settings and retry upload.`;
-          rec.errorDetails = rec.uploadError;
-          rec.status = RECORDING_STATUS.FAILED;
-          await rec.save();
-          return { recordingId: rec._id, uploadStatus: 'action_required' };
-        }
-        if (!location) {
-          throw new Error(`No source recording URL available to transfer to ${rec.destination}`);
-        }
-        rec.uploadStatus = 'uploading';
-        rec.uploadAttempts = (rec.uploadAttempts || 0) + 1;
-        rec.retryCount = rec.uploadAttempts;
-        await rec.save();
-
-        const uploaded = await impl.uploadFromUrl(ownerUserId, {
-          sourceUrl: location,
-          fileName: `${rec.title || meeting?.title || 'Recording'}.${rec.format || 'mp4'}`,
-          folderId: rec.destinationFolderId || st.selectedFolderId || '',
-          recordingId: String(rec._id),
-        });
-        rec.cloudFileId = uploaded.fileId;
-        rec.cloudWebUrl = uploaded.webUrl || '';
-        rec.driveWebViewLink = uploaded.webUrl || '';
-        rec.cloudAccountEmail = uploaded.accountEmail || st.accountEmail || '';
-        if (uploaded.sizeBytes > 0) rec.sizeBytes = uploaded.sizeBytes;
-        rec.uploadStatus = 'completed';
-        rec.uploadProgress = 100;
-        rec.uploadError = '';
-        rec.errorDetails = '';
-        rec.uploadedAt = new Date();
-        rec.status = RECORDING_STATUS.READY;
-        await rec.save();
-      } else {
-        // Explicit app_storage destination only (never silent fallback for Drive!)
-        if (location && isCloudinaryConfigured() && rec.sizeBytes < 95 * 1024 * 1024) {
-          rec.uploadStatus = 'uploading';
-          await rec.save();
-          const uploaded = await uploadRemoteFileToCloudinary({
-            url: location,
-            folder: `meridian/recordings/${rec.meetingId}`,
-            publicId: String(rec._id),
-            resourceType: 'video',
-            deliveryType: 'authenticated',
-          });
-          rec.cloudinaryPublicId = uploaded.public_id;
-          rec.resourceType = 'video';
-          rec.deliveryType = 'authenticated';
-        }
-        rec.uploadStatus = 'completed';
-        rec.uploadProgress = 100;
-        rec.uploadedAt = new Date();
-        rec.status = RECORDING_STATUS.READY;
-        await rec.save();
-      }
-
-      await createNotification({
-        userId: ownerUserId,
-        type: 'recording_ready',
-        title: 'Meeting recording is ready',
-        body:
-          rec.destination === 'google_drive'
-            ? `${rec.title || 'Recording'} saved to Google Drive.`
-            : rec.title || 'Your recording finished processing.',
-        link: '/recordings',
-        dedupeKey: `rec-ready:${rec._id}`,
+      return processFinalizedRecordingJob(job, {
+        extendLease: () => extendJobLease(job._id, WORKER_ID),
       });
+    }
 
-      if (hostUser?.email && hostUser.preferences?.notifications?.emailEnabled !== false) {
-        const readyMsg = buildRecordingReadyEmail({
-          name: hostUser.name,
-          meetingTitle: meeting?.title || 'Meeting',
-          recordingTitle: rec.title,
-          destination: rec.destination,
-          recordingsUrl: `${env.frontendUrl}/recordings`,
-          driveLink: rec.driveWebViewLink,
-        });
-        await enqueueJob({
-          type: JOB_TYPE.SEND_EMAIL,
-          payload: { to: hostUser.email, ...readyMsg },
-          idempotencyKey: `rec-ready-email:${rec._id}`,
-        }).catch(() => {});
-      }
-
-      return { recordingId: rec._id, status: rec.status, destination: rec.destination };
+    case JOB_TYPE.STOP_AND_RECONCILE_EGRESS: {
+      return executeStopAndReconcileEgressJob(job);
     }
 
     case JOB_TYPE.GENERATE_AI_SUMMARY: {
@@ -512,6 +254,7 @@ export function startEmbeddedWorkerLoop() {
           await processDueReminders().catch(() => {});
           await cleanupOldReminders().catch(() => {});
           await sweepStalePresence();
+          await reconcileOrphanedRecordingsAndEgress().catch(() => {});
           await sweepDueEmailAutomations().catch(() => {});
           await runRecordingRetentionSweep().catch(() => {});
         }
@@ -524,6 +267,9 @@ export function startEmbeddedWorkerLoop() {
     })();
     await inFlightPromise;
   };
+
+  // Run one immediate post-startup reconciliation pass so restarts resume unfinished Egress/uploads
+  reconcileOrphanedRecordingsAndEgress().catch(() => {});
 
   const timer = setInterval(runTick, env.worker.pollIntervalMs);
   timer.unref?.();

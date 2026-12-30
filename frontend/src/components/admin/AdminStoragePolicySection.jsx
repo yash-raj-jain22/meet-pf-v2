@@ -35,6 +35,7 @@ export function AdminStoragePolicySection() {
       setForm({
         allowMeetingRecording: p.allowMeetingRecording !== false,
         allowPersistentRecordingStorage: p.allowPersistentRecordingStorage !== false,
+        emptyRoomGraceSeconds: p.emptyRoomGraceSeconds ?? 120,
         retentionEnabled: Boolean(p.retentionEnabled),
         retentionDays: p.retentionDays || 30,
         maxRetentionDays: p.maxRetentionDays || 365,
@@ -185,6 +186,25 @@ export function AdminStoragePolicySection() {
               onCheckedChange={(checked) =>
                 setForm((p) => ({ ...p, allowPersistentRecordingStorage: checked }))
               }
+            />
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-xl bg-[var(--bg-canvas)] p-3.5">
+            <div>
+              <div className="text-sm font-medium">Empty-Room Grace Window (Seconds)</div>
+              <div className="text-xs text-[var(--text-secondary)]">
+                Wait duration after the last participant disconnects before automatically stopping active Egress recording and ending the meeting.
+              </div>
+            </div>
+            <Input
+              type="number"
+              min={5}
+              max={1800}
+              value={form.emptyRoomGraceSeconds}
+              onChange={(e) =>
+                setForm((p) => ({ ...p, emptyRoomGraceSeconds: Number(e.target.value) }))
+              }
+              className="h-9 w-28 text-xs"
             />
           </div>
         </div>

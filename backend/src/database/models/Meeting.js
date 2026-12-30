@@ -228,6 +228,19 @@ const meetingSchema = new mongoose.Schema(
       default: null,
       index: true,
     },
+    emptyRoomSince: {
+      type: Date,
+      default: null,
+    },
+    emptyRoomGraceUntil: {
+      type: Date,
+      default: null,
+      index: true,
+    },
+    emptyRoomVersion: {
+      type: Number,
+      default: 0,
+    },
     lastActivityAt: {
       type: Date,
       default: Date.now,
@@ -252,5 +265,6 @@ const meetingSchema = new mongoose.Schema(
 meetingSchema.index({ hostId: 1, createdAt: -1 });
 meetingSchema.index({ status: 1, updatedAt: -1 });
 meetingSchema.index({ status: 1, hostReconnectGraceUntil: 1 });
+meetingSchema.index({ status: 1, emptyRoomGraceUntil: 1 });
 
 export const Meeting = mongoose.model('Meeting', meetingSchema);

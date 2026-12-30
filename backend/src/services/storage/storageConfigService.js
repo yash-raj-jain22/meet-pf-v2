@@ -20,6 +20,7 @@ export const DEFAULT_RECORDING_BRANDING = {
 export const DEFAULT_STORAGE_POLICY = {
   allowMeetingRecording: true,
   allowPersistentRecordingStorage: true,
+  emptyRoomGraceSeconds: 120,
   retentionEnabled: false,
   retentionDays: 30,
   maxRetentionDays: 365,
@@ -82,6 +83,10 @@ export async function getRawStoragePolicy() {
       stored.allowPersistentRecordingStorage !== undefined
         ? Boolean(stored.allowPersistentRecordingStorage)
         : base.allowPersistentRecordingStorage,
+    emptyRoomGraceSeconds: Math.max(
+      5,
+      Math.min(1800, Number(stored.emptyRoomGraceSeconds ?? base.emptyRoomGraceSeconds) || 120)
+    ),
     retentionEnabled:
       stored.retentionEnabled !== undefined
         ? Boolean(stored.retentionEnabled)
@@ -163,10 +168,12 @@ export async function getMaskedStoragePolicy() {
   return {
     allowMeetingRecording: cfg.allowMeetingRecording,
     allowPersistentRecordingStorage: cfg.allowPersistentRecordingStorage,
+    emptyRoomGraceSeconds: cfg.emptyRoomGraceSeconds,
     retentionEnabled: cfg.retentionEnabled,
     retentionDays: cfg.retentionDays,
     maxRetentionDays: cfg.maxRetentionDays,
     notifyDaysBeforeDeletion: cfg.notifyDaysBeforeDeletion,
+    recordingBranding: cfg.recordingBranding,
     providers: {
       google_drive: {
         enabled: cfg.providers.google_drive.enabled,
@@ -228,6 +235,12 @@ export async function updateStoragePolicy(patch = {}, actorUserId = null) {
   }
   if (typeof patch.allowPersistentRecordingStorage === 'boolean') {
     next.allowPersistentRecordingStorage = patch.allowPersistentRecordingStorage;
+  }
+  if (patch.emptyRoomGraceSeconds !== undefined) {
+    next.emptyRoomGraceSeconds = Math.max(
+      5,
+      Math.min(1800, Number(patch.emptyRoomGraceSeconds) || 120)
+    );
   }
   if (typeof patch.retentionEnabled === 'boolean') {
     next.retentionEnabled = patch.retentionEnabled;

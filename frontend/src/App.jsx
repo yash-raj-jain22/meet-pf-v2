@@ -6,6 +6,7 @@ import { MotionConfig } from 'framer-motion';
 import { Toaster } from 'sonner';
 import { store } from '@/store/store';
 import { fetchCurrentUser } from '@/store/authSlice';
+import { updateMediaPrefs } from '@/store/mediaPrefsSlice';
 import { applyThemeToDom, setThemePreference, syncSystemTheme } from '@/store/themeSlice';
 import { LoginPage } from '@/pages/LoginPage';
 import { RegisterPage } from '@/pages/RegisterPage';
@@ -122,6 +123,10 @@ function AppShell() {
   useEffect(() => {
     if (user?.preferences?.appearance?.theme) {
       dispatch(setThemePreference(user.preferences.appearance.theme));
+    }
+    const autoMinimize = user?.preferences?.meeting?.autoMinimizeOnTabSwitch;
+    if (typeof autoMinimize === 'boolean') {
+      dispatch(updateMediaPrefs({ autoPipOnTabSwitch: autoMinimize }));
     }
   }, [user, dispatch]);
 

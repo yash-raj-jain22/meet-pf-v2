@@ -811,6 +811,7 @@ export async function streamRemoteUrlToGoogleDrive({
   userId,
   recordingId = '',
   sourceUrl,
+  localFilePath = '',
   fileName,
   mimeType = 'video/mp4',
   folderId = '',
@@ -823,19 +824,25 @@ export async function streamRemoteUrlToGoogleDrive({
       userId,
       recordingId,
       connection,
-      sourceUrl,
+      sourceUrl: sourceUrl || localFilePath,
+      localFilePath,
       fileName,
       mimeType,
       folderId: targetFolderId,
     });
   }
 
-  const remoteRes = await fetch(sourceUrl);
-  if (!remoteRes.ok || !remoteRes.body) {
-    throw new Error(`Failed to fetch Egress source file (HTTP ${remoteRes.status})`);
+  let bodyStream = null;
+  if (localFilePath) {
+    const fs = await import('fs');
+    bodyStream = fs.createReadStream(localFilePath);
+  } else {
+    const remoteRes = await fetch(sourceUrl);
+    if (!remoteRes.ok || !remoteRes.body) {
+      throw new Error(`Failed to fetch Egress source file (HTTP ${remoteRes.status})`);
+    }
+    bodyStream = Readable.fromWeb(remoteRes.body);
   }
-
-  const bodyStream = Readable.fromWeb(remoteRes.body);
   try {
     const res = await drive.files.create({
       requestBody: {

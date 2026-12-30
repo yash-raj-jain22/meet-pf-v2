@@ -11,10 +11,12 @@ import { logger } from '../config/logger.js';
 import { Meeting, MeetingParticipant, Recording } from '../database/models/index.js';
 import { logMeetingAudit } from './auditService.js';
 import {
+  deleteLiveKitRoom,
   listLiveKitParticipants,
-  stopLiveKitEgress,
   syncLiveKitParticipantPermissions,
 } from './livekitService.js';
+import { stopActiveRecordingForMeeting } from './recordingLifecycleService.js';
+import { getRawStoragePolicy } from './storage/storageConfigService.js';
 import {
   emitToMeeting,
   emitToModerators,
@@ -35,8 +37,28 @@ export function getPresenceTimings() {
     disconnectGraceMs: readTimingEnv('PRESENCE_DISCONNECT_GRACE_MS', PRESENCE_DEFAULTS.DISCONNECT_GRACE_MS),
     unloadGraceMs: readTimingEnv('PRESENCE_UNLOAD_GRACE_MS', PRESENCE_DEFAULTS.UNLOAD_GRACE_MS),
     hostGraceMs: readTimingEnv('PRESENCE_HOST_GRACE_MS', PRESENCE_DEFAULTS.HOST_RECONNECT_GRACE_MS),
+    emptyRoomGraceMs: readTimingEnv('PRESENCE_EMPTY_ROOM_GRACE_MS', 120_000),
     sweepIntervalMs: readTimingEnv('PRESENCE_SWEEP_INTERVAL_MS', PRESENCE_DEFAULTS.SWEEP_INTERVAL_MS),
   };
+}
+
+async function resolveEmptyRoomGraceMs() {
+  const envOverride = Number(process.env.PRESENCE_EMPTY_ROOM_GRACE_MS);
+  if (Number.isFinite(envOverride) && envOverride > 0) return envOverride;
+  const policy = await getRawStoragePolicy().catch(() => null);
+  const sec = Number(policy?.emptyRoomGraceSeconds ?? 120);
+  return Math.max(5, Math.min(1800, Number.isFinite(sec) ? sec : 120)) * 1000;
+}
+
+function clearEmptyRoomGrace(meeting) {
+  if (!meeting) return false;
+  const hadGrace = Boolean(meeting.emptyRoomGraceUntil || meeting.emptyRoomSince);
+  if (hadGrace) {
+    meeting.emptyRoomSince = null;
+    meeting.emptyRoomGraceUntil = null;
+    meeting.emptyRoomVersion = (meeting.emptyRoomVersion || 0) + 1;
+  }
+  return hadGrace;
 }
 
 export function isPrimaryHostParticipant(meeting, participant) {
@@ -74,6 +96,7 @@ export async function markParticipantConnecting(meeting, participant, { now = ne
   participant.presenceVersion = (participant.presenceVersion || 0) + 1;
   await participant.save();
 
+  clearEmptyRoomGrace(meeting);
   if (isPrimaryHostParticipant(meeting, participant) && meeting.hostReconnectGraceUntil) {
     meeting.hostDisconnectedAt = null;
     meeting.hostReconnectGraceUntil = null;
@@ -176,6 +199,7 @@ export async function registerSocketConnection(
   participant.presenceVersion = (participant.presenceVersion || 0) + 1;
   await participant.save();
 
+  clearEmptyRoomGrace(meeting);
   if (isPrimaryHostParticipant(meeting, participant)) {
     meeting.hostDisconnectedAt = null;
     meeting.hostReconnectGraceUntil = null;
@@ -239,6 +263,7 @@ export async function recordHeartbeat(meeting, participant, { connectionQuality,
   }
   await participant.save();
 
+  clearEmptyRoomGrace(meeting);
   if (isPrimaryHostParticipant(meeting, participant) && hadHostGrace) {
     meeting.hostDisconnectedAt = null;
     meeting.hostReconnectGraceUntil = null;
@@ -435,25 +460,24 @@ export async function maybeFinalizeEmptyMeeting(meeting, { now = new Date() } = 
     meetingId: meeting._id,
     status: { $in: [PARTICIPANT_STATUS.ADMITTED, PARTICIPANT_STATUS.WAITING] },
   });
-  if (activeCount > 0) return false;
-
-  // Stop lingering recording only after every participant and host grace window has ended
-  if (meeting.activeRecordingId && meeting.recordingState === 'recording') {
-    const rec = await Recording.findById(meeting.activeRecordingId);
-    if (rec?.egressId) {
-      await stopLiveKitEgress(rec.egressId).catch(() => {});
-      rec.status = 'processing';
-      rec.endedAt = now;
-      await rec.save();
+  if (activeCount > 0) {
+    if (clearEmptyRoomGrace(meeting)) {
+      await meeting.save();
     }
-    meeting.recordingState = 'idle';
-    meeting.activeRecordingId = null;
+    return false;
   }
 
+  // Enter the configured empty-room grace window rather than cutting off an active recording
+  // on transient disconnects or quick refreshes; expiration is enforced by finalizeExpiredEmptyMeeting.
+  const emptyGraceMs = await resolveEmptyRoomGraceMs();
   meeting.status = MEETING_STATUS.WAITING;
   meeting.screenSharePolicy.activeSharerIdentity = '';
   meeting.hostDisconnectedAt = null;
   meeting.hostReconnectGraceUntil = null;
+  meeting.emptyRoomSince = meeting.emptyRoomSince || now;
+  meeting.emptyRoomGraceUntil =
+    meeting.emptyRoomGraceUntil || new Date(now.getTime() + emptyGraceMs);
+  meeting.emptyRoomVersion = (meeting.emptyRoomVersion || 0) + 1;
   await meeting.save();
 
   emitToMeeting(meeting.meetingCode, 'meeting:controls_updated', {
@@ -461,10 +485,83 @@ export async function maybeFinalizeEmptyMeeting(meeting, { now = new Date() } = 
       id: meeting._id,
       meetingCode: meeting.meetingCode,
       status: meeting.status,
+      recordingState: meeting.recordingState,
       screenSharePolicy: meeting.screenSharePolicy,
+      emptyRoomGraceUntil: meeting.emptyRoomGraceUntil,
     },
     updatedBy: 'System',
   });
+  return true;
+}
+
+export async function finalizeExpiredEmptyMeeting(meeting, { now = new Date() } = {}) {
+  if (!meeting) return false;
+  if (![MEETING_STATUS.WAITING, MEETING_STATUS.LIVE].includes(meeting.status)) return false;
+  if (!meeting.emptyRoomGraceUntil || new Date(meeting.emptyRoomGraceUntil) > now) return false;
+  if (meeting.hostReconnectGraceUntil && new Date(meeting.hostReconnectGraceUntil) > now) {
+    return false;
+  }
+
+  const activeCount = await MeetingParticipant.countDocuments({
+    meetingId: meeting._id,
+    status: { $in: [PARTICIPANT_STATUS.ADMITTED, PARTICIPANT_STATUS.WAITING] },
+  });
+  if (activeCount > 0) {
+    clearEmptyRoomGrace(meeting);
+    await meeting.save();
+    return false;
+  }
+
+  // Version-guarded claim prevents ending a meeting if someone rejoined milliseconds earlier
+  const claimed = await Meeting.findOneAndUpdate(
+    {
+      _id: meeting._id,
+      status: { $in: [MEETING_STATUS.WAITING, MEETING_STATUS.LIVE] },
+      emptyRoomVersion: meeting.emptyRoomVersion || 0,
+      emptyRoomGraceUntil: { $ne: null, $lte: now },
+    },
+    {
+      $set: {
+        status: MEETING_STATUS.ENDING,
+        endedAt: meeting.endedAt || now,
+        emptyRoomSince: null,
+        emptyRoomGraceUntil: null,
+      },
+      $inc: { emptyRoomVersion: 1 },
+    },
+    { new: true }
+  );
+  if (!claimed) return false;
+
+  await stopActiveRecordingForMeeting(claimed, {
+    reason: 'empty_room_timeout',
+    actorName: 'System',
+    now,
+  });
+
+  await deleteLiveKitRoom(claimed.livekitRoomName).catch(() => {});
+
+  claimed.status = MEETING_STATUS.ENDED;
+  claimed.endedAt = now;
+  await claimed.save();
+
+  emitToMeeting(claimed.meetingCode, 'meeting:ended', {
+    meetingCode: claimed.meetingCode,
+    endedBy: 'System (empty room timeout)',
+  });
+  emitToWaitingRoom(claimed.meetingCode, 'meeting:ended', {
+    meetingCode: claimed.meetingCode,
+    endedBy: 'System (empty room timeout)',
+  });
+
+  await logMeetingAudit({
+    meetingId: claimed._id,
+    actorIdentity: 'system:presence',
+    actorName: 'System',
+    action: 'meeting.ended',
+    metadata: { reason: 'empty_room_timeout' },
+  }).catch(() => {});
+
   return true;
 }
 
@@ -675,6 +772,7 @@ export async function handleLiveKitPresenceEvent(event, { now = new Date() } = {
       isPrimaryHostParticipant(meeting, p) &&
         (meeting.hostReconnectGraceUntil || meeting.hostDisconnectedAt)
     );
+    const hadEmptyGrace = clearEmptyRoomGrace(meeting);
     p.presenceState = PRESENCE_STATE.CONNECTED;
     p.lastHeartbeatAt = now;
     p.lastConnectedAt = p.lastConnectedAt || now;
@@ -693,6 +791,8 @@ export async function handleLiveKitPresenceEvent(event, { now = new Date() } = {
         hostIdentity: p.participantIdentity,
         hostName: p.displayName,
       });
+    } else if (hadEmptyGrace) {
+      await meeting.save();
     }
 
     emitToMeeting(meeting.meetingCode, 'participant:updated', { participant: p });
@@ -878,7 +978,24 @@ export async function sweepStalePresence({ now = new Date(), checkLiveKit = true
       await resolveExpiredHostDeparture(m, now);
     }
 
-    return { transitionedStale, finalizedCount, hostExpired: hostExpiredMeetings.length };
+    // 4. End meetings & stop lingering Egress once the empty-room grace window expires
+    const emptyGraceExpired = await Meeting.find({
+      status: { $in: [MEETING_STATUS.WAITING, MEETING_STATUS.LIVE] },
+      emptyRoomGraceUntil: { $ne: null, $lte: now },
+    }).limit(50);
+
+    let emptyGraceClosed = 0;
+    for (const m of emptyGraceExpired) {
+      const closed = await finalizeExpiredEmptyMeeting(m, { now });
+      if (closed) emptyGraceClosed += 1;
+    }
+
+    return {
+      transitionedStale,
+      finalizedCount,
+      hostExpired: hostExpiredMeetings.length,
+      emptyGraceClosed,
+    };
   } catch (err) {
     logger.error({ err }, 'Presence sweep error');
     return { error: err.message };

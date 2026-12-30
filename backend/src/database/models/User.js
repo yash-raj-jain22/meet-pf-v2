@@ -185,9 +185,10 @@ const userSchema = new mongoose.Schema(
         cameraOffOnJoin: { type: Boolean, default: false },
         defaultLayout: {
           type: String,
-          enum: ['auto', 'gallery', 'speaker'],
+          enum: ['auto', 'gallery', 'speaker', 'focus', 'sidebar', 'presentation', 'spotlight', 'compact'],
           default: 'auto',
         },
+        autoMinimizeOnTabSwitch: { type: Boolean, default: true },
         captionsEnabled: { type: Boolean, default: false },
         captionLanguage: { type: String, default: 'en-US' },
         notificationsSound: { type: Boolean, default: true },

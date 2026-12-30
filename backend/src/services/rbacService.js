@@ -212,6 +212,11 @@ export async function attachResolvedPermissions(userDoc) {
   const permissions = await resolveUserPermissions(userDoc);
   const plain = userDoc.toJSON ? userDoc.toJSON() : { ...userDoc };
   plain.permissions = permissions;
+  plain.preferences = plain.preferences || {};
+  plain.preferences.meeting = plain.preferences.meeting || {};
+  if (typeof plain.preferences.meeting.autoMinimizeOnTabSwitch !== 'boolean') {
+    plain.preferences.meeting.autoMinimizeOnTabSwitch = true;
+  }
   return plain;
 }
 

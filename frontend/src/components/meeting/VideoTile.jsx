@@ -373,6 +373,7 @@ export function VideoTile({
             muted
             playsInline
             data-meridian-stage="true"
+            data-participant-identity={participant.participantIdentity}
             data-orientation={sourceDims.orientation}
             style={
               lowLightEnhance && isSelf

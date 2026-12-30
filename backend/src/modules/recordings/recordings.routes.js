@@ -1,6 +1,5 @@
 import jwt from 'jsonwebtoken';
 import { Router } from 'express';
-import { EgressStatus } from 'livekit-server-sdk';
 import { z } from 'zod';
 import {
   JOB_TYPE,
@@ -26,9 +25,6 @@ import {
   deleteCloudinaryAsset,
   getSignedAuthenticatedUrl,
 } from '../../services/cloudinaryService.js';
-import {
-  buildRecordingReadyEmail,
-} from '../../services/emailService.js';
 import { handleLiveKitPresenceEvent } from '../../services/presenceService.js';
 import {
   createDriveResumableSession,
@@ -42,12 +38,16 @@ import {
 } from '../../services/googleDriveService.js';
 import { enqueueJob } from '../../services/jobQueueService.js';
 import {
-  getEgressInfo,
   getWebhookReceiver,
   startLiveKitRoomRecording,
-  stopLiveKitEgress,
 } from '../../services/livekitService.js';
 import { createNotification } from '../../services/notificationService.js';
+import {
+  notifyRecordingOwnerReady,
+  processEgressEndedInfo,
+  reconcileActiveRecording,
+  stopActiveRecordingForMeeting,
+} from '../../services/recordingLifecycleService.js';
 import { getRawStoragePolicy } from '../../services/storage/storageConfigService.js';
 import { getPlatformEmergencyPolicy } from '../../services/owner/securityService.js';
 import {
@@ -180,178 +180,7 @@ function buildApiAbsoluteBase(req) {
   return `${proto}://${host}/api/v1`;
 }
 
-async function notifyRecordingReady({ rec, meeting, userId }) {
-  const user = await User.findById(userId);
-  if (!user) return;
-  await createNotification({
-    userId: user._id,
-    type: 'recording_ready',
-    title: 'Meeting recording is ready',
-    body:
-      rec.destination === 'google_drive'
-        ? `${rec.title || meeting?.title || 'Recording'} saved to Google Drive.`
-        : `${rec.title || meeting?.title || 'Recording'} finished processing.`,
-    link: '/recordings',
-    dedupeKey: `rec-ready:${rec._id}`,
-  }).catch(() => {});
-
-  if (user.preferences?.notifications?.emailEnabled !== false) {
-    const emailContent = buildRecordingReadyEmail({
-      name: user.name,
-      meetingTitle: meeting?.title || 'Meridian Meeting',
-      recordingTitle: rec.title,
-      destination: rec.destination,
-      recordingsUrl: `${env.frontendUrl}/recordings`,
-      driveLink: rec.driveWebViewLink,
-    });
-    await enqueueJob({
-      type: JOB_TYPE.SEND_EMAIL,
-      payload: { to: user.email, ...emailContent },
-      idempotencyKey: `rec-ready-email:${rec._id}`,
-    }).catch(() => {});
-  }
-}
-
-const TERMINAL_EGRESS_STATUSES = new Set([
-  EgressStatus.EGRESS_COMPLETE,
-  EgressStatus.EGRESS_FAILED,
-  EgressStatus.EGRESS_ABORTED,
-  EgressStatus.EGRESS_LIMIT_REACHED,
-  'EGRESS_COMPLETE',
-  'EGRESS_FAILED',
-  'EGRESS_ABORTED',
-  'EGRESS_LIMIT_REACHED',
-]);
-
-export async function processEgressEndedInfo(egressInfo) {
-  if (!egressInfo?.egressId) return null;
-
-  const existing = await Recording.findOne({ egressId: egressInfo.egressId });
-  if (!existing) return null;
-
-  const claimed = await Recording.findOneAndUpdate(
-    { _id: existing._id, webhookProcessedAt: null },
-    {
-      $set: {
-        webhookProcessedAt: new Date(),
-        egressStatus: String(egressInfo.status ?? ''),
-      },
-    },
-    { new: true }
-  );
-  if (!claimed) {
-    logger.debug({ egressId: egressInfo.egressId, recordingId: String(existing._id) }, 'Duplicate egress_ended ignored');
-    return existing;
-  }
-
-  const fileRes = egressInfo.fileResults?.[0];
-  const isFailureStatus =
-    Boolean(egressInfo.error) ||
-    egressInfo.status === EgressStatus.EGRESS_FAILED ||
-    egressInfo.status === EgressStatus.EGRESS_ABORTED ||
-    egressInfo.status === EgressStatus.EGRESS_LIMIT_REACHED;
-
-  if (isFailureStatus) {
-    claimed.status = RECORDING_STATUS.FAILED;
-    claimed.processingStatus = RECORDING_STATUS.FAILED;
-    claimed.uploadStatus = 'failed';
-    claimed.errorMessage = egressInfo.error || 'LiveKit Egress did not complete successfully';
-    claimed.uploadError = claimed.errorMessage;
-    await claimed.save();
-
-    await createNotification({
-      userId: claimed.ownerId || claimed.startedByUserId,
-      type: 'upload_failed',
-      title: 'Meeting recording failed',
-      body: claimed.errorMessage,
-      link: '/recordings',
-      dedupeKey: `egress-fail:${claimed._id}`,
-    }).catch(() => {});
-  } else {
-    claimed.processingStatus = RECORDING_STATUS.READY;
-    claimed.sizeBytes = Number(fileRes?.size || 0);
-    claimed.durationSec = Math.round(Number(fileRes?.duration || 0) / 1e9);
-    claimed.sourceFileUrl = fileRes?.location || '';
-    if (claimed.uploadStatus === 'pending' || !claimed.uploadStatus) {
-      claimed.uploadStatus = 'pending';
-    }
-    await claimed.save();
-
-    await enqueueJob({
-      type: JOB_TYPE.PROCESS_RECORDING,
-      payload: { recordingId: String(claimed._id), location: fileRes?.location || '' },
-      idempotencyKey: `process-rec:${claimed._id}`,
-    });
-  }
-
-  logger.info(
-    {
-      recordingId: String(claimed._id),
-      meetingId: String(claimed.meetingId),
-      egressId: claimed.egressId,
-      failed: isFailureStatus,
-      destination: claimed.destination,
-    },
-    'Processed LiveKit Egress completion'
-  );
-
-  const meeting = await Meeting.findById(claimed.meetingId);
-  if (
-    meeting &&
-    (!meeting.activeRecordingId || String(meeting.activeRecordingId) === String(claimed._id))
-  ) {
-    meeting.recordingState = 'idle';
-    meeting.activeRecordingId = null;
-    await meeting.save();
-    emitToMeeting(meeting.meetingCode, 'recording:status_changed', {
-      recordingState: 'idle',
-      recording: sanitizeRecordingForCaller(claimed, null),
-    });
-  }
-  return claimed;
-}
-
-export async function reconcileActiveRecording(meeting) {
-  if (!meeting) return meeting;
-
-  // Recover abandoned 'starting' locks (> 45s old with no activeRecordingId)
-  if (
-    meeting.recordingState === 'starting' &&
-    !meeting.activeRecordingId &&
-    meeting.updatedAt &&
-    Date.now() - new Date(meeting.updatedAt).getTime() > 45_000
-  ) {
-    await Meeting.updateOne(
-      { _id: meeting._id, recordingState: 'starting', activeRecordingId: null },
-      { $set: { recordingState: 'idle' } }
-    );
-    meeting.recordingState = 'idle';
-    return meeting;
-  }
-
-  if (meeting.activeRecordingId) {
-    const rec = await Recording.findById(meeting.activeRecordingId);
-    if (!rec) {
-      meeting.recordingState = 'idle';
-      meeting.activeRecordingId = null;
-      await meeting.save();
-      return meeting;
-    }
-
-    if (rec.source === 'livekit_egress' && rec.egressId) {
-      const egressInfo = await getEgressInfo(rec.egressId);
-      if (egressInfo && TERMINAL_EGRESS_STATUSES.has(egressInfo.status)) {
-        await processEgressEndedInfo(egressInfo);
-        const refreshed = await Meeting.findById(meeting._id);
-        if (refreshed) {
-          meeting.recordingState = refreshed.recordingState;
-          meeting.activeRecordingId = refreshed.activeRecordingId;
-        }
-      }
-    }
-  }
-  return meeting;
-}
+export { processEgressEndedInfo, reconcileActiveRecording };
 
 const router = Router({ mergeParams: true });
 
@@ -771,38 +600,20 @@ router.post(
   optionalAuth,
   requireMeetingAccess({ hostOnly: true }),
   asyncHandler(async (req, res) => {
-    const rec = await Recording.findById(req.meeting.activeRecordingId);
-    if (!rec) throw ApiError.badRequest('No active recording found');
-
-    if (rec.source === 'livekit_egress' && rec.egressId) {
-      try {
-        await stopLiveKitEgress(rec.egressId);
-      } catch (stopErr) {
-        const info = await getEgressInfo(rec.egressId);
-        if (info && TERMINAL_EGRESS_STATUSES.has(info.status)) {
-          await processEgressEndedInfo(info);
-          const refreshed = await Recording.findById(rec._id);
-          return res.json({ ok: true, data: { recording: refreshed || rec } });
-        }
-        throw stopErr;
-      }
+    if (!req.meeting.activeRecordingId) {
+      throw ApiError.badRequest('No active recording found');
     }
+    const existing = await Recording.findById(req.meeting.activeRecordingId);
+    if (!existing) throw ApiError.badRequest('No active recording found');
 
-    rec.status = RECORDING_STATUS.PROCESSING;
-    rec.processingStatus = RECORDING_STATUS.PROCESSING;
-    rec.endedAt = new Date();
-    await rec.save();
-
-    req.meeting.recordingState = 'processing';
-    req.meeting.activeRecordingId = null;
-    await req.meeting.save();
-
-    emitToMeeting(req.meeting.meetingCode, 'recording:status_changed', {
-      recordingState: 'processing',
-      recording: rec,
+    const actorName = req.participant?.displayName || req.user?.name || 'Host';
+    await stopActiveRecordingForMeeting(req.meeting, {
+      reason: 'host_stopped',
+      actorName,
     });
 
-    res.json({ ok: true, data: { recording: rec } });
+    const refreshed = await Recording.findById(existing._id);
+    res.json({ ok: true, data: { recording: sanitizeRecordingForCaller(refreshed || existing, req.user?._id) } });
   })
 );
 
@@ -858,7 +669,7 @@ router.post(
 
     rec.durationSec = durationSec;
     rec.format = format;
-    rec.processingStatus = RECORDING_STATUS.READY;
+    rec.processingStatus = RECORDING_STATUS.COMPLETED;
     rec.uploadStatus = 'completed';
     rec.uploadProgress = 100;
     rec.uploadError = '';
@@ -876,7 +687,7 @@ router.post(
       recording: sanitizeRecordingForCaller(rec, null),
     });
 
-    await notifyRecordingReady({
+    await notifyRecordingOwnerReady({
       rec,
       meeting: req.meeting,
       userId: recOwnerId,

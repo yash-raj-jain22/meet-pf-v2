@@ -21,9 +21,9 @@ import { logMeetingAudit } from '../auditService.js';
 import {
   deleteLiveKitRoom,
   muteParticipantAudioInLiveKit,
-  stopLiveKitEgress,
   syncLiveKitParticipantPermissions,
 } from '../livekitService.js';
+import { stopActiveRecordingForMeeting } from '../recordingLifecycleService.js';
 import * as participantsService from '../../modules/participants/participants.service.js';
 import * as meetingsService from '../../modules/meetings/meetings.service.js';
 import {
@@ -617,10 +617,10 @@ export async function executeOwnerHostAction({
       meeting.suspendedReason = cleanReason;
       meeting.suspendedByOwnerId = ownerUser._id;
       await meeting.save();
-      if (meeting.activeRecordingId) {
-        const rec = await Recording.findById(meeting.activeRecordingId);
-        if (rec?.egressId) await stopLiveKitEgress(rec.egressId).catch(() => {});
-      }
+      await stopActiveRecordingForMeeting(meeting, {
+        reason: 'owner_suspended_meeting',
+        actorName: actor.name,
+      });
       await deleteLiveKitRoom(meeting.livekitRoomName).catch(() => {});
       emitToMeeting(meeting.meetingCode, 'meeting:suspended', {
         meetingCode: meeting.meetingCode,
@@ -706,24 +706,11 @@ export async function executeOwnerHostAction({
 
     // ── H. RECORDING CONTROLS ───────────────────────────────────────
     case 'stop_recording': {
-      const recs = await Recording.find({
-        meetingId: meeting._id,
-        status: { $in: ['recording', 'in_progress', 'starting', 'paused'] },
+      const stopRes = await stopActiveRecordingForMeeting(meeting, {
+        reason: 'owner_stop_recording',
+        actorName: actor.name,
       });
-      for (const rec of recs) {
-        if (rec.egressId) await stopLiveKitEgress(rec.egressId).catch(() => {});
-        rec.status = 'processing';
-        rec.endedAt = new Date();
-        await rec.save();
-      }
-      meeting.recordingState = 'idle';
-      meeting.activeRecordingId = null;
-      await meeting.save();
-      emitToMeeting(meeting.meetingCode, 'recording:status_changed', {
-        recordingState: 'idle',
-        stoppedBy: actor.name,
-      });
-      resultData = { stoppedCount: recs.length };
+      resultData = { stoppedCount: stopRes.stoppedCount };
       break;
     }
 

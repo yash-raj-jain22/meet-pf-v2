@@ -48,6 +48,7 @@ export const updatePreferencesSchema = z.object({
       defaultLayout: z
         .enum(['auto', 'gallery', 'speaker', 'focus', 'sidebar', 'presentation', 'spotlight', 'compact'])
         .optional(),
+      autoMinimizeOnTabSwitch: z.boolean().optional(),
       captionsEnabled: z.boolean().optional(),
       captionLanguage: z.string().max(20).optional(),
       notificationsSound: z.boolean().optional(),
